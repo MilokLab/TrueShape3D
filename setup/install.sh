@@ -121,7 +121,7 @@ if ! done_ env_mono; then
   mark env_mono
 fi
 
-# ----------------------------------------------------------------------- OpenGL libraries (pymeshlab), without root
+# -------------------------------------------------------------- OpenGL libraries, without root (when the system has none)
 if ! ldconfig -p | grep -q 'libOpenGL.so.0' && [ ! -d "$H/syslib/root" ]; then
   say "OpenGL libraries → $H/syslib (the system has none)"
   mkdir -p "$H/syslib" && cd "$H/syslib"

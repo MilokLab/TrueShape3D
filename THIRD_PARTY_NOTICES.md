@@ -24,7 +24,7 @@ This list is a summary, not legal advice: check the original license texts befor
 | [Depth Anything 3](https://huggingface.co/depth-anything) (DA3-BASE, DA3MONO-LARGE) | depth witnesses | Apache-2.0 | |
 | [MoGe-2 ViT-L normal](https://huggingface.co/Ruicheng/moge-2-vitl-normal) | depth witness, side-view direction | MIT | |
 | [BiRefNet (general)](https://huggingface.co/ZhengPeng7/BiRefNet) | background removal | MIT | `trust_remote_code` files reviewed |
-| [NAF](https://github.com/valeoai/NAF) | feature upsampling inside Pixal3D | see its repository | fetched by torch.hub |
+| [NAF](https://github.com/valeoai/NAF) | feature upsampling inside Pixal3D | Apache-2.0 (its repository) | fetched by torch.hub |
 | [DINOv2 ViT-L/14 reg4](https://github.com/facebookresearch/dinov2) | encoder inside MapAnything | Apache-2.0 | |
 
 Training data: as with almost every public model, some of these were trained on data whose own terms are research-only

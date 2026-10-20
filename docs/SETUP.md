@@ -14,7 +14,7 @@
 | CUDA 확장 | CuMesh, FlexGEMM, o-voxel을 이 GPU의 연산 능력에 맞춰 빌드 | 20~60분 |
 | `envs/geo` | VGGT-1B-Commercial, MapAnything | 6.3 GB |
 | `envs/mono` | Depth Anything 3, MoGe-2 (FlexGEMM 한 벌을 소스에서 빌드) | 7.3 GB |
-| OpenGL | 시스템에 `libOpenGL.so.0`이 없으면 root 없이 `runtime/syslib`에 풀기(pymeshlab용) | 수 MB |
+| OpenGL | 시스템에 `libOpenGL.so.0`이 없을 때만 root 없이 `runtime/syslib`에 풀기 | 수 MB |
 | 가중치 | `setup/download_weights.py` — 아래 표 | 약 31 GB |
 
 환경을 세 개로 나눈 것은 각 모델이 요구하는 패키지 버전이 서로 부딪치기 때문입니다. 세 환경 모두 PyTorch 2.6.0 + CUDA
