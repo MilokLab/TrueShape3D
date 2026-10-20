@@ -2,7 +2,9 @@
 
 object_mask(image) → (mask, info):
   alpha      a real transparent background is the best mask there is: used as given when ≥ 2 % of the pixels are
-             transparent (specks dropped, tiny holes filled)
+             transparent (specks dropped, tiny holes filled) — except an opaque piece that fills its own box (≥ 98 %):
+             a photo pasted on a transparent canvas, not an object's outline (10-21: a collage of three car photos
+             on transparent gaps read as three rectangles, the cars never found) — inside it BiRefNet general decides
   birefnet   otherwise BiRefNet general (ZhengPeng7/BiRefNet, MIT, weights MIT — THIRD_PARTY_NOTICES.md) alone, as it
              is: no colour test, no SAM, no shadow or hole rules on top (user's decision 10-18 after three sheets: a
              paraglider on chroma green — its lines kept as object; an owl on a park-bench photo — the owl alone, a
@@ -71,10 +73,24 @@ def fill_holes(m, tiny=24):
     return m | fill[lab]
 
 
+RECT_FILL = 0.98     # an opaque piece filling this much of its box is a pasted picture (a photo), not an outline
+
+
 def object_mask(image):
     """image: PIL (any mode) → (bool mask, info dict)."""
     if image.mode in ('RGBA', 'LA') or (image.mode == 'P' and 'transparency' in image.info):
         al = np.asarray(image.convert('RGBA'))[..., 3]
         if (al < 128).mean() >= 0.02:
-            return fill_holes(drop_specks(al >= 128)), {'source': 'alpha'}
+            m = fill_holes(drop_specks(al >= 128))
+            lab, n = ndimage.label(m, np.ones((3, 3)))
+            rects = 0
+            for i, sl in enumerate(ndimage.find_objects(lab), 1):
+                piece = lab[sl] == i
+                if piece.mean() >= RECT_FILL and min(piece.shape) >= 64:
+                    # a pasted photo: the object inside it from BiRefNet on that rectangle alone (its own 1024²)
+                    y, x = sl
+                    crop = image.crop((x.start, y.start, x.stop, y.stop))
+                    m[sl] = np.where(piece, bg_model_mask(crop), m[sl])
+                    rects += 1
+            return m, ({'source': 'alpha+birefnet-general', 'pictures': rects} if rects else {'source': 'alpha'})
     return bg_model_mask(image), {'source': 'birefnet-general'}
