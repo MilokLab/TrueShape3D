@@ -1,0 +1,207 @@
+"""Texture a finished mesh from the generator's own attribute volume (run with runtime/envs/main/bin/python).
+
+usage: python -m image_to_3d.output.bake <raw.pt> <mesh.ply> <out.glb> [texture size, default 2048] [rails.ply]
+
+The colour / metallic / roughness volume the generator decoded (raw.pt) is sampled on the mesh Blender corrected:
+o_voxel's to_glb without remesh and without further simplification — UV layout, bake, inpaint only. The texture is
+therefore made last, on the final shape, and nothing done in Blender breaks it. Output in the game's axes.
+
+Generic (10-15 user: the bake is for any object): the material is to_glb's own — the base colour and the generator's
+metallic / roughness predictions as their textures (one glTF material); no class rules (the vessel-era windows recess
+and glass / paint classes by colour are gone). With VIEWS_DIR the base colour comes from the drawn views
+(texture_color.py: project registered + blended, then match). rails.ply (blender_fix.py's tubes, --rails) is added as polished steel, the thin-line tubes as they are.
+"""
+import os
+import sys
+import time
+
+import numpy as np
+import torch
+import trimesh
+import o_voxel
+from flex_gemm.ops.grid_sample import grid_sample_3d
+from PIL import Image
+
+ROT = np.array([[-1, 0, 0, 0], [0, 0, -1, 0], [0, -1, 0, 0], [0, 0, 0, 1]], dtype=np.float64)
+
+
+def sample(attrs, coords, g, pos):
+    """The attribute volume at positions (unit cube, o_voxel's frame), trilinear — as to_glb samples it."""
+    return grid_sample_3d(attrs, torch.cat([torch.zeros_like(coords[:, :1]), coords], -1),
+                          shape=torch.Size([1, attrs.shape[1], g, g, g]),
+                          grid=((pos + 0.5) * g).reshape(1, -1, 3), mode='trilinear').reshape(-1, attrs.shape[1])
+
+
+def dilate(coords, attrs, g, rounds=2):
+    """The sparse attribute volume grown by `rounds` voxels into the empty ones around it (each new voxel = the mean of
+    its occupied face neighbours; occupied voxels keep their values). The volume is only a thin band around the
+    generated surface; a surface rebuilt a little off it (solidify.py's offset of 0.75 voxel) samples empty voxels —
+    black, striped along the grid — unless the band is widened."""
+    for _ in range(rounds):
+        key = lambda c: (c[:, 0].long() * g + c[:, 1].long()) * g + c[:, 2].long()
+        have = key(coords)
+        shifts = torch.tensor([[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]], device=coords.device, dtype=coords.dtype)
+        cand = (coords[None] + shifts[:, None]).reshape(-1, 3)
+        vals = attrs[None].expand(6, -1, -1).reshape(-1, attrs.shape[1])
+        ok = ((cand >= 0) & (cand < g)).all(1)
+        cand, vals = cand[ok], vals[ok]
+        ck = key(cand)
+        new = ~torch.isin(ck, have)
+        cand, vals, ck = cand[new], vals[new], ck[new]
+        uk, inv = torch.unique(ck, return_inverse=True)
+        s = torch.zeros(len(uk), attrs.shape[1], device=attrs.device).index_add_(0, inv, vals.float())
+        n = torch.zeros(len(uk), device=attrs.device).index_add_(0, inv, torch.ones(len(inv), device=attrs.device))
+        first = torch.zeros(len(uk), dtype=torch.long, device=attrs.device).scatter_(0, inv, torch.arange(len(inv), device=attrs.device))
+        coords = torch.cat([coords, cand[first]])
+        attrs = torch.cat([attrs, (s / n[:, None]).to(attrs.dtype)])
+    return coords, attrs
+
+
+def follow(coords, attrs, g, shape_path):
+    """The colour volume carried along stage 6's moves (stage6_shape.py's `source`: each vertex's place before them):
+    a moved vertex's voxel takes the colour at its source, ahead of what the volume held there. Without it a moved part
+    (10-18: a pair pulled ~10 voxels) reads the empty voxels around its new place — black."""
+    s = torch.load(shape_path, weights_only=False)
+    if 'source' not in s:
+        return coords, attrs, 0
+    Vs, Ss = s['vertices'].float(), s['source'].float()
+    mv = (Vs - Ss).norm(dim=1) > 0.5 / g
+    if not mv.any():
+        return coords, attrs, 0
+    src, dst = Ss[mv].cuda(), Vs[mv].cuda()
+    ones = torch.ones(len(coords), 1, device='cuda', dtype=attrs.dtype)
+    seen = sample(ones, coords, g, src)[:, 0] > 1e-3                 # a source the volume holds (a new plate's does not)
+    av = sample(attrs, coords, g, src[seen])
+    ci = torch.clamp(torch.floor((dst[seen] + 0.5) * g), 0, g - 1).to(coords.dtype)
+    allc, alla = torch.cat([ci, coords]), torch.cat([av.to(attrs.dtype), attrs])
+    key = (allc[:, 0].long() * g + allc[:, 1].long()) * g + allc[:, 2].long()
+    uk, inv = torch.unique(key, return_inverse=True)
+    first = torch.full((len(uk),), len(key), dtype=torch.long, device=key.device).scatter_reduce_(
+        0, inv, torch.arange(len(key), device=key.device), 'amin')     # the moved colour first
+    return allc[first], alla[first], int(len(ci))
+
+
+def no_black(coords, attrs, g, V, F):
+    """The last guard: the mesh's surface sampled about twice per voxel face; where it reads only empty voxels (a
+    change no stage tracked), the nearest held voxel's colour is put there — never the zeros to_glb would read (black)."""
+    from scipy.spatial import cKDTree
+    m = trimesh.Trimesh(V, F, process=False)
+    n = int(min(6e6, max(2e5, 2 * m.area * g * g)))
+    pts = torch.tensor(trimesh.sample.sample_surface(m, n, seed=0)[0], dtype=torch.float32, device='cuda')
+    ones = torch.ones(len(coords), 1, device='cuda', dtype=attrs.dtype)
+    empty = sample(ones, coords, g, pts)[:, 0] <= 1e-3
+    share = float(empty.float().mean())
+    if not empty.any():
+        return coords, attrs, share
+    ci = torch.unique(torch.clamp(torch.floor((pts[empty] + 0.5) * g), 0, g - 1).to(coords.dtype), dim=0)
+    _, nn = cKDTree(coords.cpu().numpy()).query(ci.cpu().numpy(), workers=-1)
+    return torch.cat([coords, ci]), torch.cat([attrs, attrs[torch.tensor(nn, device=attrs.device)]]), share
+
+
+def main():
+    raw_path, mesh_path, out = sys.argv[1:4]
+    size = int(sys.argv[4]) if len(sys.argv) > 4 else 2048
+    rails_path = sys.argv[5] if len(sys.argv) > 5 and sys.argv[5] != 'none' else None
+    t = time.time()
+    r = torch.load(raw_path, weights_only=False)
+    m = trimesh.load(mesh_path, force='mesh', process=False)
+    V = np.asarray(m.vertices, np.float64)
+    F = np.asarray(m.faces)
+    v = torch.tensor(V, dtype=torch.float32)
+    # blender_fix.py made the shape symmetric from +X (the side the side view saw); the colours follow it: the +X
+    # voxels mirrored onto −X replace the generator's own −X ones (its unseen side lies elsewhere than the copied
+    # surface, which would read empty voxels there — black patches)
+    attrs, coords = r['attrs'], r['coords'].clone()
+    g = int(r['grid'])
+    shape_path = os.environ.get('SHAPE')
+    if shape_path and os.path.exists(shape_path):
+        coords, attrs, nm = follow(coords.cuda(), attrs.cuda(), g, shape_path)
+        coords, attrs = coords.cpu(), attrs.cpu()
+        print(f'[bake] colour carried along stage 6\'s moves: {nm:,} vertices', flush=True)
+    cx = float(v[:, 0].min() + v[:, 0].max()) / 2                  # the mirror plane, unit-cube x
+    xi = coords[:, -3].float()
+    plane = (cx + 0.5) * g - 0.5                                   # in voxel indices
+    keep = xi >= plane if __import__('os').environ.get('MIRROR', '1') == '1' else torch.zeros_like(xi, dtype=torch.bool)
+    mir = coords[keep].clone()
+    mir[:, -3] = torch.round(2 * plane - xi[keep]).int()
+    if keep.any():
+        coords = torch.cat([coords[keep], mir])
+        attrs = torch.cat([attrs[keep], attrs[keep]])          # (MIRROR=0: the volume as generated)
+    ok = (coords[:, -3] >= 0) & (coords[:, -3] < g)
+    coords, attrs = coords[ok].cuda(), attrs[ok].cuda()
+    added = __import__('os').environ.get('ADDED')
+    if added and __import__('os').path.exists(added):
+        # parts solidify.py filled in from the pictures (sails, a mast): the colour volume holds nothing there; their
+        # colours, read from the views, become voxels of their own (metallic 0, roughness 0.6, opaque)
+        z = np.load(added)
+        L = r['layout']
+        ci = torch.tensor(np.clip(np.floor((z['pos'] + 0.5) * g), 0, g - 1).astype(np.int64), device='cuda').to(coords.dtype)
+        av = torch.zeros(len(ci), attrs.shape[1], device='cuda', dtype=attrs.dtype)
+        av[:, L['base_color']] = torch.tensor(z['rgb'], device='cuda', dtype=attrs.dtype)
+        av[:, L['roughness']] = 0.6
+        av[:, L['alpha']] = 1.0
+        coords, attrs = torch.cat([coords, ci]), torch.cat([attrs, av])
+        coords, keep_i = np.unique(coords.cpu().numpy(), axis=0, return_index=True)
+        coords, attrs = torch.tensor(coords, device='cuda'), attrs[torch.tensor(keep_i, device='cuda')]
+        print(f'[bake] {len(ci):,} voxels coloured from the pictures (parts added by the silhouette edit)', flush=True)
+    n0 = len(coords)
+    coords, attrs = dilate(coords, attrs, g, int(__import__('os').environ.get('DILATE', 2)))
+    print(f'[bake] colour volume {n0:,} → {len(coords):,} voxels (widened for a surface off the generated one)', flush=True)
+    if os.environ.get('NO_BLACK', '1') == '1':
+        coords, attrs, share = no_black(coords, attrs, g, V, F)
+        print(f'[bake] surface reading only empty voxels: {share:.3f} → filled from the nearest held colour', flush=True)
+    L = r['layout']['base_color']
+    f = torch.tensor(F, dtype=torch.int32)
+    glb = o_voxel.postprocess.to_glb(
+        vertices=v.cuda(), faces=f.cuda(), attr_volume=attrs, coords=coords,
+        attr_layout=r['layout'], grid_size=g, aabb=[[-0.5, -0.5, -0.5], [0.5, 0.5, 0.5]],
+        decimation_target=len(v) * 4, texture_size=size, remesh=False, use_tqdm=False)
+    # with VIEWS_DIR: the base colour from the drawn views' pixels, registered and blended with the generator's
+    # (texture_color.py project), then the colour distribution matched (match) — the one texture line (user 10-18);
+    # without it the generator's colour volume alone
+    if os.environ.get('VIEWS_DIR'):
+        from image_to_3d.output import texture_color as TC
+        rgba = np.asarray(glb.visual.material.baseColorTexture.convert('RGBA'))
+        texI = np.ascontiguousarray(rgba[..., :3])
+        uvs, Hh, Ww = np.asarray(glb.visual.uv), texI.shape[0], texI.shape[1]
+        texI, share = TC.project(texI, uvs, np.asarray(glb.vertices), np.asarray(glb.faces), np.asarray(glb.vertex_normals),
+                                 os.environ['VIEWS_DIR'], None)
+        # (10-20: no colour match after the projection — texture_color.project calibrates the generator's colours on the
+        # texels the views see; TEX_FINAL_MATCH=1: the old whole-texture match, for comparing)
+        if os.environ.get('TEX_FINAL_MATCH', '0') == '1':
+            texI = TC.match(texI, TC.used_mask(uvs, np.asarray(glb.faces), Hh, Ww), os.environ['VIEWS_DIR'])
+        glb.visual.material.baseColorTexture = Image.fromarray(np.concatenate([texI, rgba[..., 3:]], -1))
+    glb.apply_transform(ROT)
+    mat = glb.visual.material
+    mat.name, mat.doubleSided = 'surface', True
+    scene = trimesh.Scene()
+    scene.add_geometry(glb, geom_name='surface')
+    counts = {'surface': len(glb.faces)}
+    if rails_path:
+        rl = trimesh.load(rails_path, force='mesh', process=False)
+        # to_glb writes (x, z, −y) and ROT turns that into (−x, y, −z): the same for the rails, straight from the ply
+        rl.apply_transform(np.diag([-1.0, 1.0, -1.0, 1.0]))
+        rl.visual = trimesh.visual.TextureVisuals(material=trimesh.visual.material.PBRMaterial(
+            name='steel', baseColorFactor=[205, 208, 212, 255], metallicFactor=1.0, roughnessFactor=0.25))
+        scene.add_geometry(rl, geom_name='rails')
+        counts['rails'] = len(rl.faces)
+    lines_path = __import__('os').environ.get('LINES')
+    if lines_path and __import__('os').path.exists(lines_path):
+        ln = trimesh.load(lines_path, force='mesh', process=False)
+        # lines.py writes the generator frame; the glb is (−x, y, −z) of it (to_glb's (x, z, −y), then ROT)
+        ln.apply_transform(np.diag([-1.0, 1.0, -1.0, 1.0]))
+        vc = np.asarray(ln.visual.vertex_colors)
+        ln.visual = trimesh.visual.ColorVisuals(ln, vertex_colors=vc)
+        scene.add_geometry(ln, geom_name='lines')
+        counts['lines'] = len(ln.faces)
+    # in metres (10-20: the glb was in the generator's unit cube, the real size only in the metadata — a printer or
+    # another engine read it some 40 times too small): MPU = make_asset's metres per unit, from --length
+    mpu = float(os.environ.get('MPU', '1'))
+    for gm in scene.geometry.values():
+        gm.apply_scale(mpu)
+    scene.export(out, extension_webp=True)
+    print(f'[bake] {len(glb.faces):,} faces {counts}, texture {size}², ×{mpu} m, {time.time() - t:.0f} s → {out}', flush=True)
+
+
+if __name__ == '__main__':
+    main()

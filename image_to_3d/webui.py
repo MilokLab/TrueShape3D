@@ -1,0 +1,789 @@
+"""Local web page for make_asset.py (10-15 redesign): left — the input sheet, resolution, seed, save
+folder and two buttons: the shape (make_asset --until sheet) and then the texture (--from texture: texture, bake, LOD;
+10-18 user — the texture its own button, on the decided pipeline: no texture choice any more); centre — the sheet's
+views (each box's role and an on/off toggle: not every sheet has every view) and the result (3D viewer + review
+picture); right — the task queue, the settings (optional switches) and the log.
+
+usage: runtime/envs/main/bin/python -m image_to_3d.webui [port, default 8765] → open http://localhost:8765
+       (setup/webui.sh starts it; setup/webui.cmd does the same from Windows and opens the browser)
+Standard library only (the 3D viewer is Google's <model-viewer>, loaded by the browser). Jobs live in jobs/<job>/ at
+the project root; when one ends its lod0/lod1.glb, summary.png, panels.png and make_asset.json are copied to the
+save folder (a Linux path, or under WSL a Windows path such as D:\\assets) under <name>_<job time>/.
+
+Jobs run one at a time (the generator takes the GPU). Memory (10-15 user: it seemed to pile up across queued jobs):
+each job runs in its own process group — every process it started is ended with it (os.killpg, never pkill -f) —
+and the file cache (WSL's above all) is emptied before and after every job, a failed or cancelled one too (make_asset.py itself
+empties it only on success). Windows gets the cache back sooner with autoMemoryReclaim in .wslconfig (user's choice).
+"""
+import json
+import os
+import re
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import urllib.parse
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+from image_to_3d import ROOT, paths, serve, step as M, step_env  # noqa: E402
+
+JOBS = os.environ.get('I3D_JOBS', os.path.join(ROOT, 'jobs'))   # (I3D_JOBS: the jobs on another disk)
+PY = paths.PY
+STATE = os.path.join(JOBS, 'jobs.json')
+os.makedirs(JOBS, exist_ok=True)
+LOCK = threading.Lock()
+RUNNING = {}                      # job id → Popen of its make_asset run
+STEPS = ['panels', 'views', 'cameras', 'witness', 'struct', 'generate', 'parts', 'relations', 'stage4', 'repair',
+         'shape', 'solidify', 'rails', 'qem', 'tubes', 'lines', 'sheet', 'texture', 'bake', 'lod']   # (make_asset's order)
+PARTS = {'shape': STEPS[:STEPS.index('sheet') + 1], 'texture': STEPS[STEPS.index('texture'):], 'analysis': ['analysis']}
+ANALYSIS = ('analysis.json', 'parts.glb', 'thickness.glb', 'seen.glb', 'boundary.glb', 'difference.glb', 'convex.glb',
+            'volume.glb', 'mass.glb', 'com.glb')   # (shape_analysis.py's outputs)
+ROLES = ('front', 'side', 'rear', 'side_mirror', 'top')
+# the optional switches (settings tab): name → (default, what it sets)
+SWITCHES = {
+    'stages': (True, 'arg --stages'), 'lines': (True, 'arg --lines'), 'top': (True, 'arg --top'),
+    'mirror': (True, 'arg --mirror'), 'fuse': (True, 'arg --fuse hull (off: none)'), 'rails': (False, 'arg --rails'), 'lod2': (False, 'flag --lod2'),
+    'review_pics': (True, 'env REVIEW_PICS'), 'qem_pre': (False, 'env QEM_PRE=1600000'), 'vggt_gpu': (False, 'env GEO_DEVICE=cuda'),
+    'sam3_batch': (True, 'env SAM3_BATCH=2 (off: 1)'), 'time_detail': (False, 'env TIME_DETAIL'),
+    'hf_online': (False, 'env HF_ONLINE'), 'clean_memory': (True, 'cache emptied before and after each job'),
+}
+
+
+def load():
+    try:
+        return json.load(open(STATE, encoding='utf-8'))
+    except (OSError, ValueError):
+        return {'jobs': {}, 'outdir': ''}
+
+
+def save(st):
+    tmp = STATE + '.tmp'
+    json.dump(st, open(tmp, 'w', encoding='utf-8'), indent=1, ensure_ascii=False)
+    os.replace(tmp, STATE)
+
+
+# the sheet reading's models kept on the CPU while the page is open (10-20 user: an upload read BiRefNet, DINOv3 and
+# MoGe-2 from the disk again each time, 45 s): one model server per environment (serve.py --models), started with the
+# page, ending itself after MODEL_IDLE s without an upload (its ~3 GB of RAM back) and started again by the next one.
+# I3D_RESIDENT=0: off — each upload reads in a process of its own, as before
+RESIDENT = os.environ.get('I3D_RESIDENT', '1') == '1'
+MODEL_IDLE = int(os.environ.get('I3D_MODEL_IDLE', '900'))
+MODEL_SERVERS = {'main': (lambda: PY, 'birefnet,dinov3'), 'mono': (lambda: paths.MONO_PY, 'moge2')}
+_SRV = {}
+_SRV_LOCK = threading.Lock()
+
+
+def model_server(name, wait=0.0):
+    """The socket of the model server `name` (started if it is not running), or None; wait: seconds to wait for it
+    to be ready (a server still loading answers nothing — the caller then reads on its own)."""
+    if not RESIDENT:
+        return None
+    with _SRV_LOCK:
+        p, sock = _SRV.get(name, (None, None))
+        if p is None or p.poll() is not None:
+            py, models = MODEL_SERVERS[name]
+            sock = os.path.join(tempfile.gettempdir(), f'i23d_models_{name}_{os.getpid()}.sock')
+            log = open(os.path.join(JOBS, f'models_{name}.log'), 'a')
+            p = subprocess.Popen([py(), *M('serve'), sock, '--models', models, '--idle', str(MODEL_IDLE)],
+                                 stdout=log, stderr=subprocess.STDOUT, env=paths.ld_path(step_env()), cwd=ROOT)
+            _SRV[name] = (p, sock)
+    t = time.time()
+    while not os.path.exists(sock) and p.poll() is None and time.time() - t < wait:
+        time.sleep(0.2)
+    return sock if os.path.exists(sock) and p.poll() is None else None
+
+
+def drop_caches():
+    paths.drop_caches()
+
+
+def part_steps(j):
+    """The steps this job's run goes through: the shape, the texture, or all (a job from before the two buttons)."""
+    return PARTS.get(j.get('part'), STEPS)
+
+
+def progress(jd):
+    """(current step, {step: seconds}, {step: peaks}, [steps finished in this run]) from make_asset.py's own records."""
+    rec, cur, ran = {}, None, []
+    try:
+        rec = json.load(open(os.path.join(jd, 'make_asset.json')))
+    except (OSError, ValueError):
+        pass
+    try:
+        for line in open(os.path.join(jd, 'run.out'), encoding='utf-8', errors='replace'):
+            m = re.match(r'\[make_asset\] (\w+) …', line)
+            if m:
+                cur = m.group(1)
+            m = re.match(r'\[make_asset\] (\w+) [\d.]+ s ·', line)
+            if m:
+                ran.append(m.group(1))
+    except OSError:
+        pass
+    return cur, rec.get('steps', {}), rec.get('peaks', {}), ran
+
+
+def made(jd):
+    """(shape made, texture made): final.ply there; lod0.glb there and not older than the shape."""
+    ply, glb = os.path.join(jd, 'final.ply'), os.path.join(jd, 'lod0.glb')
+    shape = os.path.exists(ply)
+    return shape, os.path.exists(glb) and (not shape or os.path.getmtime(glb) >= os.path.getmtime(ply))
+
+
+def analysed(jd):
+    """The shape analysis there and not older than the shape."""
+    a, ply = os.path.join(jd, 'analysis', 'analysis.json'), os.path.join(jd, 'final.ply')
+    return os.path.exists(a) and (not os.path.exists(ply) or os.path.getmtime(a) >= os.path.getmtime(ply))
+
+
+def step_times(quality):
+    """{step: median seconds} over the finished runs of this quality — every make_asset.json under jobs/ and test/
+    that has its total (a job taken off the list still counts: its folder stays)."""
+    import glob
+    acc = {}
+    for f in glob.glob(os.path.join(JOBS, '*', 'make_asset.json')) + glob.glob(os.path.join(ROOT, 'test', '*', 'make_asset.json')):
+        try:
+            r = json.load(open(f))
+        except (OSError, ValueError):
+            continue
+        if r.get('quality') != quality or 'total' not in r:
+            continue
+        for k, v in r.get('steps', {}).items():
+            acc.setdefault(k, []).append(v)
+    return {k: sorted(v)[len(v) // 2] for k, v in acc.items()}
+
+
+def eta(j, cur, steps, ran):
+    """Seconds left for a running job: the expected times of its part's steps still to come plus what the current one
+    still needs (its expected time less the time spent in it so far); None while no finished job of this quality exists."""
+    est = step_times(j.get('quality'))
+    if not est or not j.get('started'):
+        return None
+    in_cur = max(time.time() - j['started'] - sum(steps.get(s, 0) for s in ran), 0)
+    left = sum(est.get(s, 0) for s in part_steps(j) if s not in ran and s != cur)
+    return round(left + max(est.get(cur, 0) - in_cur, 0))
+
+
+_HW = {'t': 0, 'v': None}
+
+
+def gpus():
+    """The NVIDIA GPUs this machine sees (10-20 user: the compute GPU chosen — several cards, an external one): index, name,
+    memory (MiB) and UUID. A job names its GPU by UUID (nvidia-smi's order and CUDA's can differ)."""
+    try:
+        o = subprocess.run(['nvidia-smi', '--query-gpu=index,name,memory.total,uuid', '--format=csv,noheader,nounits'],
+                           capture_output=True, text=True, timeout=5).stdout
+        return [dict(index=int(i), name=n.strip(), mem=int(float(m)), uuid=u.strip())
+                for i, n, m, u in (ln.split(',') for ln in o.strip().splitlines() if ln.count(',') == 3)]
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return []
+
+
+def chosen_gpu(st=None):
+    """The GPU the page has chosen (st['gpu'], a UUID), else the first one; None without nvidia-smi."""
+    gs = gpus()
+    want = (st or load()).get('gpu')
+    return next((g for g in gs if g['uuid'] == want), gs[0] if gs else None)
+
+
+def gpu_env(g):
+    """A job's environment for its GPU: only that card visible (every step uses 'the' CUDA device), and the token cap
+    in proportion to its memory (TOKEN_CAP 8 000 was set for 8 GB) unless TOKEN_CAP is set by hand."""
+    if not g:
+        return {}
+    env = {'CUDA_VISIBLE_DEVICES': g['uuid']}
+    if not os.environ.get('TOKEN_CAP'):
+        env['TOKEN_CAP'] = str(int(8000 * g['mem'] / 8192))
+    return env
+
+
+def hardware():
+    """CPU / GPU use and memory (the WSL machine's RAM; the GPU from nvidia-smi), cached 2 s."""
+    if time.time() - _HW['t'] < 2 and _HW['v']:
+        return _HW['v']
+    import psutil
+    vm = psutil.virtual_memory()
+    v = {'cpu': psutil.cpu_percent(None), 'ram': vm.used / 2 ** 30, 'ram_total': vm.total / 2 ** 30}
+    try:
+        g_ = chosen_gpu()
+        o = subprocess.run(['nvidia-smi', '--query-gpu=utilization.gpu,memory.used,memory.total,temperature.gpu',
+                            '--format=csv,noheader,nounits'] + (['-i', g_['uuid']] if g_ else []),
+                           capture_output=True, text=True, timeout=5).stdout
+        g, used, tot, temp = [float(x) for x in o.strip().splitlines()[0].split(',')]
+        v.update(gpu=g, vram=used / 1024, vram_total=tot / 1024, temp=temp)
+    except (OSError, ValueError, IndexError, subprocess.SubprocessError):
+        pass
+    _HW.update(t=time.time(), v=v)
+    return v
+
+
+def command(j):
+    jd = os.path.join(JOBS, j['id'])
+    sw = j['switches']
+    if j.get('part') == 'analysis':
+        # the shape analysis tab: the geometry metadata of the final mesh (shape_analysis.py)
+        return ([PY, *M('shape_analysis'), jd, '--density', str(float(j.get('density') or 1000))]), gpu_env(j.get('gpu'))
+    cmd = [PY, *M('make_asset'), j['sheet'], jd, '--length', str(j['length']), '--quality', j['quality'],
+           '--boxes', os.path.join(jd, 'boxes.json'), '--stages', str(int(sw['stages'])), '--lines', str(int(sw['lines'])),
+           '--top', str(int(sw['top'])), '--mirror', str(int(sw['mirror'])), '--rails', str(int(sw['rails'])),
+           '--fuse', 'hull' if sw.get('fuse', True) else 'none']
+    if sw['lod2']:
+        cmd.append('--lod2')
+    if j.get('seed') is not None:
+        cmd += ['--seed', str(int(j['seed']))]
+    if j.get('resume_from'):
+        cmd += ['--from', j['resume_from']]        # (이어서 실행: the step it stopped at, the earlier results kept)
+    elif j.get('part') == 'texture':
+        cmd += ['--from', 'texture']
+    if j.get('part') == 'shape':
+        cmd += ['--until', 'sheet']
+    # the texture's colours: make_asset's one texture line (projection registered + blended, then matched) — no choice (10-18)
+    env = {'REVIEW_PICS': str(int(sw['review_pics'])), 'SAM3_BATCH': '2' if sw['sam3_batch'] else '1'}
+    if sw.get('qem_pre'):
+        env['QEM_PRE'] = '1600000'
+    if sw['vggt_gpu']:
+        env['GEO_DEVICE'] = 'cuda'
+    if sw['time_detail']:
+        env['TIME_DETAIL'] = '1'
+    if sw['hf_online']:
+        env['HF_ONLINE'] = '1'
+    env.update(gpu_env(j.get('gpu')))
+    return cmd, env
+
+
+def finish(j, rc, jd):
+    j['ended'] = time.time()
+    j.pop('resume_from', None)
+    if j['status'] == 'cancelled':
+        return
+    if rc != 0:
+        j['status'] = 'failed'
+        try:
+            j['error'] = open(os.path.join(jd, 'run.out'), encoding='utf-8', errors='replace').read()[-800:]
+        except OSError:
+            j['error'] = f'exit {rc}'
+        return
+    j['status'] = 'done'
+    try:
+        dst_root = paths.local_path(j.get('outdir'))
+        if dst_root:
+            dst = os.path.join(dst_root, f"{j.get('safe', 'asset')}_{time.strftime('%m%d_%H%M', time.localtime(j['created']))}")
+            os.makedirs(dst, exist_ok=True)
+            for f in ('lod0.glb', 'lod1.glb', 'lod2.glb', 'shape.glb', 'summary.png', 'panels.png', 'make_asset.json'):
+                if os.path.exists(os.path.join(jd, f)):
+                    shutil.copy2(os.path.join(jd, f), dst)
+            if j.get('part') == 'analysis':
+                os.makedirs(os.path.join(dst, 'analysis'), exist_ok=True)
+                for f in ANALYSIS:
+                    if os.path.exists(os.path.join(jd, 'analysis', f)):
+                        shutil.copy2(os.path.join(jd, 'analysis', f), os.path.join(dst, 'analysis'))
+            sep = '\\' if '\\' in j['outdir'] else '/'          # (shown the way it was typed: a Windows or a Linux path)
+            j['copied_to'] = j['outdir'].rstrip(sep) + sep + os.path.basename(dst)
+    except OSError as e:
+        j['error'] = f'복사 실패: {e}'
+
+
+def worker():
+    while True:
+        with LOCK:
+            st = load()
+            nxt = next((j for j in sorted(st['jobs'].values(), key=lambda j: j['created']) if j['status'] == 'queued'), None)
+            if nxt:
+                nxt['status'], nxt['started'] = 'running', time.time()
+                save(st)
+        if not nxt:
+            time.sleep(2)
+            continue
+        jd = os.path.join(JOBS, nxt['id'])
+        clean = nxt['switches'].get('clean_memory', True)
+        if clean:
+            drop_caches()
+        cmd, env = command(nxt)
+        with open(os.path.join(jd, 'run.out'), 'w') as f:
+            p = subprocess.Popen(cmd, stdout=f, stderr=subprocess.STDOUT, env=step_env(dict(os.environ, **env)),
+                                 start_new_session=True)        # its own process group: ended as one
+            RUNNING[nxt['id']] = p
+            rc = p.wait()
+        RUNNING.pop(nxt['id'], None)
+        try:
+            os.killpg(p.pid, signal.SIGKILL)                    # whatever it left behind
+        except (ProcessLookupError, PermissionError):
+            pass
+        if clean:
+            drop_caches()
+        with LOCK:
+            st = load()
+            j = st['jobs'].get(nxt['id'])
+            if j:
+                finish(j, rc, jd)
+                save(st)
+
+
+class H(BaseHTTPRequestHandler):
+    def log_message(self, *a):
+        pass
+
+    def send(self, code, body, ctype='application/json; charset=utf-8'):
+        if isinstance(body, (dict, list)):
+            body = json.dumps(body, ensure_ascii=False).encode()
+        elif isinstance(body, str):
+            body = body.encode()
+        self.send_response(code)
+        self.send_header('Content-Type', ctype)
+        self.send_header('Content-Length', str(len(body)))
+        self.send_header('Cache-Control', 'no-store')
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_GET(self):
+        u = urllib.parse.urlparse(self.path)
+        if u.path == '/':
+            return self.send(200, PAGE, 'text/html; charset=utf-8')
+        if u.path == '/api/hw':
+            return self.send(200, hardware())
+        if u.path == '/api/jobs':
+            st = load()
+            out = []
+            for j in sorted(st['jobs'].values(), key=lambda j: j['created'], reverse=True):
+                jd = os.path.join(JOBS, j['id'])
+                cur, steps, peaks, ran = progress(jd)
+                vmax = max((v.get('vramPeakMiB', 0) for v in peaks.values()), default=0)
+                j = dict({'views': [], 'label': j.get('name', ''), 'status': 'check'}, **j)
+                ps = part_steps(j)
+                shape_ok, tex_ok = made(jd)
+                out.append(dict(j, step=cur, done=len([s for s in ran if s in ps]), total=len(ps),
+                                seconds=round(sum(steps.values())), vram=vmax, shape_ok=shape_ok, tex_ok=tex_ok,
+                                shape_glb=shape_ok and os.path.exists(os.path.join(jd, 'shape.glb')),
+                                ana_ok=analysed(jd),
+                                eta=eta(j, cur, steps, ran) if j['status'] == 'running' else None))
+            g_ = chosen_gpu(st)
+            return self.send(200, {'jobs': out, 'outdir': st.get('outdir', ''), 'steps': STEPS, 'gpus': gpus(),
+                                   'gpu': g_['uuid'] if g_ else None,
+                                   'switches': {k: v[0] for k, v in SWITCHES.items()}})
+        m = re.match(r'/api/job/([\w.-]+)/analysis/([\w.]+)$', u.path)
+        if m and m.group(2) in ANALYSIS:
+            f = os.path.join(JOBS, m.group(1), 'analysis', m.group(2))
+            if os.path.exists(f):
+                return self.send(200, open(f, 'rb').read(), 'application/json' if f.endswith('.json') else 'model/gltf-binary')
+            return self.send(404, {'error': 'not yet'})
+        m = re.match(r'/api/job/([\w.-]+)/(sheet|log|file/([\w.]+))$', u.path)
+        if m:
+            jid, what, name = m.group(1), m.group(2), m.group(3)
+            jd = os.path.join(JOBS, jid)
+            if what == 'sheet':
+                j = load()['jobs'].get(jid)
+                if j and os.path.exists(j['sheet']):
+                    return self.send(200, open(j['sheet'], 'rb').read(), 'image/png')
+            elif what == 'log':
+                txt = ''
+                for f in ('run.out', 'make_asset.log'):
+                    try:
+                        txt += f'==== {f}\n' + open(os.path.join(jd, f), encoding='utf-8', errors='replace').read()[-6000:] + '\n'
+                    except OSError:
+                        pass
+                return self.send(200, txt, 'text/plain; charset=utf-8')
+            elif name in ('lod0.glb', 'lod1.glb', 'lod2.glb', 'shape.glb', 'summary.png', 'panels.png', 'make_asset.json') and \
+                    os.path.exists(os.path.join(jd, name)):
+                ctype = {'.glb': 'model/gltf-binary', '.png': 'image/png', '.json': 'application/json'}[os.path.splitext(name)[1]]
+                return self.send(200, open(os.path.join(jd, name), 'rb').read(), ctype)
+            return self.send(404, {'error': 'not yet'})
+        return self.send(404, {'error': 'no such page'})
+
+    def do_POST(self):
+        u = urllib.parse.urlparse(self.path)
+        body = self.rfile.read(int(self.headers.get('Content-Length', 0)))
+        if u.path == '/api/gpu':
+            # the compute GPU for the jobs made from now on (a queued job keeps the one it was made with)
+            req = json.loads(body or b'{}')
+            with LOCK:
+                st = load()
+                st['gpu'] = req.get('uuid')
+                save(st)
+            return self.send(200, {'gpu': st['gpu']})
+        if u.path == '/api/pickdir':
+            # the save folder chosen in the desktop's own folder dialog (a page cannot read a local path itself)
+            return self.send(200, {'path': paths.pick_dir()})
+        if u.path == '/api/upload':
+            name = urllib.parse.unquote(self.headers.get('X-Filename', 'sheet.png'))
+            ext = os.path.splitext(name)[1].lower() or '.png'
+            label = os.path.splitext(name)[0]
+            safe = re.sub(r'[^\w가-힣-]+', '_', label).strip('_')[:40] or 'asset'
+            jid = time.strftime('%Y%m%d_%H%M%S') + '_' + (re.sub(r'[^A-Za-z0-9_]', '', safe)[:20] or 'asset')
+            jd = os.path.join(JOBS, jid)
+            os.makedirs(jd, exist_ok=True)
+            sheet = os.path.join(jd, 'sheet' + ext)
+            open(sheet, 'wb').write(body)
+            args = [sheet, os.path.join(jd, 'panels.json'), os.path.join(jd, 'panels.png')]
+            env = step_env(dict(os.environ, DEPTH_CACHE=os.path.join(jd, 'depth_cache'),
+                                I3D_DEPTH_SOCK=model_server('mono') or '', **gpu_env(chosen_gpu())))
+            code = serve.call(model_server('main', wait=120), 'image_to_3d.views.panels', args, env,
+                              os.path.join(jd, 'panels.log'), cwd=ROOT)
+            if code is None:           # (no model server: a process of its own, as before)
+                r = subprocess.run([PY, *M('panels'), *args], capture_output=True, text=True, env=env)
+            else:
+                r = subprocess.CompletedProcess(args, code, '', open(os.path.join(jd, 'panels.log'), errors='replace').read())
+            try:
+                pj = json.load(open(os.path.join(jd, 'panels.json')))
+            except (OSError, ValueError):
+                pj = {}
+            regions = pj.get('regions', [])
+            views = [dict(index=r_['index'], box=r_['box'], role=r_.get('kind') if r_.get('kind') in ROLES else 'off',
+                          on=r_.get('kind') in ROLES, bow_right=r_.get('bow_right'), nose=r_.get('nose_by')) for r_ in regions]
+            job = {'id': jid, 'name': name, 'label': label, 'safe': safe, 'length': 0, 'sheet': sheet, 'created': time.time(),
+                   'status': 'check', 'views': views, 'flip': bool(pj.get('side_flip', False)),
+                   'panels_error': r.stderr[-400:] if r.returncode else '',
+                   # the read held back (side direction unsure) or a view missing: the page asks the user once
+                   'side_nose': pj.get('side_nose'), 'problem': pj.get('problem', '')}
+            with LOCK:
+                st = load()
+                st['jobs'][jid] = job
+                save(st)
+            return self.send(200, job)
+        m = re.match(r'/api/job/([\w.-]+)/(start|cancel|delete|resume|texture|analyze)$', u.path)
+        if not m:
+            return self.send(404, {'error': 'no such action'})
+        jid, act = m.groups()
+        with LOCK:
+            st = load()
+            j = st['jobs'].get(jid)
+            if not j:
+                return self.send(404, {'error': 'no such job'})
+            if act == 'resume':
+                # a failed or cancelled job again from the step it stopped at (make_asset --from; its earlier outputs stay)
+                if j['status'] not in ('failed', 'cancelled'):
+                    return self.send(409, {'error': '실패하거나 취소된 작업만 이어서 실행할 수 있습니다'})
+                cur, _, _, _ = progress(os.path.join(JOBS, jid))
+                j['resume_from'] = cur if cur in part_steps(j) else part_steps(j)[0]
+                j['status'], j['error'] = 'queued', ''
+                save(st)
+                return self.send(200, {'ok': True, 'from': j['resume_from']})
+            if act == 'texture':
+                # the texture on the shape this job made (make_asset --from texture: texture, bake, LOD)
+                if j['status'] in ('queued', 'running'):
+                    return self.send(409, {'error': '이미 대기 중이거나 실행 중입니다'})
+                if not made(os.path.join(JOBS, jid))[0]:
+                    return self.send(409, {'error': '형상을 먼저 만들어 주세요'})
+                j.pop('resume_from', None)
+                j.update(part='texture', status='queued', error='', copied_to='', gpu=chosen_gpu(st))
+                save(st)
+                return self.send(200, j)
+            if act == 'analyze':
+                # the shape analysis tab (shape_analysis.py), queued like a run: it uses the GPU
+                if j['status'] in ('queued', 'running'):
+                    return self.send(409, {'error': '이미 대기 중이거나 실행 중입니다'})
+                if not made(os.path.join(JOBS, jid))[0]:
+                    return self.send(409, {'error': '형상을 먼저 만들어 주세요'})
+                req = json.loads(body or b'{}')
+                j.pop('resume_from', None)
+                j.update(part='analysis', density=float(req.get('density') or 1000), gpu=chosen_gpu(st),
+                         status='queued', error='', copied_to='')
+                save(st)
+                return self.send(200, j)
+            if act == 'cancel':
+                if j['status'] in ('queued', 'check'):
+                    j['status'] = 'cancelled'
+                elif j['status'] == 'running':
+                    j['status'] = 'cancelled'
+                    p = RUNNING.get(jid)
+                    if p:
+                        try:
+                            os.killpg(p.pid, signal.SIGKILL)
+                        except (ProcessLookupError, PermissionError):
+                            pass
+                save(st)
+                return self.send(200, {'ok': True})
+            if act == 'delete':
+                if j['status'] == 'running':
+                    return self.send(409, {'error': '실행 중인 작업은 먼저 취소해 주세요'})
+                del st['jobs'][jid]
+                save(st)
+                return self.send(200, {'ok': True})
+            req = json.loads(body or b'{}')
+            if j['status'] not in ('check', 'failed', 'cancelled', 'done'):
+                return self.send(409, {'error': '이미 대기 중이거나 실행 중입니다'})
+            if float(req.get('length') or 0) <= 0:
+                return self.send(400, {'error': '실제 크기(가장 긴 변, m)를 적어 주세요'})
+            views = {v['index']: v for v in j['views']}
+            boxes = {}
+            for v in req.get('views', []):
+                if v.get('on') and v.get('role') in ROLES and v['index'] in views:
+                    if v['role'] in boxes:
+                        return self.send(400, {'error': f"'{v['role']}' 역할이 두 상자에 있습니다"})
+                    boxes[v['role']] = views[v['index']]['box']
+                    if v['role'] == 'side_mirror':
+                        b = views[v['index']].get('bow_right')
+                        if (views[v['index']].get('nose') or '').startswith('unsure'):
+                            b = None                                       # its own read held back: follow the side
+                        boxes['mirror_flip'] = (not b) if b is not None else not bool(req.get('flip'))
+            if 'front' not in boxes:
+                return self.send(400, {'error': '정면은 켜져 있어야 합니다'})
+            boxes['side_flip'] = bool(req.get('flip'))
+            json.dump(boxes, open(os.path.join(JOBS, jid, 'boxes.json'), 'w'), indent=1)
+            label = (req.get('label') or j['label']).strip()
+            sw = {k: bool(req.get('switches', {}).get(k, v[0])) for k, v in SWITCHES.items()}
+            j.update(views=[dict(views[v['index']], role=v.get('role'), on=bool(v.get('on'))) for v in req.get('views', [])
+                            if v['index'] in views],
+                     flip=bool(req.get('flip')), nose_ok=True, label=label, safe=re.sub(r'[^\w가-힣-]+', '_', label).strip('_')[:40] or 'asset',
+                     length=float(req['length']), quality=req.get('quality', 'low'), part='shape',
+                     seed=int(req['seed']) if req.get('seed') not in (None, '') else None, switches=sw,
+                     outdir=(req.get('outdir') or '').strip(), status='queued', error='', copied_to='', gpu=chosen_gpu(st))
+            st['outdir'] = j['outdir']
+            save(st)
+            return self.send(200, j)
+
+
+PAGE = r'''<!doctype html><html lang="ko"><head><meta charset="utf-8"><title>2D → 3D 에셋 생성기</title>
+<script type="module" src="https://unpkg.com/@google/model-viewer@3.5.0/dist/model-viewer.min.js"></script>
+<style>
+:root{--bg:#15171c;--panel:#1d2027;--line:#30343d;--fg:#e4e6eb;--dim:#9aa0ab;--acc:#3b82f6;--ok:#22c55e;--bad:#ef4444}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--fg);font:14px system-ui,'Malgun Gothic',sans-serif;height:100vh;
+display:grid;grid-template-columns:290px 1fr 330px;gap:8px;padding:8px}
+section{background:var(--panel);border:1px solid var(--line);border-radius:8px;overflow:auto;display:flex;flex-direction:column}
+h3{margin:0 0 6px;font-size:13px;color:var(--dim);font-weight:600}.blk{padding:10px 12px;border-bottom:1px solid var(--line)}
+input,select,button{background:#11131a;color:var(--fg);border:1px solid var(--line);border-radius:6px;padding:6px 8px;font:inherit}
+input[type=checkbox]{padding:0}button{cursor:pointer}button.pri{background:var(--acc);border-color:var(--acc);font-weight:600}
+button:disabled{opacity:.45;cursor:default}.w{width:100%}.row{display:flex;gap:6px;align-items:center;flex-wrap:wrap}
+#drop{border:2px dashed var(--line);border-radius:8px;padding:18px;text-align:center;color:var(--dim);cursor:pointer}
+#drop.on{border-color:var(--acc);color:var(--fg)}.seg{display:flex}.seg button{flex:1;border-radius:0}.seg button:first-child{border-radius:6px 0 0 6px}
+.seg button:last-child{border-radius:0 6px 6px 0}.seg button.sel{background:var(--acc);border-color:var(--acc)}
+.tabs{display:flex;border-bottom:1px solid var(--line)}.tabs button{border:0;border-radius:0;background:none;padding:9px 14px;color:var(--dim)}
+.tabs button.sel{color:var(--fg);border-bottom:2px solid var(--acc)}.pane{display:none;flex:1;min-height:0;overflow:auto;padding:10px}.pane.sel{display:block}table.ana{border-collapse:collapse;margin:6px 0;font-size:12px;width:100%}table.ana td,table.ana th{border:1px solid var(--line,#444);padding:3px 6px;text-align:left}
+#stage{position:relative;display:inline-block}#stage img{max-width:100%;display:block}
+.ask{border:1px solid #f59e0b;background:rgba(245,158,11,.08);border-radius:6px;padding:10px 12px;margin:-24px 0 12px}
+.ask .opts{display:flex;gap:14px;flex-wrap:wrap;align-items:flex-end;margin-top:8px}.ask figure{margin:0;text-align:center}
+.ask canvas{display:block;border:2px solid #444;border-radius:4px;background:#111}.ask button canvas{cursor:pointer}
+.ask button{background:none;border:0;padding:0;color:inherit}.ask button:hover canvas{border-color:#f59e0b}.ask.done{border-color:#555;background:none;padding:6px 12px}
+.box{position:absolute;border:2px solid #22d3ee;border-radius:2px}.box.off{border-color:#555;border-style:dashed;background:rgba(0,0,0,.45)}
+.tag{position:absolute;left:-2px;top:-30px;display:flex;gap:4px;align-items:center;background:#0e7490;padding:2px 4px;border-radius:4px;white-space:nowrap}
+.box.off .tag{background:#444}.tag select{padding:1px 4px}.tog{position:relative;width:34px;height:18px;border-radius:9px;background:#555;cursor:pointer;flex:none}
+.tog::after{content:'';position:absolute;top:2px;left:2px;width:14px;height:14px;border-radius:50%;background:#fff;transition:.15s}
+.tog.on{background:var(--ok)}.tog.on::after{left:18px}model-viewer{width:100%;height:62vh;background:#0f1115;border-radius:8px}
+.card{border:1px solid var(--line);border-radius:8px;padding:8px;margin-bottom:8px;cursor:pointer}.card.sel{border-color:var(--acc)}
+.bar{height:6px;background:#2a2e37;border-radius:3px;overflow:hidden;margin:6px 0}.bar i{display:block;height:100%;background:var(--acc)}
+.st{font-size:12px;color:var(--dim)}.done{color:var(--ok)}.failed,.cancelled{color:var(--bad)}pre{white-space:pre-wrap;font-size:11px;margin:0}
+label.sw{display:flex;gap:8px;align-items:flex-start;padding:5px 0;border-bottom:1px solid #262a32}label.sw small{color:var(--dim);display:block}
+</style></head><body>
+<section>
+ <div class="blk"><h3>입력 이미지</h3><div id="drop">시트 그림을 끌어다 놓거나 눌러서 고르기<br><small>여러 장 가능 — 장마다 작업이 하나씩</small></div>
+  <input type="file" id="file" accept="image/*" multiple hidden><div id="thumb" class="st" style="margin-top:6px"></div></div>
+ <div class="blk"><h3>이름 · 실제 크기</h3><div class="row"><input id="label" class="w" placeholder="이름"></div>
+  <div class="row" style="margin-top:6px"><input id="length" type="number" step="0.01" min="0" style="width:90px" placeholder="m"> m <small class="st">가장 긴 변</small></div></div>
+ <div class="blk"><h3>해상도</h3><div class="seg"><button data-q="low" class="sel">저해상도</button><button data-q="high">고해상도</button></div></div>
+ <div class="blk"><h3>난수</h3><div class="row"><label><input type="checkbox" id="seedfix"> 고정</label>
+  <input id="seed" type="number" min="0" style="width:140px" disabled placeholder="체크를 풀면 무작위"></div></div>
+ <div class="blk"><h3>저장 경로</h3><div class="row"><input id="outdir" style="flex:1;min-width:0" placeholder="예: F:\에셋\비행기">
+  <button id="pickdir">폴더 선택</button></div></div>
+ <div class="blk" style="margin-top:auto"><button id="go" class="pri w" disabled>형상 생성</button>
+  <button id="tex" class="pri w" style="margin-top:6px" disabled>텍스처 생성</button>
+  <div class="st" style="margin-top:4px">형상을 먼저 만들고, 확인한 뒤 텍스처를 입힙니다</div><div id="msg" class="st" style="margin-top:6px"></div></div>
+</section>
+<section>
+ <div class="tabs" id="ctabs"><button data-t="views" class="sel">시점 선택</button><button data-t="result">결과</button><button data-t="analysis">형상 분석</button><span id="hw" class="st" style="margin-left:auto;padding:9px 12px"></span></div>
+ <div class="pane sel" id="p_views"><div class="row" style="margin-bottom:34px"><label><input type="checkbox" id="flip"> 측면 좌우 뒤집기</label>
+  <small class="st">측면도는 앞쪽이 왼쪽이어야 합니다 · 상자마다 역할과 켜기/끄기 — 그 시점이 없는 시트는 끄면 됩니다</small></div>
+  <div id="ask"></div><div id="stage"><div class="st">왼쪽에 시트 그림을 넣으면 판별된 시점이 여기 나옵니다.</div></div></div>
+ <div class="pane" id="p_result"><div id="res" class="st">작업 목록에서 끝난 작업을 고르면 결과가 여기 나옵니다.</div></div>
+ <div class="pane" id="p_analysis"><div id="ana" class="st">작업 목록에서 형상이 만들어진 작업을 고르면 형상 분석(지오메트리 메타데이터)이 여기 나옵니다.</div></div>
+</section>
+<section>
+ <div class="tabs" id="rtabs"><button data-t="jobs" class="sel">작업</button><button data-t="settings">설정</button><button data-t="log">로그</button></div>
+ <div class="pane sel" id="p_jobs"></div><div class="pane" id="p_settings"></div><div class="pane" id="p_log"><pre id="log"></pre></div>
+</section>
+<script>
+const $=s=>document.querySelector(s),$$=s=>[...document.querySelectorAll(s)];
+const KO={analysis:'형상 분석',panels:'판별',views:'입력 준비',cameras:'카메라',witness:'깊이 증인',struct:'구조',generate:'생성',parts:'부품',relations:'관계',
+ stage4:'4단계',texture:'텍스처',repair:'5단계',shape:'6단계',solidify:'닫힌 표면',rails:'난간',qem:'면 줄이기',tubes:'관',lines:'가는 선',bake:'굽기',lod:'LOD',sheet:'요약'};
+const STATUS={check:'시점 확인 대기',queued:'대기',running:'실행 중',done:'완료',failed:'실패',cancelled:'취소'};
+const PART={shape:'형상',texture:'텍스처'};
+const stLabel=j=>(PART[j.part]&&['queued','running','done','failed','cancelled'].includes(j.status)?PART[j.part]+' ':'')+(STATUS[j.status]||j.status);
+const canGo=j=>['check','failed','cancelled','done'].includes(j.status),canTex=j=>j.shape_ok&&!['queued','running'].includes(j.status);
+function buttons(j){$('#go').disabled=!canGo(j)||askNose(j);$('#tex').disabled=!canTex(j);}
+const ROLE={front:'정면',side:'측면',rear:'후면',side_mirror:'대칭 측면',top:'평면도',off:'(없음)'};
+const SW={stages:['2~6단계','부품·관계·4~6단계 (세 시점 이상 시트)'],lines:['가는 선 복원','와이어·지지대를 실제 굵기로'],top:['평면도 사용','시트에 평면도가 있으면 생성에 넣음'],
+ mirror:['좌우 대칭','6단계가 없을 때 상자 대칭'],rails:['곧은 난간','선박용'],lod2:['LOD2 만들기','8 %, 1024 텍스처'],review_pics:['단계별 검토 그림','부품·관계 단계 그림 (끄면 약 100초 빠름)'],
+ qem_pre:['GPU 면 줄이기','GPU로 160만 면까지 먼저 줄이고 Blender가 마무리 (약 2분 반 빠름, 열린 모서리 조금 늘어남)'],vggt_gpu:['VGGT GPU','약 150초 빠름 — 6단계 판이 두꺼워진 사례 있음'],
+ sam3_batch:['SAM 3 묶음 질의','2개씩 (끄면 1개씩, 조금 느림)'],time_detail:['구간 시간 기록','로그에 [time] 줄'],hf_online:['모델 내려받기 허용','새 PC 첫 실행'],
+ fuse:['시점별 가림 판정 융합','복셀마다 그 복셀을 보는 시점 위주로 특징을 합침 (끄면 Pixal3D 원래 방식, 모든 시점 평균)'],
+ clean_memory:['작업 전후 메모리 비우기','WSL 파일 캐시 비우기 + 남은 프로세스 정리']};
+let J=[],sel=null,q='low',sw={},views=[],edited=null,shown='',sure=false;
+const od=$('#outdir');
+try{od.value=localStorage.getItem('outdir')||'';sw=JSON.parse(localStorage.getItem('switches')||'{}')}catch(e){}
+od.onchange=()=>{try{localStorage.setItem('outdir',od.value)}catch(e){}};
+$('#pickdir').onclick=async()=>{$('#msg').textContent='Windows 폴더 선택 창을 확인하세요';
+ const r=await fetch('/api/pickdir',{method:'POST'});const o=await r.json();if(o.path){od.value=o.path;od.onchange();}$('#msg').textContent='';};
+function tabs(id){$$('#'+id+' button').forEach(b=>b.onclick=()=>{$$('#'+id+' button').forEach(x=>x.classList.toggle('sel',x===b));
+ const ps=[...b.parentElement.parentElement.querySelectorAll('.pane')];ps.forEach(p=>p.classList.toggle('sel',p.id==='p_'+b.dataset.t));if(b.dataset.t==='log')log();if(b.dataset.t==='analysis'){anaShown='';analysis(J.find(x=>x.id===sel));}})}
+tabs('ctabs');tabs('rtabs');const show=(t,k)=>$(`#${t} button[data-t=${k}]`).click();
+$$('.seg button').forEach(b=>b.onclick=()=>{q=b.dataset.q;$$('.seg button').forEach(x=>x.classList.toggle('sel',x===b))});
+$('#seedfix').onchange=e=>{$('#seed').disabled=!e.target.checked;if(e.target.checked&&!$('#seed').value)$('#seed').value=Math.floor(Math.random()*2**31)};
+const drop=$('#drop');drop.onclick=()=>$('#file').click();$('#file').onchange=e=>up([...e.target.files]);
+drop.ondragover=e=>{e.preventDefault();drop.classList.add('on')};drop.ondragleave=()=>drop.classList.remove('on');
+drop.ondrop=e=>{e.preventDefault();drop.classList.remove('on');up([...e.dataTransfer.files])};
+function thumb(src,name){$('#thumb').innerHTML=src?`<img src="${src}" style="max-width:100%;max-height:110px;border:1px solid var(--line);border-radius:4px;display:block"><div>${name||''}</div>`:'';}
+async function up(fs){for(const f of fs){$('#msg').textContent='시점 판별 중: '+f.name;thumb(URL.createObjectURL(f),f.name+' (판별 중)');
+ const r=await fetch('/api/upload',{method:'POST',headers:{'X-Filename':encodeURIComponent(f.name)},body:f});const j=await r.json();
+ await refresh();pick(j.id);} $('#msg').textContent='';}
+function pick(id){sel=id;const j=J.find(x=>x.id===id);if(!j)return;edited=null;thumb('/api/job/'+j.id+'/sheet',j.name||j.label);views=j.views.map(v=>({...v}));$('#flip').checked=!!j.flip;sure=false;
+ $('#label').value=j.label||'';$('#length').value=j.length||'';drawViews(j);drawJobs();
+ buttons(j);
+ if(j.shape_ok){result(j);show('ctabs','result')}else{show('ctabs','views')}}
+function drawViews(j){const s=$('#stage');s.innerHTML=`<img id="sheet" src="/api/job/${j.id}/sheet">`;const img=$('#sheet');
+ img.onload=()=>{const k=img.clientWidth/img.naturalWidth;views.forEach((v,i)=>{const [x0,y0,x1,y1]=v.box,d=document.createElement('div');
+  d.className='box'+(v.on?'':' off');Object.assign(d.style,{left:x0*k+'px',top:y0*k+'px',width:(x1-x0)*k+'px',height:(y1-y0)*k+'px'});
+  d.innerHTML=`<div class="tag">#${v.index} <select>${Object.keys(ROLE).map(r=>`<option value="${r}" ${r===v.role?'selected':''}>${ROLE[r]}</option>`).join('')}</select>
+   <span class="tog ${v.on?'on':''}" title="이 시점 켜기/끄기"></span></div>`;
+  d.querySelector('select').onchange=e=>{v.role=e.target.value;if(v.role==='off'){v.on=false;}drawViews(j)};
+  d.querySelector('.tog').onclick=()=>{v.on=!v.on;if(v.on&&v.role==='off')v.role='rear';drawViews(j)};s.appendChild(d)});ask(j)};
+ if(j.panels_error)$('#msg').textContent='판별 경고: '+j.panels_error.slice(-120);}
+// asked only when the read failed (10-19): the side's direction held back, or no front / side found. One click on the
+// side as drawn or mirrored — the one whose front end is on the left — sets the flip; jobs started once are not asked
+const sideView=()=>views.find(v=>v.on&&v.role==='side'),frontView=()=>views.find(v=>v.on&&v.role==='front');
+const askNose=j=>{const v=sideView();return j.side_nose!==undefined&&!j.nose_ok&&!sure&&v&&!(v.nose&&!v.nose.startsWith('unsure'))};
+function crop(box,mirror,h=120){const img=$('#sheet'),[x0,y0,x1,y1]=box,c=document.createElement('canvas');
+ c.height=h;c.width=Math.max(8,Math.round((x1-x0)/(y1-y0)*h));const g=c.getContext('2d');
+ if(mirror){g.translate(c.width,0);g.scale(-1,1)}g.drawImage(img,x0,y0,x1-x0,y1-y0,0,0,c.width,c.height);return c}
+function ask(j){const a=$('#ask');a.className='';a.innerHTML='';const miss=[];
+ if(j.side_nose!==undefined){if(!frontView())miss.push('정면');if(!sideView())miss.push('측면')}
+ if(miss.length){a.className='ask';a.innerHTML=`<b>판별 보류 — ${miss.join('·')}을(를) 찾지 못했습니다.</b> 아래 상자에서 그 시점의 역할을 골라 주세요.`}
+ if(askNose(j)){const sv=sideView(),fv=frontView();a.className='ask';
+  a.insertAdjacentHTML('beforeend',`${miss.length?'<br>':''}<b>판별 보류 — 측면도의 앞뒤를 정하지 못했습니다.</b> 앞(정면도에 보이는 쪽)이 <b>왼쪽</b>에 오는 그림을 눌러 주세요.<div class="opts"></div>`);
+  const o=a.querySelector('.opts');
+  if(fv){const f=document.createElement('figure');f.append(crop(fv.box,false));f.insertAdjacentHTML('beforeend','<figcaption class="st">정면 (참고)</figcaption>');o.append(f)}
+  [[false,'그린 그대로'],[true,'좌우 뒤집기']].forEach(([m,t])=>{const b=document.createElement('button'),f=document.createElement('figure');
+   f.append(crop(sv.box,m));f.insertAdjacentHTML('beforeend',`<figcaption>${t}</figcaption>`);b.append(f);
+   b.onclick=()=>{$('#flip').checked=m;sure=true;ask(j)};o.append(b)})}
+ else if(sure&&sideView()){if(!miss.length)a.className='ask done';
+  a.insertAdjacentHTML('beforeend',`${miss.length?'<br>':''}<span class="st">측면 방향 확정: ${$('#flip').checked?'좌우 뒤집기':'그린 그대로'} · </span><a href="#" id="reask">다시 고르기</a>`);
+  $('#reask').onclick=e=>{e.preventDefault();sure=false;ask(j)}}
+ buttons(j)}
+$('#flip').onchange=()=>{sure=true;const j=J.find(x=>x.id===sel);if(j)ask(j)};
+window.onresize=()=>{const j=J.find(x=>x.id===sel);if(j)drawViews(j)};
+$('#go').onclick=async()=>{const j=J.find(x=>x.id===sel);if(!j)return;
+ const body={views:views.map(v=>({index:v.index,role:v.role,on:v.on})),flip:$('#flip').checked,label:$('#label').value,length:+$('#length').value,
+  quality:q,seed:$('#seedfix').checked?$('#seed').value:'',outdir:od.value.trim(),switches:sw};
+ const r=await fetch('/api/job/'+j.id+'/start',{method:'POST',body:JSON.stringify(body)});const o=await r.json();
+ $('#msg').textContent=r.ok?'형상 생성을 대기열에 넣었습니다':o.error;refresh();};
+$('#tex').onclick=async()=>{const j=J.find(x=>x.id===sel);if(!j)return;
+ const r=await fetch('/api/job/'+j.id+'/texture',{method:'POST'});const o=await r.json();
+ $('#msg').textContent=r.ok?'텍스처 생성을 대기열에 넣었습니다':o.error;refresh();};
+// the compute GPU (10-20 user): this machine's NVIDIA cards; the jobs made from now on run on the one chosen
+function drawGpu(gs,cur){let b=$('#gpusel');if(!b){b=document.createElement('div');b.id='gpusel';b.style.marginBottom='10px';$('#p_settings').prepend(b);}
+ const key=gs.map(g=>g.uuid).join()+'|'+cur;if(b.dataset.key===key)return;b.dataset.key=key;
+ b.innerHTML=`<h3>연산 GPU</h3>`+(gs.length?`<select id="gpuSel" style="width:100%">${gs.map(g=>`<option value="${g.uuid}" ${g.uuid===cur?'selected':''}>${g.index}: ${g.name} (${(g.mem/1024).toFixed(0)} GB)</option>`).join('')}</select>
+ <div class="st" style="margin-top:4px">새로 만드는 작업부터 이 GPU로 계산합니다. 형상 토큰 상한은 VRAM에 비례(8 GB → 8,000)합니다.</div>`:'<div class="st">NVIDIA GPU를 찾지 못했습니다(nvidia-smi).</div>');
+ const sel=$('#gpuSel');if(sel)sel.onchange=async e=>{await fetch('/api/gpu',{method:'POST',body:JSON.stringify({uuid:e.target.value})});b.dataset.key='';refresh();};}
+function drawSettings(d){const p=$('#p_settings');p.innerHTML='<h3>선택 스위치 (기본값은 확정 파이프라인)</h3>';
+ Object.keys(SW).forEach(k=>{if(!(k in sw))sw[k]=d[k];const l=document.createElement('label');l.className='sw';
+  l.innerHTML=`<input type="checkbox" ${sw[k]?'checked':''}><span>${SW[k][0]}<small>${SW[k][1]}</small></span>`;
+  l.querySelector('input').onchange=e=>{sw[k]=e.target.checked;try{localStorage.setItem('switches',JSON.stringify(sw))}catch(x){}};p.appendChild(l)});
+ const b=document.createElement('button');b.textContent='기본값으로';b.style.marginTop='8px';b.onclick=()=>{sw={...d};try{localStorage.removeItem('switches')}catch(x){};drawSettings(d)};p.appendChild(b);}
+function drawJobs(){$('#p_jobs').innerHTML=J.map(j=>{const pct=j.status==='done'?100:Math.round(100*j.done/j.total);
+ return `<div class="card ${j.id===sel?'sel':''}" onclick="pick('${j.id}')"><b>${j.label||j.name}</b> <span class="st ${j.status}">${stLabel(j)}</span>
+ ${j.status==='running'?`<div class="st">${KO[j.step]||j.step||''} · ${j.done}/${j.total} 단계${j.eta!=null?' · 남은 시간 약 '+mmss(j.eta):''}</div><div class="bar"><i style="width:${pct}%"></i></div>`:''}
+ ${j.status==='done'?`<div class="st">${j.seconds} s · VRAM 최대 ${j.vram} MiB ${j.copied_to?'· 저장: '+j.copied_to:''}</div>`:''}
+ ${j.error?`<div class="st failed">${j.error.slice(-160).replace(/</g,'&lt;')}</div>`:''}
+ <div class="row" style="margin-top:6px">${['queued','running','check'].includes(j.status)?`<button onclick="event.stopPropagation();act('${j.id}','cancel')">취소</button>`:''}
+ ${['failed','cancelled'].includes(j.status)?`<button onclick="event.stopPropagation();act('${j.id}','resume')">이어서 실행${j.step?' ('+(KO[j.step]||j.step)+'부터)':''}</button>`:''}
+ ${j.status!=='running'?`<button onclick="event.stopPropagation();act('${j.id}','delete')">목록에서 지우기</button>`:''}</div></div>`}).join('')||'<div class="st">작업이 없습니다.</div>';}
+async function act(id,a){if(a==='delete'&&!confirm('목록에서 지울까요? (작업 파일은 남습니다)'))return;await fetch('/api/job/'+id+'/'+a,{method:'POST'});refresh();}
+// (10-20 user: the viewer reset every 4 s — the refresh compared a key without ':g'; one key for both now)
+const shownKey=j=>j.id+(j.tex_ok?':tex':':shape')+(j.shape_glb?':g':'');
+function result(j){const t=Date.now();shown=shownKey(j);
+ // two buttons above the viewer (10-20 user): the shape alone (shape.glb, grey) and the textured asset (lod0.glb)
+ const src=f=>`/api/job/${j.id}/file/${f}?${t}`;
+ const first=j.tex_ok&&!j.shape_glb?'lod0.glb':j.shape_glb&&(!j.tex_ok||resView==='shape')?'shape.glb':'lod0.glb';
+ const vb=(f,label,ok)=>`<button id="vb_${f[0]}" class="${f===first?'pri':''}" ${ok?'':'disabled title="아직 없음"'} onclick="resView='${f==='shape.glb'?'shape':'tex'}';$('#mv').src='${src(f)}';$('#vb_s')&&$('#vb_s').classList.toggle('pri',${f==='shape.glb'});$('#vb_l')&&$('#vb_l').classList.toggle('pri',${f!=='shape.glb'})">${label}</button>`;
+ const top=(j.shape_glb||j.tex_ok)?`<div class="row" style="margin-bottom:6px">${vb('shape.glb','형상만',j.shape_glb)}${vb('lod0.glb','텍스처',j.tex_ok)}</div>
+ <model-viewer id="mv" src="${src(first)}" camera-controls shadow-intensity="0.6" exposure="1.0"></model-viewer>`:'';
+ const dl=[['shape.glb',j.shape_glb],['lod0.glb',j.tex_ok],['lod1.glb',j.tex_ok]].filter(x=>x[1]).map(x=>`<a href="/api/job/${j.id}/file/${x[0]}" download><button>${x[0]}</button></a>`).join('');
+ const msg=!j.tex_ok?`<div class="st" style="margin:8px 0">형상만 만들어진 상태입니다 — 확인한 뒤 왼쪽의 [텍스처 생성]을 누르면 텍스처가 입혀집니다.</div>`:'';
+ $('#res').innerHTML=top+msg+`<div class="row" style="margin:8px 0">${dl}<a href="/api/job/${j.id}/file/summary.png" target="_blank"><button>검토 그림 크게</button></a><span class="st">${j.seconds} s · VRAM 최대 ${j.vram} MiB</span></div>
+ <img src="/api/job/${j.id}/file/summary.png?${t}" style="max-width:100%">`;}
+let resView='tex';
+let anaShown='',anaView='volume';
+const f3=a=>a?a.map(x=>(+x).toFixed(3)).join(' × '):'-',fx=(x,d=3)=>x==null?'-':(+x).toFixed(d),sci=x=>x==null?'-':(+x).toPrecision(3);
+// the shape analysis tab (10-20 user): one row of buttons above the viewer — each item its own 3D view and only its
+// own numbers below
+const ANA=[['volume','부피','volume.glb'],['mass','질량','mass.glb'],['com','무게중심','com.glb'],['boundary','경계','boundary.glb'],
+ ['difference','차이','difference.glb'],['parts','부품','parts.glb'],['convex','볼록 조각','convex.glb'],['thickness','두께','thickness.glb'],['seen','그림이 본 곳','seen.glb']];
+async function analysis(j){const box=$('#ana');
+ if(!j||!j.shape_ok){box.innerHTML='<div class="st">형상이 만들어진 작업을 고르면 여기서 분석합니다.</div>';anaShown='';return;}
+ const run=`<div class="row" style="margin:8px 0"><label>밀도 <input id="anaRho" type="number" value="1000" style="width:80px"> kg/m³</label>
+  <button class="pri" onclick="anaRun('${j.id}')">${j.ana_ok?'다시 분석':'형상 분석 실행'}</button><span class="st">약 1~2분 (볼록 분해 포함)</span></div>`;
+ if(['queued','running'].includes(j.status)&&j.part==='analysis'){box.innerHTML='<div class="st">형상 분석 중…</div>';anaShown='';return;}
+ if(!j.ana_ok){box.innerHTML='<div class="st">최종 메시에서 물리 계산에 쓰는 메타데이터(부피·질량·무게중심, 충돌 경계)를 만들고, 보이는 형상과 얼마나 다른지 보여 줍니다.</div>'+run;anaShown='';return;}
+ const key=j.id+':'+anaView;if(anaShown===key)return;anaShown=key;
+ const a=await (await fetch('/api/job/'+j.id+'/analysis/analysis.json?'+Date.now())).json();const t=Date.now();
+ if(!a.mass||!a.boundary||!a.files){box.innerHTML='<div class="st">이전 방식의 분석 결과입니다 — [다시 분석]을 누르면 새 항목으로 만듭니다.</div>'+run;return;}
+ if(!ANA.find(x=>x[0]===anaView))anaView='volume';
+ const it=ANA.find(x=>x[0]===anaView);
+ const mm=x=>x==null?'-':(1000*x).toFixed(1)+' mm',pct=x=>(100*x).toFixed(1)+'%';
+ const w=a.whole,M=a.mass,B=a.boundary,tp=a.topology,se=a.seen,ve=M.voxel_vs_exact,P=a.parts;
+ const how=M.method.startsWith('exact, after')?'정확 계산 (작은 구멍을 메운 뒤)':M.method.startsWith('exact')?'정확 계산 (닫힌 메시)':`복셀 계산 (한 칸 ${mm(w.voxel_m)})`;
+ const tv=P.reduce((s,p)=>s+p.volume_m3,0)||1,tm=P.reduce((s,p)=>s+p.mass_kg,0)||1;
+ const tbl=(head,rows)=>`<table class="ana"><tr>${head.map(h=>`<th>${h}</th>`).join('')}</tr>${rows.map(r=>`<tr>${r.map(c=>`<td>${c}</td>`).join('')}</tr>`).join('')}</table>`;
+ const note=x=>`<div class="st" style="margin:6px 0">${x}</div>`;
+ const D={
+  volume:()=>note('빨강(반투명): 보이는 메시 · 파랑: 부피 계산에 쓴 복셀 솔리드')+tbl(['전체','값'],[['계산 방식',how],['부피',sci(w.volume_m3)+' m³'],['크기',f3(w.box_size)+' m']].concat(ve?[['복셀과 정확 계산 차이','부피 '+(100*ve.volume_share).toFixed(2)+'% · 무게중심 '+mm(ve.centre_of_mass_shift_m)]]:[['참고',`메시가 완전히 닫혀 있지 않아(열린 모서리 ${tp.open_edges}, 비다양체 ${tp.non_manifold_edges}, 자기 교차 면 ${tp.self_intersecting_faces}) 복셀로 계산 — 한 칸 ${mm(w.voxel_m)}만큼 어긋날 수 있음`]]))
+   +tbl(['부품','부피 m³','비율'],P.map(p=>[p.part,sci(p.volume_m3),pct(p.volume_m3/tv)])),
+  mass:()=>note(`부품 색: 파랑 가벼움 → 빨강 무거움 · 밀도 ${a.density_kg_m3} kg/m³ (균일)`)+tbl(['전체','값'],[['질량',sci(w.mass_kg)+' kg'],['계산 방식',how]])
+   +tbl(['부품','질량 kg','비율'],P.map(p=>[p.part,sci(p.mass_kg),pct(p.mass_kg/tm)])),
+  com:()=>note('빨간 구: 전체 무게중심(바닥까지 빨간 선) · 작은 구: 부품별 무게중심(부품 색)')+tbl(['전체','값'],[['무게중심 (m)',f3(w.centre_of_mass)],
+   ['관성 Ixx / Iyy / Izz (kg·m²)',w.inertia_kg_m2?[0,1,2].map(i=>sci(w.inertia_kg_m2[i][i])).join(' / '):'-'],['계산 방식',how]])
+   +tbl(['부품','무게중심 (m)','관성 Ixx / Iyy / Izz'],P.map(p=>[p.part,f3(p.centre_of_mass),p.inertia_kg_m2?[0,1,2].map(i=>sci(p.inertia_kg_m2[i][i])).join(' / '):'-'])),
+  boundary:()=>note(`빨강(반투명): 보이는 메시 · 파랑 선: 충돌 경계(볼록 분해 ${B.pieces}조각)의 모서리 · 노랑: 꼭짓점`)
+   +tbl(['항목','값'],[['메시가 경계 밖',pct(B.mesh_outside_share)+' (상위 5% '+mm(B.mesh_sticks_out_m.p95)+', 최대 '+mm(B.mesh_sticks_out_m.max)+')'],
+    ['경계가 메시 밖','상위 5% '+mm(B.boundary_beyond_mesh_m.p95)+', 최대 '+mm(B.boundary_beyond_mesh_m.max)],
+    ['경계 면 ↔ 메시','평균 '+mm(B.boundary_surface_off_mesh_m.mean)+', 상위 5% '+mm(B.boundary_surface_off_mesh_m.p95)+', 최대 '+mm(B.boundary_surface_off_mesh_m.max)+' (오목한 곳이 메워진 만큼)']])
+   +tbl(['벽 (경계가 닿을 때)','보이는 메시'],['+X','-X','+Y','-Y','+Z','-Z'].map(k=>{const v=B.walls_m[k];return [k,mm(Math.abs(v))+' '+(v>0?'파고듦':'떠 있음')];})),
+  difference:()=>note(`메시 표면 색: 빨강 = 메시가 충돌 경계 밖으로 나옴 · 파랑 = 경계가 메시보다 바깥 · 흰색 = 일치 (색 끝 ±${mm(B.difference_range_m)})`)
+   +tbl(['항목','값'],[['메시가 경계 밖인 면적',pct(B.mesh_outside_share)],['나온 정도','상위 5% '+mm(B.mesh_sticks_out_m.p95)+', 최대 '+mm(B.mesh_sticks_out_m.max)],['경계가 바깥인 정도','상위 5% '+mm(B.boundary_beyond_mesh_m.p95)+', 최대 '+mm(B.boundary_beyond_mesh_m.max)]]),
+  parts:()=>note(`부품 기준: ${a.parts_from} · 부품마다 다른 색`)+tbl(['부품','크기 (m)','표면적 m²','그림이 본 비율'],P.map(p=>[p.part,f3(p.box_size),sci(p.surface_area_m2),pct(p.seen_share)]))
+   +note('접촉: '+(a.contacts.slice(0,12).map(c=>c.parts.join('–')+' '+sci(c.area_m2)+' m²').join(' · ')||'없음'))
+   +note(`메시 상태: 열린 모서리 ${tp.open_edges} · 비다양체 ${tp.non_manifold_edges} · 자기 교차 면 ${tp.self_intersecting_faces} · 대칭(x=0) ${pct(a.symmetry.share_within_1_voxel)}`),
+  convex:()=>note('물리 엔진 충돌용 볼록 조각 — 조각마다 다른 색. convex.glb를 그대로 엔진에 넣을 수 있음')+tbl(['항목','값'],[['조각 수',B.pieces],['꼭짓점',B.hull_vertices],['입력',B.method],['계산 시간',B.seconds+' s']]),
+  thickness:()=>note(`색: 얇음 빨강 → 두꺼움 파랑 (${a.thickness_range_m?mm(a.thickness_range_m[0])+' ~ '+mm(a.thickness_range_m[1]):'-'})`)
+   +tbl(['부품','최소','하위 5%','중앙'],P.map(p=>[p.part].concat(p.thickness_m?[mm(p.thickness_m.min),mm(p.thickness_m.p5),mm(p.thickness_m.median)]:['-','-','-']))),
+  seen:()=>note('초록: 입력 그림이 실제로 본 면 · 주황: 생성기가 추측한 면')+tbl(['항목','값'],[['그림이 본 면적',pct(se.area_share_seen)],['추측한 면적',pct(se.area_share_guessed)]].concat(Object.entries(se.views).map(([k,v])=>[k,v+' 면'])))
+ };
+ box.innerHTML=`<div class="row" style="margin-bottom:6px;flex-wrap:wrap">${ANA.map(v=>`<button class="${v[0]===anaView?'pri':''}" onclick="anaView='${v[0]}';anaShown='';analysis(J.find(x=>x.id==='${j.id}'))">${v[1]}</button>`).join('')}</div>
+ <model-viewer src="/api/job/${j.id}/analysis/${it[2]}?${t}" camera-controls exposure="1.0"></model-viewer>
+ <div class="st" style="margin:6px 0">단위: m · glb 좌표(Y 위) · ${a.seconds} s</div>${D[anaView]()}
+ <div class="row" style="margin:8px 0"><a href="/api/job/${j.id}/analysis/${it[2]}" download><button>${it[2]}</button></a><a href="/api/job/${j.id}/analysis/analysis.json" download><button>analysis.json</button></a></div>`+run;}
+async function anaRun(id){const r=await fetch('/api/job/'+id+'/analyze',{method:'POST',body:JSON.stringify({density:$('#anaRho').value})});
+ const o=await r.json();$('#msg').textContent=r.ok?'형상 분석을 대기열에 넣었습니다':o.error;anaShown='';refresh();}
+async function log(){if(!sel)return;const r=await fetch('/api/job/'+sel+'/log');$('#log').textContent=await r.text();}
+async function refresh(){const r=await fetch('/api/jobs');const d=await r.json();J=d.jobs;if(!od.value&&d.outdir)od.value=d.outdir;
+ if(!$('#p_settings').children.length)drawSettings(d.switches);drawGpu(d.gpus||[],d.gpu);drawJobs();const j=J.find(x=>x.id===sel);
+ if(j){buttons(j);if(j.shape_ok&&!['queued','running'].includes(j.status)&&shown!==shownKey(j))result(j);
+  if($('#p_analysis').classList.contains('sel'))analysis(j);}
+ if($('#p_log').classList.contains('sel'))log();}
+function mmss(s){const m=Math.floor(s/60);return m?`${m}분 ${s%60}초`:`${s}초`;}
+const g1=x=>x.toFixed(1),pc=(a,b)=>Math.round(100*a/b);
+async function hw(){try{const h=await (await fetch('/api/hw')).json();
+ $('#hw').textContent=`CPU ${Math.round(h.cpu)}%`+(h.gpu!=null?` · GPU ${Math.round(h.gpu)}% ${Math.round(h.temp)}°C · VRAM ${g1(h.vram)} GB (${pc(h.vram,h.vram_total)}%)`:'')+` · RAM ${g1(h.ram)} GB (${pc(h.ram,h.ram_total)}%)`;}catch(e){}}
+refresh();setInterval(refresh,4000);hw();setInterval(hw,2500);
+</script></body></html>'''
+
+
+def main():
+    port = int(sys.argv[1]) if len(sys.argv) > 1 else 8765
+    with LOCK:
+        st = load()
+        for j in st['jobs'].values():      # a job left 'running' by a stopped page server is not running any more
+            if j['status'] == 'running':
+                j['status'] = 'failed'
+                j['error'] = '페이지 서버가 멈춰 중단됨'
+        save(st)
+    if os.environ.get('WEBUI_NO_WORKER') != '1':          # (tests of the page alone)
+        threading.Thread(target=worker, daemon=True).start()
+    for name in MODEL_SERVERS:                              # (loading while the page opens: the first upload is fast too)
+        threading.Thread(target=model_server, args=(name,), daemon=True).start()
+    print(f'[webui] http://localhost:{port}', flush=True)
+    ThreadingHTTPServer(('0.0.0.0', port), H).serve_forever()
+
+
+if __name__ == '__main__':
+    main()

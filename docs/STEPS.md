@@ -1,0 +1,32 @@
+# 단계별 모듈 (`image_to_3d/make_asset.py`의 STEPS 순서)
+
+각 단계는 따로 된 프로세스로 돕니다: `python -m image_to_3d.<폴더>.<모듈>` (프로젝트 루트가 PYTHONPATH, `image_to_3d/__init__.py`의 `step()`).
+중간부터 다시 돌릴 때는 `--from <단계>`, 거기서 멈출 때는 `--until <단계>`. 각 단계가 왜 있는지는 [OVERVIEW.md](OVERVIEW.md).
+웹 화면의 두 버튼은 형상(`--until sheet`)과 텍스처(`--from texture`)입니다.
+
+| 단계 | 모듈 | 하는 일 |
+|---|---|---|
+| panels | `views/panels.py` (+ `views/mask.py`, `views/view_depth.py`(envs/mono)) | 시트에서 시점 그림 찾기(`--boxes`로 손 지정 가능), 역할·측면 방향 판별 |
+| views | `views/prepare_views.py` (+ `views/thin.py`) | 배경 제거·바닥 그림자 제거·리그(`camera/rig_4views.json`)에 맞춰 배치 |
+| cameras | `camera/cameras.py`, `camera/geo_cameras.py`(envs/geo), `camera/geo_eval.py` | 0단계: 그림 자체 기울기 + 1:3 평면도 돌림, VGGT-1B-Commercial 카메라 초깃값 |
+| witness | `camera/geo_cameras.py`, `camera/geo_witness.py`(envs/geo, envs/mono) | 깊이 증인 다섯(VGGT 시점별·MapAnything·DA3·DA3 mono·MoGe-2) |
+| struct | `structure/struct_stage.py` (+ `structure/structure_map.py`) | S단계: 시점별 구조 대응·공유 치수, 혼자 다른 시점은 그 자리에서 가중 낮춤 |
+| generate | `generation/generate_mv.py` (+ `generation/diag.py`, `generation/decoder_chunks.py`) | 1단계: Pixal3D 다중 시점 생성(외피 가림 가중 × S 가중), 형상만 — low 32³→512→1536(토큰 상한에 맞춰 128씩 낮춤), high 64³→1024 |
+| parts | `parts/part_split.py` (+ `parts/parts.py`) | 2단계: 부품 라벨(DINOv3 과잉 분할 → SAM 3 부품 단어 증거로 병합) |
+| relations | `parts/relations.py` | 3단계: 증인·관계·제자리 검사, 기준틀·몸통선·구조 이름 |
+| stage4 | `parts/stage4_prep.py`, `repair/zoom_check.py`, `generation/generate_mv.py` | 4단계: 뼈대 수정(두 시점 이상 동의해야 깎음) + 재생성 |
+| repair | `repair/candidates.py`, `repair/repair_merge.py` | 5단계: 원본 확대 대조로 조각 지우기·막대 깎기·중복 합침 |
+| shape | `repair/stage6_shape.py` | 6단계: 관계·대칭 보조·기본 도형·큰 형체 맞추기 |
+| solidify | `mesh/solidify.py` | 이중 껍질 → 닫힌 단일 면 |
+| rails | `mesh/simplify.py`, `mesh/cull_hidden.py`, `mesh/rails.py`, `mesh/cut_near.py` | GPU QEM 대리 메시에서 난간 검출·직선 경로, 원 메시에서 잘라냄 |
+| qem | `blender/blender_fix.py`(Blender), `mesh/cull_hidden.py` | Blender QEM, 밖에서 안 보이는 면 제거 |
+| tubes | `blender/blender_fix.py` | 직선 난간을 실제 굵기 관으로 |
+| lines | `mesh/lines.py` (+ `camera/geo_cameras.py`) | 가는 선·빠진 부재를 시점이 동의하는 곳만 실제 굵기로(1:3) |
+| sheet | `camera/cameras.py`(check), `output/review_stages.py` (+ `output/review_render.py`) | 시점별 IoU 기록, `summary.png` = 입력 시점·1단계·4단계 재생성·5·6단계·최종을 맞춘 카메라 + 비스듬히 두 각도로 |
+| texture | `generation/generate_mv.py` (`TEX_FROM`) | 4단계가 채택한 형상의 잠재 위에 1024 텍스처 흐름 → 색·재질 볼륨 |
+| bake | `output/bake.py` (+ `output/texture_color.py`) | 색 볼륨과 원본 그림 투영으로 텍스처 굽기, 재질 분류 |
+| lod | `blender/blender_fix.py`, `output/bake.py` | 단계별 감축 후 각각 굽기(LOD1, `--lod2`면 LOD2) |
+| (따로) | `output/shape_analysis.py` | make_asset 단계가 아님 — 웹 화면 「형상 분석」 탭이 끝난 작업에서 요청할 때 실행 |
+
+웹 화면 `image_to_3d/webui.py`: 작업 파일은 `jobs/<작업>/`(`I3D_JOBS`로 바꿈). 단계 서버 `image_to_3d/serve.py`는
+무거운 라이브러리를 한 번 불러 두고 단계마다 fork해 기동 시간을 줄입니다(`STEP_SERVER=0`이면 끔).

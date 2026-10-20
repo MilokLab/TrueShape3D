@@ -1,0 +1,152 @@
+#!/usr/bin/env bash
+# One-time install of everything the 3D asset maker runs on, into runtime/ (or $I3D_HOME): three Python environments,
+# the outside sources at the tested commits, the CUDA extensions built for this GPU, and the model weights.
+#
+#   setup/install.sh                 everything (about 55 GB when done, 1–2 h depending on the network)
+#   setup/install.sh --no-weights    environments only (setup/download_weights.py later)
+#
+# Needs: Linux x86_64 or WSL2, an NVIDIA GPU of the RTX 30 series or newer (8 GB), git, gcc/g++ (11–13), Python 3.10
+# with venv (Ubuntu 22.04: sudo apt install python3.10-venv; or set I3D_BASE_PY to a conda Python 3.10), and a Hugging
+# Face login with access to the gated models (README). Run again after a failure: finished steps are skipped.
+set -euo pipefail
+
+ROOT=$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)
+H=${I3D_HOME:-$ROOT/runtime}
+SRC=$H/src
+REQ=$ROOT/setup
+JOBS=${MAX_JOBS:-2}                  # parallel compile jobs (each takes 2–4 GB of RAM)
+WEIGHTS=1
+[ "${1:-}" = "--no-weights" ] && WEIGHTS=0
+
+say() { printf '\n== %s\n' "$*"; }
+die() { printf '\n!! %s\n' "$*" >&2; exit 1; }
+done_() { [ -f "$H/.done_$1" ]; }
+mark() { touch "$H/.done_$1"; }
+
+mkdir -p "$H" "$SRC" "$H/tmp"
+export TMPDIR=$H/tmp                 # (pip's builds and the CUDA installer unpack several GB here, not in /tmp)
+
+# ---------------------------------------------------------------------------------------------------------------- checks
+say "checks"
+[ "$(uname -m)" = x86_64 ] || die "x86_64 Linux only"
+command -v nvidia-smi >/dev/null || die "no NVIDIA driver (nvidia-smi) — under WSL2 install the Windows driver"
+CAP=$(nvidia-smi --query-gpu=compute_cap --format=csv,noheader | head -1 | tr -d ' ')
+GPU=$(nvidia-smi --query-gpu=name,memory.total --format=csv,noheader | head -1)
+echo "GPU: $GPU (compute $CAP)"
+awk -v c="$CAP" 'BEGIN { exit !(c >= 8.0) }' || die "compute capability $CAP: FlashAttention 2 needs 8.0+ (RTX 30 series or newer)"
+command -v git >/dev/null || die "git missing (sudo apt install git)"
+command -v g++ >/dev/null || die "g++ missing (sudo apt install build-essential)"
+BASE_PY=${I3D_BASE_PY:-$(command -v python3.10 || true)}
+[ -n "$BASE_PY" ] || die "Python 3.10 missing (sudo apt install python3.10 python3.10-venv, or I3D_BASE_PY=<conda python 3.10>)"
+"$BASE_PY" -c 'import sys, ensurepip; assert sys.version_info[:2] == (3, 10)' 2>/dev/null \
+  || die "$BASE_PY is not a Python 3.10 with venv (sudo apt install python3.10-venv)"
+FREE=$(df -BG --output=avail "$H" | tail -1 | tr -dc 0-9)
+echo "free space at $H: ${FREE} GB"
+[ "$FREE" -ge 65 ] || echo "!! less than 65 GB free — about 55 GB stays, and the install peaks near 61 GB"
+
+# --------------------------------------------------------------------------------------------- outside sources (pinned)
+clone() {  # url dir commit
+  [ -d "$SRC/$2/.git" ] || git clone -q "$1" "$SRC/$2"
+  git -C "$SRC/$2" fetch -q origin "$3" 2>/dev/null || true
+  git -C "$SRC/$2" checkout -q "$3"
+  git -C "$SRC/$2" submodule update -q --init --recursive
+}
+if ! done_ sources; then
+  say "sources"
+  clone https://github.com/TencentARC/Pixal3D.git Pixal3D f7cf38429b0bd264f1995f0f8743a88b1c728b94
+  clone https://github.com/microsoft/TRELLIS.2.git TRELLIS.2 75fbf0183001ed9876c8dbb35de6b68552ee08bd   # (o-voxel)
+  clone https://github.com/JeffreyXiang/CuMesh.git CuMesh 12289e1062f0603f2f0d0771b02e1395d247f26f
+  clone https://github.com/JeffreyXiang/FlexGEMM.git FlexGEMM 6dd94a859c26ee8246888502eada3dd8ad85532e
+  mark sources
+fi
+
+# ------------------------------------------------------------------------------------ CUDA 12.4 toolkit (building only)
+# The extensions compile against the CUDA the PyTorch wheels were built with (12.4). An existing 12.4 (CUDA_HOME or
+# /usr/local/cuda-12.4) is used as it is; otherwise NVIDIA's toolkit is installed without root under runtime/cuda-12.4.
+CUDA=${CUDA_HOME:-}
+for c in "$CUDA" /usr/local/cuda-12.4 "$H/cuda-12.4"; do
+  if [ -n "$c" ] && [ -x "$c/bin/nvcc" ] && "$c/bin/nvcc" --version | grep -q "release 12.4"; then CUDA=$c; break; fi
+  CUDA=
+done
+if [ -z "$CUDA" ]; then
+  say "CUDA 12.4.1 toolkit → $H/cuda-12.4 (download 4.3 GB)"
+  RUN=$H/tmp/cuda_12.4.1_550.54.15_linux.run
+  if [ ! -f "$RUN" ]; then
+    wget --progress=dot:giga -O "$RUN.part" \
+      https://developer.download.nvidia.com/compute/cuda/12.4.1/local_installers/cuda_12.4.1_550.54.15_linux.run
+    mv "$RUN.part" "$RUN"
+  fi
+  # (--nox11: without it the installer, run from a script, tries to open an xterm and stops)
+  sh "$RUN" --nox11 --silent --toolkit --toolkitpath="$H/cuda-12.4" --no-man-page --override --tmpdir="$H/tmp"
+  rm -f "$RUN"
+  CUDA=$H/cuda-12.4
+fi
+echo "CUDA toolkit: $CUDA"
+export CUDA_HOME=$CUDA PATH=$CUDA/bin:$PATH TORCH_CUDA_ARCH_LIST=$CAP MAX_JOBS=$JOBS
+
+# ------------------------------------------------------------------------------------------------------- environments
+venv() {  # name requirements-file setuptools-version
+  local E=$H/envs/$1
+  [ -x "$E/bin/python" ] || "$BASE_PY" -m venv "$E"
+  "$E/bin/pip" install -q "pip==26.2.1" "setuptools==$3" "wheel==0.48.0"
+  # the wheels first (torch among them), then the packages built from source: FlexGEMM compiles against that torch
+  # (--no-build-isolation), the pure-Python ones get their own build tools as pip does by default (Depth Anything 3:
+  # hatchling, which the environment itself does not need)
+  grep -v 'git+' "$REQ/$2" > "$H/tmp/$1.wheels.txt"
+  { grep '^--' "$REQ/$2"; grep 'git+' "$REQ/$2" | grep -v FlexGEMM || true; } > "$H/tmp/$1.src.txt"
+  { grep '^--' "$REQ/$2"; grep 'git+' "$REQ/$2" | grep FlexGEMM || true; } > "$H/tmp/$1.cuda.txt"
+  "$E/bin/pip" install -q --no-deps -r "$H/tmp/$1.wheels.txt"
+  if grep -q 'git+' "$H/tmp/$1.src.txt"; then "$E/bin/pip" install -q --no-deps --src "$SRC" -r "$H/tmp/$1.src.txt"; fi
+  if grep -q 'git+' "$H/tmp/$1.cuda.txt"; then
+    "$E/bin/pip" install -q --no-deps --no-build-isolation --src "$SRC" -r "$H/tmp/$1.cuda.txt"
+  fi
+}
+if ! done_ env_main; then
+  say "envs/main (Pixal3D, SAM 3, DINOv3, BiRefNet)"
+  venv main requirements-main.txt 84.0.0
+  say "CUDA extensions for compute $CAP: CuMesh, FlexGEMM, o-voxel (20–60 min)"
+  for d in CuMesh FlexGEMM TRELLIS.2/o-voxel; do
+    "$H/envs/main/bin/pip" install -q --no-deps --no-build-isolation "$SRC/$d"
+  done
+  mark env_main
+fi
+if ! done_ env_geo; then
+  say "envs/geo (VGGT-1B-Commercial, MapAnything)"
+  venv geo requirements-geo.txt 79.0.1
+  mark env_geo
+fi
+if ! done_ env_mono; then
+  say "envs/mono (Depth Anything 3, MoGe-2)"
+  venv mono requirements-mono.txt 79.0.1
+  mark env_mono
+fi
+
+# ----------------------------------------------------------------------- OpenGL libraries (pymeshlab), without root
+if ! ldconfig -p | grep -q 'libOpenGL.so.0' && [ ! -d "$H/syslib/root" ]; then
+  say "OpenGL libraries → $H/syslib (the system has none)"
+  mkdir -p "$H/syslib" && cd "$H/syslib"
+  apt-get download libopengl0 libglx0 libglvnd0 >/dev/null
+  for d in ./*.deb; do dpkg -x "$d" root; done
+  cd "$ROOT"
+fi
+
+# ------------------------------------------------------------------------------------------------------------ check
+say "imports"
+cd "$ROOT"
+PYTHONPATH=$ROOT LD_LIBRARY_PATH=$H/syslib/root/usr/lib/x86_64-linux-gnu:${LD_LIBRARY_PATH:-} "$H/envs/main/bin/python" -c "
+from image_to_3d import make_asset, webui      # (first: it answers the imports of the packages left out)
+import torch, flash_attn, natten, cumesh, flex_gemm, o_voxel, transformers
+print('main ok — torch', torch.__version__, 'cuda', torch.cuda.is_available())"
+PYTHONPATH=$ROOT "$H/envs/geo/bin/python" -c "from image_to_3d.camera import geo_cameras; import vggt, mapanything; print('geo ok')"
+PYTHONPATH=$ROOT "$H/envs/mono/bin/python" -c "from image_to_3d.camera import geo_witness; import depth_anything_3.api, moge; print('mono ok')"
+
+if [ "$CUDA" = "$H/cuda-12.4" ] && [ -z "${I3D_KEEP_CUDA:-}" ]; then
+  echo "(the CUDA toolkit installed here is needed only to build: removed, 7 GB — I3D_KEEP_CUDA=1 keeps it)"
+  rm -rf "$H/cuda-12.4"
+fi
+if [ "$WEIGHTS" = 1 ]; then
+  say "weights"
+  PYTHONPATH=$ROOT "$H/envs/main/bin/python" "$ROOT/setup/download_weights.py"
+fi
+rm -rf "$H/tmp"
+say "done — start it with ./asset_maker.sh (Windows: double-click asset_maker.cmd)"

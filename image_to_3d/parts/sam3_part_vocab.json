@@ -1,0 +1,719 @@
+{
+ "about": "SAM 3 part-evidence vocabulary (stage 2): 238 words \u2014 part/shape nouns (SA-Co, WordNet) + part names across fields, cut by greedy set cover on SAM 3 text embedding at 0.54 (191) joined with the one at 0.48 (87; 47 not in the first). Many masks per view are used as merge/split evidence, never the top one alone (user, 2026-10-06).",
+ "words": [
+  {
+   "word": "jackhammer"
+  },
+  {
+   "word": "propeller blade"
+  },
+  {
+   "word": "spigot"
+  },
+  {
+   "word": "headband"
+  },
+  {
+   "word": "flute"
+  },
+  {
+   "word": "chime"
+  },
+  {
+   "word": "rail"
+  },
+  {
+   "word": "detector"
+  },
+  {
+   "word": "altar"
+  },
+  {
+   "word": "engine nozzle"
+  },
+  {
+   "word": "steeple"
+  },
+  {
+   "word": "breastplate"
+  },
+  {
+   "word": "bedcover"
+  },
+  {
+   "word": "canopy"
+  },
+  {
+   "word": "girder"
+  },
+  {
+   "word": "armrest"
+  },
+  {
+   "word": "cord"
+  },
+  {
+   "word": "foot"
+  },
+  {
+   "word": "pole"
+  },
+  {
+   "word": "notebook"
+  },
+  {
+   "word": "heater"
+  },
+  {
+   "word": "bathroom"
+  },
+  {
+   "word": "tourniquet"
+  },
+  {
+   "word": "helmet visor"
+  },
+  {
+   "word": "feather"
+  },
+  {
+   "word": "machine"
+  },
+  {
+   "word": "stand"
+  },
+  {
+   "word": "stall"
+  },
+  {
+   "word": "grate"
+  },
+  {
+   "word": "carpeting"
+  },
+  {
+   "word": "pontoon"
+  },
+  {
+   "word": "pedal"
+  },
+  {
+   "word": "backrest"
+  },
+  {
+   "word": "barrel"
+  },
+  {
+   "word": "wristwatch"
+  },
+  {
+   "word": "slat"
+  },
+  {
+   "word": "alcove"
+  },
+  {
+   "word": "fortress"
+  },
+  {
+   "word": "hinge"
+  },
+  {
+   "word": "speedometer"
+  },
+  {
+   "word": "clipboard"
+  },
+  {
+   "word": "telephone"
+  },
+  {
+   "word": "shoehorn"
+  },
+  {
+   "word": "hem"
+  },
+  {
+   "word": "fuselage"
+  },
+  {
+   "word": "aileron"
+  },
+  {
+   "word": "door"
+  },
+  {
+   "word": "spout"
+  },
+  {
+   "word": "mane"
+  },
+  {
+   "word": "platform"
+  },
+  {
+   "word": "lightbulb"
+  },
+  {
+   "word": "cloche"
+  },
+  {
+   "word": "wing strut"
+  },
+  {
+   "word": "conning tower"
+  },
+  {
+   "word": "keel"
+  },
+  {
+   "word": "roof"
+  },
+  {
+   "word": "chassis"
+  },
+  {
+   "word": "tabletop"
+  },
+  {
+   "word": "shelf"
+  },
+  {
+   "word": "screen"
+  },
+  {
+   "word": "plate"
+  },
+  {
+   "word": "glass"
+  },
+  {
+   "word": "bar"
+  },
+  {
+   "word": "flooring"
+  },
+  {
+   "word": "finger"
+  },
+  {
+   "word": "collar"
+  },
+  {
+   "word": "tape"
+  },
+  {
+   "word": "rifle"
+  },
+  {
+   "word": "headrest"
+  },
+  {
+   "word": "detonator"
+  },
+  {
+   "word": "primer"
+  },
+  {
+   "word": "propeller"
+  },
+  {
+   "word": "hull"
+  },
+  {
+   "word": "anchor"
+  },
+  {
+   "word": "wheel"
+  },
+  {
+   "word": "saddle"
+  },
+  {
+   "word": "gear"
+  },
+  {
+   "word": "hook"
+  },
+  {
+   "word": "pulley"
+  },
+  {
+   "word": "wall"
+  },
+  {
+   "word": "pillar"
+  },
+  {
+   "word": "drawer"
+  },
+  {
+   "word": "knob"
+  },
+  {
+   "word": "rim"
+  },
+  {
+   "word": "keyboard"
+  },
+  {
+   "word": "foliage"
+  },
+  {
+   "word": "leg"
+  },
+  {
+   "word": "product"
+  },
+  {
+   "word": "short"
+  },
+  {
+   "word": "gemstone"
+  },
+  {
+   "word": "computer"
+  },
+  {
+   "word": "rein"
+  },
+  {
+   "word": "snowboard"
+  },
+  {
+   "word": "cupboard"
+  },
+  {
+   "word": "pavement"
+  },
+  {
+   "word": "enclosure"
+  },
+  {
+   "word": "clamp"
+  },
+  {
+   "word": "nail"
+  },
+  {
+   "word": "headboard"
+  },
+  {
+   "word": "extinguisher"
+  },
+  {
+   "word": "engraving"
+  },
+  {
+   "word": "xylophone"
+  },
+  {
+   "word": "bezel"
+  },
+  {
+   "word": "housing"
+  },
+  {
+   "word": "ophthalmoscope"
+  },
+  {
+   "word": "reflector"
+  },
+  {
+   "word": "cockpit"
+  },
+  {
+   "word": "tail section"
+  },
+  {
+   "word": "float"
+  },
+  {
+   "word": "heat shield"
+  },
+  {
+   "word": "rocket booster"
+  },
+  {
+   "word": "suspension lines"
+  },
+  {
+   "word": "deck"
+  },
+  {
+   "word": "porthole"
+  },
+  {
+   "word": "hood"
+  },
+  {
+   "word": "side mirror"
+  },
+  {
+   "word": "handlebar"
+  },
+  {
+   "word": "spring"
+  },
+  {
+   "word": "pipe"
+  },
+  {
+   "word": "railing"
+  },
+  {
+   "word": "pylon"
+  },
+  {
+   "word": "seat"
+  },
+  {
+   "word": "cushion"
+  },
+  {
+   "word": "head"
+  },
+  {
+   "word": "trigger"
+  },
+  {
+   "word": "stock"
+  },
+  {
+   "word": "speaker"
+  },
+  {
+   "word": "drumhead"
+  },
+  {
+   "word": "trunk"
+  },
+  {
+   "word": "flower"
+  },
+  {
+   "word": "rock"
+  },
+  {
+   "word": "moss"
+  },
+  {
+   "word": "paw"
+  },
+  {
+   "word": "shell"
+  },
+  {
+   "word": "beard"
+  },
+  {
+   "word": "clothing"
+  },
+  {
+   "word": "boot"
+  },
+  {
+   "word": "glove"
+  },
+  {
+   "word": "shoe"
+  },
+  {
+   "word": "ball"
+  },
+  {
+   "word": "structure"
+  },
+  {
+   "word": "curtain"
+  },
+  {
+   "word": "monument"
+  },
+  {
+   "word": "chicken"
+  },
+  {
+   "word": "artwork"
+  },
+  {
+   "word": "towel"
+  },
+  {
+   "word": "facade"
+  },
+  {
+   "word": "cover"
+  },
+  {
+   "word": "sweatshirt"
+  },
+  {
+   "word": "dashboard"
+  },
+  {
+   "word": "shutter"
+  },
+  {
+   "word": "bookshelf"
+  },
+  {
+   "word": "outlet"
+  },
+  {
+   "word": "tee"
+  },
+  {
+   "word": "scoreboard"
+  },
+  {
+   "word": "filter"
+  },
+  {
+   "word": "guitar"
+  },
+  {
+   "word": "sole"
+  },
+  {
+   "word": "cross"
+  },
+  {
+   "word": "bell"
+  },
+  {
+   "word": "hedge"
+  },
+  {
+   "word": "slide"
+  },
+  {
+   "word": "oximeter"
+  },
+  {
+   "word": "cartoon"
+  },
+  {
+   "word": "stretcher"
+  },
+  {
+   "word": "tableware"
+  },
+  {
+   "word": "cladding"
+  },
+  {
+   "word": "patina"
+  },
+  {
+   "word": "overlay"
+  },
+  {
+   "word": "steamer"
+  },
+  {
+   "word": "layer"
+  },
+  {
+   "word": "battlement"
+  },
+  {
+   "word": "crusher"
+  },
+  {
+   "word": "cutout"
+  },
+  {
+   "word": "skin"
+  },
+  {
+   "word": "lip"
+  },
+  {
+   "word": "stile"
+  },
+  {
+   "word": "lathe"
+  },
+  {
+   "word": "skylight"
+  },
+  {
+   "word": "seal"
+  },
+  {
+   "word": "quarters"
+  },
+  {
+   "word": "magnet"
+  },
+  {
+   "word": "lager"
+  },
+  {
+   "word": "upper"
+  },
+  {
+   "word": "tailpiece"
+  },
+  {
+   "word": "blackboard"
+  },
+  {
+   "word": "shroud"
+  },
+  {
+   "word": "goalpost"
+  },
+  {
+   "word": "microchip"
+  },
+  {
+   "word": "headline"
+  },
+  {
+   "word": "snowbank"
+  },
+  {
+   "word": "polisher"
+  },
+  {
+   "word": "oar"
+  },
+  {
+   "word": "watchtower"
+  },
+  {
+   "word": "playpen"
+  },
+  {
+   "word": "valve"
+  },
+  {
+   "word": "sash"
+  },
+  {
+   "word": "claw"
+  },
+  {
+   "word": "rod"
+  },
+  {
+   "word": "elevator"
+  },
+  {
+   "word": "gun"
+  },
+  {
+   "word": "mat"
+  },
+  {
+   "word": "coverlet"
+  },
+  {
+   "word": "lampshade"
+  },
+  {
+   "word": "harness"
+  },
+  {
+   "word": "torso"
+  },
+  {
+   "word": "disc"
+  },
+  {
+   "word": "floor"
+  },
+  {
+   "word": "room"
+  },
+  {
+   "word": "dial"
+  },
+  {
+   "word": "overhang"
+  },
+  {
+   "word": "button"
+  },
+  {
+   "word": "pen"
+  },
+  {
+   "word": "seatbelt"
+  },
+  {
+   "word": "lens"
+  },
+  {
+   "word": "flagpole"
+  },
+  {
+   "word": "hemline"
+  },
+  {
+   "word": "frame"
+  },
+  {
+   "word": "tent"
+  },
+  {
+   "word": "thumb"
+  },
+  {
+   "word": "marimba"
+  },
+  {
+   "word": "padlock"
+  },
+  {
+   "word": "chain"
+  },
+  {
+   "word": "bowl"
+  },
+  {
+   "word": "leaf"
+  },
+  {
+   "word": "face"
+  },
+  {
+   "word": "video"
+  },
+  {
+   "word": "sweatpants"
+  },
+  {
+   "word": "caboose"
+  },
+  {
+   "word": "shellfish"
+  },
+  {
+   "word": "back"
+  },
+  {
+   "word": "sprocket"
+  },
+  {
+   "word": "fortification"
+  },
+  {
+   "word": "column"
+  },
+  {
+   "word": "backpack"
+  },
+  {
+   "word": "strip"
+  },
+  {
+   "word": "gasket"
+  },
+  {
+   "word": "refractometer"
+  }
+ ]
+}
