@@ -14,7 +14,10 @@ shading) and wipe thin parts as noise. So the mesh is turned into a solid first:
   2 enclosed cavities filled (binary fill holes): a closed hull becomes solid; and (SOLID_FILL=close, default) the
     slab's own gaps closed by SOLID_CLOSE voxels first, so a hollow body whose skin has small gaps is filled too
   3 the zero level of (distance − thickness), cavities counted as inside, contoured once (marching cubes): the level
-    falls between grid points where the offset surface really is — one watertight surface without stair steps
+    falls between grid points where the offset surface really is — one watertight surface without stair steps.
+    Contoured at SOLID_LEVEL voxels (default 1.25; 0 = at the thickness, as before 10-21) and moved back in to the
+    thickness along the distance's gradient: under one voxel off the surface the unsigned distance's fold is inside the
+    grid edges and the surface came in bands like contour lines (a car's bonnet; neighbour-face angle mean 5.9° → 2.9°)
 Axes and scale unchanged.
 
 Silhouette edit (VIEWS given) — the input pictures are the reference, the model is made to agree with them as a whole,
@@ -225,7 +228,11 @@ def main():
     # the distance itself, offset by the slab half-thickness, is the field (negative inside): contouring it lands
     # between grid points where the surface really is — no stair steps (a 0/1 grid, even blurred, leaves them as
     # diagonal ribs, and QEM then sees no flat panel anywhere); filled cavities count as deep inside
-    field = np.where(filled & ~solid, -h, dist - th * h).astype(np.float32)
+    # the level contoured at least SOLID_LEVEL voxels off the surface, then the vertices moved back in to `th` (10-21,
+    # a car's bonnet in bands like contour lines): the unsigned distance folds at the surface, and a level under one
+    # voxel off it has grid edges whose inner end lies past the fold — the crossing shifts with where the grid falls
+    lv = max(th, float(os.environ.get('SOLID_LEVEL', '1.25')))
+    field = np.where(filled & ~solid, -h, dist - lv * h).astype(np.float32)
     if added is not None:
         field[added] = np.minimum(field[added], -0.5 * h)
         field[carved] = np.maximum(field[carved], 0.5 * h)
@@ -234,6 +241,18 @@ def main():
     out_m = trimesh.Trimesh(verts, faces[:, ::-1], process=True)   # (skimage winds inward for a filled solid)
     if out_m.volume < 0:
         out_m.invert()
+    if lv > th:
+        # moved back in to `th` along the distance's own gradient (unit length, unfolded at the level contoured —
+        # the mesh's vertex normals on marching-cubes slivers turned faces over), read at each vertex by central
+        # differences of the grid; the filled cavity's flat -h and the slab are not where these vertices sit
+        g = (out_m.vertices - lo) / h
+        e = np.eye(3)
+        grad = np.stack([ndimage.map_coordinates(dist, (g + 0.5 * e[k]).T, order=1, mode='nearest')
+                         - ndimage.map_coordinates(dist, (g - 0.5 * e[k]).T, order=1, mode='nearest') for k in range(3)], 1) / h
+        nrm = np.linalg.norm(grad, axis=1, keepdims=True)
+        ok = nrm[:, 0] > 0.5                       # (a ridge of the distance: two surfaces equally near — left as it is)
+        step = np.where(ok[:, None], grad / np.maximum(nrm, 1e-9), 0.0)
+        out_m.vertices = out_m.vertices - step * ((lv - th) * h)
     out_m.export(out)
     print(f'[solidify] grid {n.tolist()} (voxel {h:.5f}), solid {solid.sum():,} → filled {filled.sum():,} voxels '
           f'({t1 - t0:.0f} s distance); {len(out_m.faces):,} faces, watertight {out_m.is_watertight} '
