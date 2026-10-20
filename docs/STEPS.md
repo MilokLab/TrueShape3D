@@ -24,7 +24,7 @@
 | lines | `mesh/lines.py` (+ `camera/geo_cameras.py`) | 가는 선·빠진 부재를 시점이 동의하는 곳만 실제 굵기로(1:3) |
 | sheet | `camera/cameras.py`(check), `output/review_stages.py` (+ `output/review_render.py`) | 시점별 IoU 기록, `summary.png` = 입력 시점·1단계·4단계 재생성·5·6단계·최종을 맞춘 카메라 + 비스듬히 두 각도로 |
 | texture | `generation/generate_mv.py` (`TEX_FROM`) | 4단계가 채택한 형상의 잠재 위에 1024 텍스처 흐름 → 색·재질 볼륨 |
-| bake | `output/bake.py` (+ `output/texture_color.py`) | 색 볼륨과 원본 그림 투영으로 텍스처 굽기, 재질 분류 |
+| bake | `output/bake.py` (+ `output/texture_color.py`, `output/normal_bake.py`) | 색 볼륨과 원본 그림 투영으로 텍스처 굽기, 재질 분류, 닫힌 표면(면 줄이기 전)에서 노멀 맵 굽기(glb에 TANGENT 포함) |
 | lod | `blender/blender_fix.py`, `output/bake.py` | 단계별 감축 후 각각 굽기(LOD1, `--lod2`면 LOD2) |
 | (따로) | `output/shape_analysis.py` | make_asset 단계가 아님 — 웹 화면 「형상 분석」 탭이 끝난 작업에서 요청할 때 실행 |
 

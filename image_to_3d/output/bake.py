@@ -172,6 +172,22 @@ def main():
         if os.environ.get('TEX_FINAL_MATCH', '0') == '1':
             texI = TC.match(texI, TC.used_mask(uvs, np.asarray(glb.faces), Hh, Ww), os.environ['VIEWS_DIR'])
         glb.visual.material.baseColorTexture = Image.fromarray(np.concatenate([texI, rgba[..., 3:]], -1))
+    # the normal map from the dense surface (NORMAL_HIGH: make_asset's dense_nr.ply, the generator frame; to_glb's
+    # frame is (x, z, −y) of it) onto this mesh's UVs at the colour texture's size — normal_bake.py; NORMAL_MAP=0: none
+    high, nmap_flat = os.environ.get('NORMAL_HIGH'), None
+    if high and os.path.exists(high) and os.environ.get('NORMAL_MAP', '1') == '1':
+        from image_to_3d.output import normal_bake as NB
+        hm = trimesh.load(high, force='mesh', process=False)
+        HP = np.asarray(hm.vertices)
+        tn = time.time()
+        Hh, Ww = np.asarray(glb.visual.material.baseColorTexture).shape[:2]
+        nmap, nmap_flat = NB.bake(np.asarray(glb.vertices), np.asarray(glb.faces), np.asarray(glb.visual.uv),
+                                  np.asarray(glb.vertex_normals), np.stack([HP[:, 0], HP[:, 2], -HP[:, 1]], 1),
+                                  np.asarray(hm.faces), Hh, Ww)
+        glb.visual.material.normalTexture = Image.fromarray(nmap)
+        print(f'[bake] normal map {Ww}² from {len(hm.faces):,} faces: flat on {nmap_flat:.3f} of the texels '
+              f'({time.time() - tn:.0f} s)', flush=True)
+        del hm
     glb.apply_transform(ROT)
     mat = glb.visual.material
     mat.name, mat.doubleSided = 'surface', True
@@ -209,7 +225,12 @@ def main():
             mat.baseColorTexture.convert('RGB').save(buf, 'JPEG', quality=92)
             buf.seek(0)
             mat.baseColorTexture = Image.open(buf)
+    if nmap_flat is not None:
+        # the frame the normal map was baked in, in the glb's own axes (the same tangents, turned with the mesh)
+        glb.vertex_attributes['TANGENT'] = NB.tangents(glb.vertices, glb.faces, glb.visual.uv, glb.vertex_normals)
     scene.export(out)
+    if nmap_flat is not None:
+        NB.tangent_attribute(out)
     print(f'[bake] {len(glb.faces):,} faces {counts}, texture {size}², ×{mpu} m, {time.time() - t:.0f} s → {out}', flush=True)
 
 

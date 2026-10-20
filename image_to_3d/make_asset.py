@@ -865,8 +865,8 @@ def main():
     def bake():
         rails_ply = P('final_rails.ply') if os.path.exists(P('final_rails.ply')) else 'none'
         run([PY, *M('bake'), P('raw.pt'), P('final.ply'), P('lod0.glb'), str(a.tex), rails_ply, '0'], log,
-            env=dict({'ADDED': P('dense_added.npz'), 'MIRROR': str(mirror()), 'MPU': str(mpu())}, **lines_env(), **tex_env(),
-                     **shape_env()))
+            env=dict({'ADDED': P('dense_added.npz'), 'MIRROR': str(mirror()), 'MPU': str(mpu()), 'NORMAL_HIGH': P('dense_nr.ply')},
+                     **lines_env(), **tex_env(), **shape_env()))
 
     def shape_env():
         # stage 6's moves for the colour volume to follow (bake.py follow; shape.pt's `source`)
@@ -885,8 +885,8 @@ def main():
         for i, r, tx, rl in levels:
             blender([winpath(P('final.ply')), winpath(P(f'lod{i}.ply')), winpath(P(f'lod{i}.blend')), str(int(n * r)), 'holes=0', f'sym={mirror()}'], log)
             run([PY, *M('bake'), P('raw.pt'), P(f'lod{i}.ply'), P(f'lod{i}.glb'), str(tx), rl, '0'], log,
-                env=dict({'ADDED': P('dense_added.npz'), 'MIRROR': str(mirror()), 'MPU': str(mpu())}, **lines_env(),
-                         **tex_env(), **shape_env()))
+                env=dict({'ADDED': P('dense_added.npz'), 'MIRROR': str(mirror()), 'MPU': str(mpu()),
+                          'NORMAL_HIGH': P('dense_nr.ply')}, **lines_env(), **tex_env(), **shape_env()))
 
     def sheet():
         # the shape against every view drawn on the sheet (the dropped ones too): IoU per view
