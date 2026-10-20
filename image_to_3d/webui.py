@@ -1,5 +1,5 @@
 """Local web page for make_asset.py (10-15 redesign): left — the input (a toggle, 10-21: one turnaround sheet, or one
-picture per view — each picture one box, its role chosen the same way; no view reading then), resolution, seed, save
+picture per view — each picture's object boxed on its own, its role chosen the same way), resolution, seed, save
 folder and two buttons: the shape (make_asset --until sheet) and then the texture (--from texture: texture, bake, LOD;
 10-18 user — the texture its own button, on the decided pipeline: no texture choice any more); centre — the sheet's
 views (each box's role and an on/off toggle: not every sheet has every view) and the result (3D viewer + review
@@ -325,6 +325,23 @@ def worker():
                 save(st)
 
 
+def read_panels(jd, sheet, name='panels'):
+    """panels.py on one picture (the model server when it is up, else a process of its own) → (its json, the run)."""
+    args = [sheet, os.path.join(jd, name + '.json'), os.path.join(jd, name + '.png')]
+    env = step_env(dict(os.environ, DEPTH_CACHE=os.path.join(jd, 'depth_cache'),
+                        I3D_DEPTH_SOCK=model_server('mono') or '', **gpu_env(chosen_gpu())))
+    code = serve.call(model_server('main', wait=120), 'image_to_3d.views.panels', args, env,
+                      os.path.join(jd, name + '.log'), cwd=ROOT)
+    if code is None:           # (no model server: a process of its own, as before)
+        r = subprocess.run([PY, *M('panels'), *args], capture_output=True, text=True, env=env)
+    else:
+        r = subprocess.CompletedProcess(args, code, '', open(os.path.join(jd, name + '.log'), errors='replace').read())
+    try:
+        return json.load(open(os.path.join(jd, name + '.json'))), r
+    except (OSError, ValueError):
+        return {}, r
+
+
 class H(BaseHTTPRequestHandler):
     def log_message(self, *a):
         pass
@@ -422,8 +439,9 @@ class H(BaseHTTPRequestHandler):
             return self.send(200, {'path': paths.pick_dir()})
         if u.path == '/api/upload' and self.headers.get('X-Sizes'):
             # one picture per view (10-21 user, the multi-image toggle): X-Filenames + X-Sizes, the files one after
-            # another in the body. Each picture is one box (the whole picture: prepare_views removes its background
-            # on its own), its role first by the order given — front, side, rear, plan — then the person's choice
+            # another in the body. Each picture read on its own by panels.py — the object's box without the background,
+            # as a sheet's (a photo's other things may come as boxes too: off) — the largest box's role first by the
+            # order given (front, side, rear, plan), then the person's choice; no reading across the pictures
             sizes = [int(x) for x in self.headers['X-Sizes'].split(',') if x]
             names = json.loads(urllib.parse.unquote(self.headers.get('X-Filenames', '[]')))
             if not sizes or len(names) != len(sizes) or sum(sizes) != len(body):
@@ -436,7 +454,7 @@ class H(BaseHTTPRequestHandler):
             jid = time.strftime('%Y%m%d_%H%M%S') + '_' + (re.sub(r'[^A-Za-z0-9_]', '', safe)[:20] or 'asset')
             jd = os.path.join(JOBS, jid)
             os.makedirs(os.path.join(jd, 'inputs'), exist_ok=True)
-            files, views, at = [], [], 0
+            files, views, at, errs = [], [], 0, []
             for i, (n, k) in enumerate(zip(names, sizes)):
                 stem, ext = os.path.splitext(n)
                 stem = re.sub(r'[^\w가-힣-]+', '_', stem).strip('_')[:40] or 'view'
@@ -454,11 +472,18 @@ class H(BaseHTTPRequestHandler):
                 except OSError as e:
                     return self.send(400, {'error': f'그림을 읽지 못했습니다: {n} ({e})'})
                 files.append(f)
+                pj, r = read_panels(jd, f, f'panels_{i + 1}')
+                if r.returncode:
+                    errs.append(f'{n}: {r.stderr[-200:]}')
+                area = lambda b: (b[2] - b[0]) * (b[3] - b[1])
+                boxes = sorted((r_['box'] for r_ in pj.get('regions', [])), key=area, reverse=True) or [[0, 0, w, h]]
                 role = ('front', 'side', 'rear', 'top')[i] if i < 4 else 'off'
-                views.append(dict(index=i, box=[0, 0, w, h], role=role, on=role != 'off', file=f, src=n))
+                for k, b in enumerate(boxes):
+                    views.append(dict(index=len(views), pic=i, box=b, role=role if k == 0 else 'off',
+                                      on=k == 0 and role != 'off', file=f, src=n))
             job = {'id': jid, 'name': names[0] if len(names) == 1 else f'{names[0]} 외 {len(names) - 1}장', 'label': label,
                    'safe': safe, 'length': 0, 'sheet': files[0], 'sources': files, 'created': time.time(),
-                   'status': 'check', 'views': views, 'flip': False, 'panels_error': '', 'problem': ''}
+                   'status': 'check', 'views': views, 'flip': False, 'panels_error': '\n'.join(errs)[-400:], 'problem': ''}
             with LOCK:
                 st = load()
                 st['jobs'][jid] = job
@@ -474,19 +499,7 @@ class H(BaseHTTPRequestHandler):
             os.makedirs(jd, exist_ok=True)
             sheet = os.path.join(jd, 'sheet' + ext)
             open(sheet, 'wb').write(body)
-            args = [sheet, os.path.join(jd, 'panels.json'), os.path.join(jd, 'panels.png')]
-            env = step_env(dict(os.environ, DEPTH_CACHE=os.path.join(jd, 'depth_cache'),
-                                I3D_DEPTH_SOCK=model_server('mono') or '', **gpu_env(chosen_gpu())))
-            code = serve.call(model_server('main', wait=120), 'image_to_3d.views.panels', args, env,
-                              os.path.join(jd, 'panels.log'), cwd=ROOT)
-            if code is None:           # (no model server: a process of its own, as before)
-                r = subprocess.run([PY, *M('panels'), *args], capture_output=True, text=True, env=env)
-            else:
-                r = subprocess.CompletedProcess(args, code, '', open(os.path.join(jd, 'panels.log'), errors='replace').read())
-            try:
-                pj = json.load(open(os.path.join(jd, 'panels.json')))
-            except (OSError, ValueError):
-                pj = {}
+            pj, r = read_panels(jd, sheet)
             regions = pj.get('regions', [])
             views = [dict(index=r_['index'], box=r_['box'], role=r_.get('kind') if r_.get('kind') in ROLES else 'off',
                           on=r_.get('kind') in ROLES, bow_right=r_.get('bow_right'), nose=r_.get('nose_by')) for r_ in regions]
@@ -697,7 +710,7 @@ drop.ondrop=e=>{e.preventDefault();drop.classList.remove('on');up([...e.dataTran
 function thumb(src,name){$('#thumb').innerHTML=src?`<img src="${src}" style="max-width:100%;max-height:110px;border:1px solid var(--line);border-radius:4px;display:block"><div>${name||''}</div>`:'';}
 const strip=(srcs,note)=>$('#thumb').innerHTML=`<div class="strip">${srcs.map(s=>`<img src="${s}">`).join('')}</div><div>${note}</div>`;
 async function up(fs){if(!fs.length)return;
- if(multi){$('#msg').textContent=`올리는 중: ${fs.length}장`;strip(fs.map(f=>URL.createObjectURL(f)),fs.length+'장');
+ if(multi){$('#msg').textContent=`시점 판별 중: ${fs.length}장`;strip(fs.map(f=>URL.createObjectURL(f)),fs.length+'장 (판별 중)');
   const r=await fetch('/api/upload',{method:'POST',headers:{'X-Filenames':encodeURIComponent(JSON.stringify(fs.map(f=>f.name))),
    'X-Sizes':fs.map(f=>f.size).join(',')},body:new Blob(fs)});const j=await r.json();
   $('#msg').textContent=r.ok?'':j.error;if(r.ok){await refresh();pick(j.id);}$('#file').value='';return;}
@@ -709,9 +722,10 @@ function pick(id){sel=id;const j=J.find(x=>x.id===id);if(!j)return;edited=null;i
  buttons(j);
  if(j.shape_ok){result(j);show('ctabs','result')}else{show('ctabs','views')}}
 function drawViews(j){const s=$('#stage');s.className=j.sources?'multi':'';
- if(j.sources){s.innerHTML='';views.forEach(v=>{const p=document.createElement('div');p.className='pic';
-   p.innerHTML=`<img src="/api/job/${j.id}/pic/${v.index}"><div class="fn">${(v.src||'').replace(/</g,'&lt;')}</div>`;s.appendChild(p);
-   const img=p.querySelector('img');img.onload=()=>viewBox(j,v,p,img.clientWidth/img.naturalWidth)});ask(j);return;}
+ if(j.sources){s.innerHTML='';j.sources.forEach((_,i)=>{const vs=views.filter(v=>(v.pic??v.index)===i),p=document.createElement('div');p.className='pic';
+   p.innerHTML=`<img src="/api/job/${j.id}/pic/${i}"><div class="fn">${((vs[0]||{}).src||'').replace(/</g,'&lt;')}</div>`;s.appendChild(p);
+   const img=p.querySelector('img');img.onload=()=>vs.forEach(v=>viewBox(j,v,p,img.clientWidth/img.naturalWidth))});ask(j);
+  if(j.panels_error)$('#msg').textContent='판별 경고: '+j.panels_error.slice(-120);return;}
  s.innerHTML=`<img id="sheet" src="/api/job/${j.id}/sheet">`;const img=$('#sheet');
  img.onload=()=>{const k=img.clientWidth/img.naturalWidth;views.forEach(v=>viewBox(j,v,s,k));ask(j)};
  if(j.panels_error)$('#msg').textContent='판별 경고: '+j.panels_error.slice(-120);}
