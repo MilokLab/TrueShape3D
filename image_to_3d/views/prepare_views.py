@@ -5,6 +5,8 @@ usage: runtime/envs/main/bin/python image_to_3d/views/prepare_views.py <sheet.pn
        each panel box as x0,y0,x1,y1 in sheet pixels (the panel's picture only, without its caption), with ",flip"
        appended to mirror it left–right (a sheet whose side views both point the bow right: see below); a missing
        rear / left is taken as the mirror of front / right
+       a box written <picture>@x0,y0,x1,y1[,flip] is cut from that picture instead of the sheet (10-21 user: one
+       picture per view — a front, a side, … each its own file; the background removed per picture as per panel)
 
 Pixal3D's default rig (assets/mv_images/example/transforms.json): four cameras on a circle at eye level, 90° apart,
 20° field of view, looking at the origin; world Z up; the first view is the canonical front (camera at −Y). Seen from
@@ -82,8 +84,10 @@ def main():
     boxes.setdefault('rear', flip(boxes['front']))
     if 'right' in boxes:                             # (the front alone, 10-16: no side, so no mirrored side)
         boxes.setdefault('left', flip(boxes['right']))
-    sheet = Image.open(sheet_path)
-    cuts = {k: cut(sheet, b) for k, b in boxes.items()}
+    pics = {}
+    src = lambda b: b.rsplit('@', 1)[0] if '@' in b else sheet_path             # (the picture a box is cut from)
+    pic = lambda b: pics[src(b)] if src(b) in pics else pics.setdefault(src(b), Image.open(src(b)))
+    cuts = {k: cut(pic(b), b.rsplit('@', 1)[-1]) for k, b in boxes.items()}
     views = {k: c[0] for k, c in cuts.items()}
     # one object height for all views, the length at 91 % of the frame
     # the object's longest extent, in units of its height: the side's length (a vessel), its height (a person, an owl:
@@ -123,7 +127,7 @@ def main():
             ad = Image.new('L', (S, S), 0)
             ad.paste(Image.fromarray((added * 255).astype(np.uint8)).resize((w, h), Image.Resampling.BILINEAR), (ox, oy))
             ad.save(os.path.join(out, base + '_added.png'))
-        info[k] = {'file': names[k], 'real': k in real, 'panel': boxes[k], 'mask': cuts[k][1], 'cut': list(im.size), 'placed': [w, h], 'offset': [ox, oy],
+        info[k] = {'file': names[k], 'real': k in real, 'panel': boxes[k].rsplit('@', 1)[-1], 'source': src(boxes[k]), 'mask': cuts[k][1], 'cut': list(im.size), 'placed': [w, h], 'offset': [ox, oy],
                    'scale': round(f, 5), 'thickened_px': int(added.sum())}
         print(f'{k:6s} panel {boxes[k]} ({cuts[k][1]}) → object {im.width}×{im.height} px → {w}×{h} in {S}²'
               f'{f", lines widened: {int(added.sum())} px" if added.any() else ""}', flush=True)

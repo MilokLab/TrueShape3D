@@ -9,7 +9,10 @@ usage: python -m image_to_3d.make_asset <sheet.png> <out_dir> --length <m> [--mi
              0 for anything lopsided
   --rails    0 (default) | 1: find and straighten railings (vessels with rails)
   --boxes    panel boxes by hand ({"front": [x0,y0,x1,y1], "side": [...], "side_flip": true, ...}) where panels.py
-             cannot read the sheet's layout; otherwise panels.py decides and its preview is kept to be checked
+             cannot read the sheet's layout; otherwise panels.py decides and its preview is kept to be checked.
+             With "files": {"front": "front.jpg", "side": "side.png", ...} each box is on that view's own picture
+             (10-21 user: one picture per view instead of a sheet — the web page's multi-image input; <sheet.png>
+             is then the first of them)
   --silhouette  0 (default) | 1 — EXPERIMENTAL (2026-10-01: its fill step put a wrong rectangular plate on a daysailer's
              mainsail and left specks): the model checked against the input pictures in the solidify step — carved where it
              leaves the drawn outline, filled in where the pictures show parts it dropped (solidify.py)
@@ -372,7 +375,8 @@ def main():
         if a.boxes:
             b = json.load(open(a.boxes))
             json.dump({'views': {k: b[k] for k in ('front', 'side', 'rear', 'side_mirror', 'top') if k in b},
-                       'side_flip': b.get('side_flip', False), 'mirror_flip': b.get('mirror_flip', False), 'by_hand': True},
+                       'side_flip': b.get('side_flip', False), 'mirror_flip': b.get('mirror_flip', False), 'by_hand': True,
+                       **({'files': b['files']} if b.get('files') else {})},
                       open(P('panels.json'), 'w'), indent=1)
         else:
             run([PY, *M('panels'), a.sheet, P('panels.json'), P('panels.png')], log, env={'DEPTH_CACHE': P('depth_cache')})
@@ -385,16 +389,17 @@ def main():
             # panel the sheet has but the detection lost stops the run; the front alone is a run of its own (10-16:
             # one picture in, the rest is the generator's; the side was required until then)
             raise SystemExit(f'panels: {pj.get("problem", "front view missing")} — see {P("panels.png")}')
-        box = lambda b, flip: ','.join(map(str, b)) + (',flip' if flip else '')
-        args = ['front=' + box(v['front'], False)] + (['right=' + box(v['side'], pj['side_flip'])] if 'side' in v else [])
+        # (a box on a view's own picture: <picture>@x0,y0,x1,y1 — prepare_views cuts it from there)
+        box = lambda b, flip, k: (pj['files'][k] + '@' if k in pj.get('files', {}) else '') + ','.join(map(str, b)) + (',flip' if flip else '')
+        args = ['front=' + box(v['front'], False, 'front')] + (['right=' + box(v['side'], pj['side_flip'], 'side')] if 'side' in v else [])
         if 'rear' in v and a.max_views > 2:
-            args.append('rear=' + box(v['rear'], False))
+            args.append('rear=' + box(v['rear'], False, 'rear'))
         if 'side_mirror' in v and a.max_views > 2:
             # the 270° camera wants the nose RIGHT: the mirror panel flipped unless its nose already points right
             mir = next((r for r in pj.get('regions', []) if r.get('kind') == 'side_mirror'), {})
-            args.append('left=' + box(v['side_mirror'], pj.get('mirror_flip', not mir.get('bow_right', not pj['side_flip']))))
+            args.append('left=' + box(v['side_mirror'], pj.get('mirror_flip', not mir.get('bow_right', not pj['side_flip'])), 'side_mirror'))
         if 'top' in v and a.top and a.max_views > 2:
-            args.append('top=' + box(v['top'], False))
+            args.append('top=' + box(v['top'], False, 'top'))
         if os.path.isdir(P('views')):
             shutil.rmtree(P('views'))
         run([PY, *M('prepare_views'), a.sheet, P('views')] + args, log,

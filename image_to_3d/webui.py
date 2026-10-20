@@ -1,4 +1,5 @@
-"""Local web page for make_asset.py (10-15 redesign): left — the input sheet, resolution, seed, save
+"""Local web page for make_asset.py (10-15 redesign): left — the input (a toggle, 10-21: one turnaround sheet, or one
+picture per view — each picture one box, its role chosen the same way; no view reading then), resolution, seed, save
 folder and two buttons: the shape (make_asset --until sheet) and then the texture (--from texture: texture, bake, LOD;
 10-18 user — the texture its own button, on the decided pipeline: no texture choice any more); centre — the sheet's
 views (each box's role and an on/off toggle: not every sheet has every view) and the result (3D viewer + review
@@ -274,6 +275,9 @@ def finish(j, rc, jd):
             for f in ('lod0.glb', 'lod1.glb', 'lod2.glb', 'shape.glb', 'summary.png', 'panels.png', 'make_asset.json'):
                 if os.path.exists(os.path.join(jd, f)):
                     shutil.copy2(os.path.join(jd, f), dst)
+            if j.get('sources') and os.path.isdir(os.path.join(jd, 'inputs')):
+                # one picture per view: the pictures as given
+                shutil.copytree(os.path.join(jd, 'inputs'), os.path.join(dst, 'inputs'), dirs_exist_ok=True)
             if j.get('part') == 'analysis':
                 os.makedirs(os.path.join(dst, 'analysis'), exist_ok=True)
                 for f in ANALYSIS:
@@ -368,6 +372,17 @@ class H(BaseHTTPRequestHandler):
             if os.path.exists(f):
                 return self.send(200, open(f, 'rb').read(), 'application/json' if f.endswith('.json') else 'model/gltf-binary')
             return self.send(404, {'error': 'not yet'})
+        m = re.match(r'/api/job/([\w.-]+)/pic/(\d+)$', u.path)
+        if m:
+            # one picture of a multi-image job (the view boxes are drawn on it)
+            j = load()['jobs'].get(m.group(1))
+            fs = (j or {}).get('sources') or []
+            if int(m.group(2)) < len(fs) and os.path.exists(fs[int(m.group(2))]):
+                f = fs[int(m.group(2))]
+                ctype = {'.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.webp': 'image/webp', '.bmp': 'image/bmp',
+                         '.gif': 'image/gif'}.get(os.path.splitext(f)[1].lower(), 'image/png')
+                return self.send(200, open(f, 'rb').read(), ctype)
+            return self.send(404, {'error': 'no such picture'})
         m = re.match(r'/api/job/([\w.-]+)/(sheet|log|file/([\w.]+))$', u.path)
         if m:
             jid, what, name = m.group(1), m.group(2), m.group(3)
@@ -405,6 +420,50 @@ class H(BaseHTTPRequestHandler):
         if u.path == '/api/pickdir':
             # the save folder chosen in the desktop's own folder dialog (a page cannot read a local path itself)
             return self.send(200, {'path': paths.pick_dir()})
+        if u.path == '/api/upload' and self.headers.get('X-Sizes'):
+            # one picture per view (10-21 user, the multi-image toggle): X-Filenames + X-Sizes, the files one after
+            # another in the body. Each picture is one box (the whole picture: prepare_views removes its background
+            # on its own), its role first by the order given — front, side, rear, plan — then the person's choice
+            sizes = [int(x) for x in self.headers['X-Sizes'].split(',') if x]
+            names = json.loads(urllib.parse.unquote(self.headers.get('X-Filenames', '[]')))
+            if not sizes or len(names) != len(sizes) or sum(sizes) != len(body):
+                return self.send(400, {'error': '여러 장 업로드가 어긋났습니다'})
+            from PIL import Image, ImageOps
+            stems = [os.path.splitext(n)[0] for n in names]
+            label = os.path.commonprefix(stems).rstrip(' _-.') if len(names) > 1 else stems[0]
+            label = label if len(label) >= 2 else stems[0]           # (셔틀_front + 셔틀_side → 셔틀)
+            safe = re.sub(r'[^\w가-힣-]+', '_', label).strip('_')[:40] or 'asset'
+            jid = time.strftime('%Y%m%d_%H%M%S') + '_' + (re.sub(r'[^A-Za-z0-9_]', '', safe)[:20] or 'asset')
+            jd = os.path.join(JOBS, jid)
+            os.makedirs(os.path.join(jd, 'inputs'), exist_ok=True)
+            files, views, at = [], [], 0
+            for i, (n, k) in enumerate(zip(names, sizes)):
+                stem, ext = os.path.splitext(n)
+                stem = re.sub(r'[^\w가-힣-]+', '_', stem).strip('_')[:40] or 'view'
+                f = os.path.join(jd, 'inputs', f'{i + 1}_{stem}{ext.lower() or ".png"}')
+                open(f, 'wb').write(body[at:at + k])
+                at += k
+                try:
+                    im = Image.open(f)
+                    if im.getexif().get(0x0112, 1) != 1:
+                        # a phone photo turned by its EXIF tag: written upright, the way the page shows it
+                        f = os.path.splitext(f)[0] + '.png'
+                        im = ImageOps.exif_transpose(im)
+                        im.save(f)
+                    w, h = im.size
+                except OSError as e:
+                    return self.send(400, {'error': f'그림을 읽지 못했습니다: {n} ({e})'})
+                files.append(f)
+                role = ('front', 'side', 'rear', 'top')[i] if i < 4 else 'off'
+                views.append(dict(index=i, box=[0, 0, w, h], role=role, on=role != 'off', file=f, src=n))
+            job = {'id': jid, 'name': names[0] if len(names) == 1 else f'{names[0]} 외 {len(names) - 1}장', 'label': label,
+                   'safe': safe, 'length': 0, 'sheet': files[0], 'sources': files, 'created': time.time(),
+                   'status': 'check', 'views': views, 'flip': False, 'panels_error': '', 'problem': ''}
+            with LOCK:
+                st = load()
+                st['jobs'][jid] = job
+                save(st)
+            return self.send(200, job)
         if u.path == '/api/upload':
             name = urllib.parse.unquote(self.headers.get('X-Filename', 'sheet.png'))
             ext = os.path.splitext(name)[1].lower() or '.png'
@@ -512,6 +571,8 @@ class H(BaseHTTPRequestHandler):
                     if v['role'] in boxes:
                         return self.send(400, {'error': f"'{v['role']}' 역할이 두 상자에 있습니다"})
                     boxes[v['role']] = views[v['index']]['box']
+                    if views[v['index']].get('file'):
+                        boxes.setdefault('files', {})[v['role']] = views[v['index']]['file']   # (one picture per view)
                     if v['role'] == 'side_mirror':
                         b = views[v['index']].get('bow_right')
                         if (views[v['index']].get('nose') or '').startswith('unsure'):
@@ -559,14 +620,19 @@ button:disabled{opacity:.45;cursor:default}.w{width:100%}.row{display:flex;gap:6
 .tag{position:absolute;left:-2px;top:-30px;display:flex;gap:4px;align-items:center;background:#0e7490;padding:2px 4px;border-radius:4px;white-space:nowrap}
 .box.off .tag{background:#444}.tag select{padding:1px 4px}.tog{position:relative;width:34px;height:18px;border-radius:9px;background:#555;cursor:pointer;flex:none}
 .tog::after{content:'';position:absolute;top:2px;left:2px;width:14px;height:14px;border-radius:50%;background:#fff;transition:.15s}
-.tog.on{background:var(--ok)}.tog.on::after{left:18px}model-viewer{width:100%;height:62vh;background:#0f1115;border-radius:8px}
+.tog.on{background:var(--ok)}.tog.on::after{left:18px}#mode .tog{background:var(--acc)}#thumb .strip{display:flex;gap:4px;flex-wrap:wrap}
+#thumb .strip img{height:52px;max-width:31%;object-fit:contain;border:1px solid var(--line);border-radius:4px;background:#0f1115}
+#stage.multi{display:flex;flex-wrap:wrap;gap:40px 12px;padding-top:34px}#stage .pic{position:relative;max-width:calc(50% - 6px)}
+#stage .pic img{max-width:100%;max-height:42vh;display:block}#stage .pic .fn{font-size:11px;color:var(--dim);margin-top:2px}model-viewer{width:100%;height:62vh;background:#0f1115;border-radius:8px}
 .card{border:1px solid var(--line);border-radius:8px;padding:8px;margin-bottom:8px;cursor:pointer}.card.sel{border-color:var(--acc)}
 .bar{height:6px;background:#2a2e37;border-radius:3px;overflow:hidden;margin:6px 0}.bar i{display:block;height:100%;background:var(--acc)}
 .st{font-size:12px;color:var(--dim)}.done{color:var(--ok)}.failed,.cancelled{color:var(--bad)}pre{white-space:pre-wrap;font-size:11px;margin:0}
 label.sw{display:flex;gap:8px;align-items:flex-start;padding:5px 0;border-bottom:1px solid #262a32}label.sw small{color:var(--dim);display:block}
 </style></head><body>
 <section>
- <div class="blk"><h3>입력 이미지</h3><div id="drop">시트 그림을 끌어다 놓거나 눌러서 고르기<br><small>여러 장 가능 — 장마다 작업이 하나씩</small></div>
+ <div class="blk"><h3>입력 이미지</h3><div class="row" id="mode" style="margin-bottom:8px"><span id="m_single">단일 이미지</span>
+  <span class="tog" id="multi" title="단일: 턴어라운드 시트 한 장 · 멀티: 시점마다 그림 한 장"></span><span id="m_multi" class="st">멀티 이미지</span></div>
+  <div id="drop"></div>
   <input type="file" id="file" accept="image/*" multiple hidden><div id="thumb" class="st" style="margin-top:6px"></div></div>
  <div class="blk"><h3>이름 · 실제 크기</h3><div class="row"><input id="label" class="w" placeholder="이름"></div>
   <div class="row" style="margin-top:6px"><input id="length" type="number" step="0.01" min="0" style="width:90px" placeholder="m"> m <small class="st">가장 긴 변</small></div></div>
@@ -618,25 +684,44 @@ function tabs(id){$$('#'+id+' button').forEach(b=>b.onclick=()=>{$$('#'+id+' but
 tabs('ctabs');tabs('rtabs');const show=(t,k)=>$(`#${t} button[data-t=${k}]`).click();
 $$('.seg button').forEach(b=>b.onclick=()=>{q=b.dataset.q;$$('.seg button').forEach(x=>x.classList.toggle('sel',x===b))});
 $('#seedfix').onchange=e=>{$('#seed').disabled=!e.target.checked;if(e.target.checked&&!$('#seed').value)$('#seed').value=Math.floor(Math.random()*2**31)};
+// the input (10-21 user): single — one turnaround sheet a job (several files: a job each); multi — one picture per
+// view (a front, a side, …), all the files one job, each picture one box chosen the same way
+let multi=false;try{multi=localStorage.getItem('multi')==='1'}catch(e){}
+function drawMode(){$('#multi').classList.toggle('on',multi);$('#m_single').className=multi?'st':'';$('#m_multi').className=multi?'':'st';
+ $('#drop').innerHTML=multi?'시점별 그림을 한꺼번에 끌어다 놓거나 눌러서 고르기<br><small>정면·측면·후면·평면도 등 — 모두 작업 하나 (넣은 순서대로 정면·측면·후면·평면도)</small>'
+  :'시트 그림을 끌어다 놓거나 눌러서 고르기<br><small>여러 장 가능 — 장마다 작업이 하나씩</small>';}
+$('#multi').onclick=()=>{multi=!multi;try{localStorage.setItem('multi',multi?'1':'0')}catch(e){}drawMode()};drawMode();
 const drop=$('#drop');drop.onclick=()=>$('#file').click();$('#file').onchange=e=>up([...e.target.files]);
 drop.ondragover=e=>{e.preventDefault();drop.classList.add('on')};drop.ondragleave=()=>drop.classList.remove('on');
 drop.ondrop=e=>{e.preventDefault();drop.classList.remove('on');up([...e.dataTransfer.files])};
 function thumb(src,name){$('#thumb').innerHTML=src?`<img src="${src}" style="max-width:100%;max-height:110px;border:1px solid var(--line);border-radius:4px;display:block"><div>${name||''}</div>`:'';}
-async function up(fs){for(const f of fs){$('#msg').textContent='시점 판별 중: '+f.name;thumb(URL.createObjectURL(f),f.name+' (판별 중)');
+const strip=(srcs,note)=>$('#thumb').innerHTML=`<div class="strip">${srcs.map(s=>`<img src="${s}">`).join('')}</div><div>${note}</div>`;
+async function up(fs){if(!fs.length)return;
+ if(multi){$('#msg').textContent=`올리는 중: ${fs.length}장`;strip(fs.map(f=>URL.createObjectURL(f)),fs.length+'장');
+  const r=await fetch('/api/upload',{method:'POST',headers:{'X-Filenames':encodeURIComponent(JSON.stringify(fs.map(f=>f.name))),
+   'X-Sizes':fs.map(f=>f.size).join(',')},body:new Blob(fs)});const j=await r.json();
+  $('#msg').textContent=r.ok?'':j.error;if(r.ok){await refresh();pick(j.id);}$('#file').value='';return;}
+ for(const f of fs){$('#msg').textContent='시점 판별 중: '+f.name;thumb(URL.createObjectURL(f),f.name+' (판별 중)');
  const r=await fetch('/api/upload',{method:'POST',headers:{'X-Filename':encodeURIComponent(f.name)},body:f});const j=await r.json();
  await refresh();pick(j.id);} $('#msg').textContent='';}
-function pick(id){sel=id;const j=J.find(x=>x.id===id);if(!j)return;edited=null;thumb('/api/job/'+j.id+'/sheet',j.name||j.label);views=j.views.map(v=>({...v}));$('#flip').checked=!!j.flip;sure=false;
+function pick(id){sel=id;const j=J.find(x=>x.id===id);if(!j)return;edited=null;if(j.sources)strip(j.sources.map((_,i)=>`/api/job/${j.id}/pic/${i}`),j.name||j.label);else thumb('/api/job/'+j.id+'/sheet',j.name||j.label);views=j.views.map(v=>({...v}));$('#flip').checked=!!j.flip;sure=false;
  $('#label').value=j.label||'';$('#length').value=j.length||'';drawViews(j);drawJobs();
  buttons(j);
  if(j.shape_ok){result(j);show('ctabs','result')}else{show('ctabs','views')}}
-function drawViews(j){const s=$('#stage');s.innerHTML=`<img id="sheet" src="/api/job/${j.id}/sheet">`;const img=$('#sheet');
- img.onload=()=>{const k=img.clientWidth/img.naturalWidth;views.forEach((v,i)=>{const [x0,y0,x1,y1]=v.box,d=document.createElement('div');
+function drawViews(j){const s=$('#stage');s.className=j.sources?'multi':'';
+ if(j.sources){s.innerHTML='';views.forEach(v=>{const p=document.createElement('div');p.className='pic';
+   p.innerHTML=`<img src="/api/job/${j.id}/pic/${v.index}"><div class="fn">${(v.src||'').replace(/</g,'&lt;')}</div>`;s.appendChild(p);
+   const img=p.querySelector('img');img.onload=()=>viewBox(j,v,p,img.clientWidth/img.naturalWidth)});ask(j);return;}
+ s.innerHTML=`<img id="sheet" src="/api/job/${j.id}/sheet">`;const img=$('#sheet');
+ img.onload=()=>{const k=img.clientWidth/img.naturalWidth;views.forEach(v=>viewBox(j,v,s,k));ask(j)};
+ if(j.panels_error)$('#msg').textContent='판별 경고: '+j.panels_error.slice(-120);}
+// one view's box on its picture (the sheet, or in multi-image mode the view's own picture): its role and on/off
+function viewBox(j,v,s,k){const [x0,y0,x1,y1]=v.box,d=document.createElement('div');
   d.className='box'+(v.on?'':' off');Object.assign(d.style,{left:x0*k+'px',top:y0*k+'px',width:(x1-x0)*k+'px',height:(y1-y0)*k+'px'});
   d.innerHTML=`<div class="tag">#${v.index} <select>${Object.keys(ROLE).map(r=>`<option value="${r}" ${r===v.role?'selected':''}>${ROLE[r]}</option>`).join('')}</select>
    <span class="tog ${v.on?'on':''}" title="이 시점 켜기/끄기"></span></div>`;
   d.querySelector('select').onchange=e=>{v.role=e.target.value;if(v.role==='off'){v.on=false;}drawViews(j)};
-  d.querySelector('.tog').onclick=()=>{v.on=!v.on;if(v.on&&v.role==='off')v.role='rear';drawViews(j)};s.appendChild(d)});ask(j)};
- if(j.panels_error)$('#msg').textContent='판별 경고: '+j.panels_error.slice(-120);}
+  d.querySelector('.tog').onclick=()=>{v.on=!v.on;if(v.on&&v.role==='off')v.role='rear';drawViews(j)};s.appendChild(d);}
 // asked only when the read failed (10-19): the side's direction held back, or no front / side found. One click on the
 // side as drawn or mirrored — the one whose front end is on the left — sets the flip; jobs started once are not asked
 const sideView=()=>views.find(v=>v.on&&v.role==='side'),frontView=()=>views.find(v=>v.on&&v.role==='front');

@@ -37,10 +37,12 @@ def inputs(root, views_dir, views):
     g = ImageDraw.Draw(marked)
     names = {'front': 'Front → 0°', 'right': 'Right → 90°', 'rear': 'Rear → 180°', 'left': 'Left → 270°'}
     for k, v in info['views'].items():
-        x0, y0, x1, y1 = map(int, v['panel'].split(','))
-        g.rectangle((x0, y0, x1, y1), outline=(255, 40, 40), width=3)
-        g.text((x0 + 4, y0 + 4), names.get(k, k), fill=(255, 40, 40))
-        crop = sheet.crop((x0, y0, x1, y1))
+        x0, y0, x1, y1 = map(int, v['panel'].split(',')[:4])
+        if v.get('source', info['sheet']) == info['sheet']:
+            g.rectangle((x0, y0, x1, y1), outline=(255, 40, 40), width=3)
+            g.text((x0 + 4, y0 + 4), names.get(k, k), fill=(255, 40, 40))
+        # (one picture per view: the crop from that view's own picture)
+        crop = (sheet if v.get('source', info['sheet']) == info['sheet'] else Image.open(v['source']).convert('RGB')).crop((x0, y0, x1, y1))
         crop.save(os.path.join(d(root, '02_crops'), f'{k}_raw_{crop.width}x{crop.height}.png'))
     marked.save(os.path.join(d(root, '01_views'), 'detected_views.png'))
     names_v = views['view_names']
