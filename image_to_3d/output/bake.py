@@ -11,6 +11,7 @@ metallic / roughness predictions as their textures (one glTF material); no class
 and glass / paint classes by colour are gone). With VIEWS_DIR the base colour comes from the drawn views
 (texture_color.py: project registered + blended, then match). rails.ply (blender_fix.py's tubes, --rails) is added as polished steel, the thin-line tubes as they are.
 """
+import io
 import os
 import sys
 import time
@@ -199,7 +200,16 @@ def main():
     mpu = float(os.environ.get('MPU', '1'))
     for gm in scene.geometry.values():
         gm.apply_scale(mpu)
-    scene.export(out, extension_webp=True)
+    # the colour texture as JPEG, the others PNG — no WebP (10-21 user: Windows 3D Viewer refused every lod0.glb; the
+    # EXT_texture_webp extension was marked required, the files without a texture opened). JPEG 92: about WebP's size
+    for gm in scene.geometry.values():
+        mat = getattr(gm.visual, 'material', None)
+        if getattr(mat, 'baseColorTexture', None) is not None:
+            buf = io.BytesIO()
+            mat.baseColorTexture.convert('RGB').save(buf, 'JPEG', quality=92)
+            buf.seek(0)
+            mat.baseColorTexture = Image.open(buf)
+    scene.export(out)
     print(f'[bake] {len(glb.faces):,} faces {counts}, texture {size}², ×{mpu} m, {time.time() - t:.0f} s → {out}', flush=True)
 
 
