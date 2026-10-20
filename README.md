@@ -111,9 +111,11 @@ RAM 최대 약 11 GB, 작업 폴더 1 GB 안팎. 1536까지 올라가는 물체�
 ## 라이선스
 
 **소스 공개, 비상업 무료.** 이 저장소의 코드는 [PolyForm Noncommercial License 1.0.0](LICENSE)입니다. 개인 학습·연구·취미,
-교육·공공 연구·비영리 기관은 자유롭게 쓰고 고치고 비상업으로 다시 배포할 수 있습니다. 만든 에셋을 유료 게임·상품에 쓰거나
-생성기를 유료 서비스로 제공하는 등 **상업적 이용은 별도 허가**가 필요합니다. 기준과 문의 방법은
-[COMMERCIAL.md](COMMERCIAL.md)에 있습니다. OSI 정의의 오픈소스 라이선스는 아닙니다.
+교육·공공 연구·비영리 기관은 자유롭게 쓰고 고치고 비상업으로 다시 배포할 수 있습니다. 유료 게임·판매용 상품·클라이언트 납품
+등에 쓸 에셋을 만들려고 생성기를 쓰거나, 생성기를 유료 서비스로 제공하는 등 **상업적 목적의 사용은 별도 허가**가 필요합니다.
+기준과 문의 방법은 [COMMERCIAL.md](COMMERCIAL.md)에 있습니다. OSI 정의의 오픈소스 라이선스는 아닙니다.
+별도 고지가 있는 제3자 코드에는 그 코드의 라이선스가 적용됩니다(일부 MIT 코드 — 범위와 저작권 고지는
+[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)).
 
 모델 가중치와 외부 코드는 설치할 때 각자의 배포처에서 받으며, 각자의 라이선스가 적용됩니다. 일부 모델(DINOv3, SAM 3,
 VGGT-1B-Commercial)은 금지 용도 조항이 있습니다. 정리는 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)에 있습니다.
@@ -142,7 +144,9 @@ HF_TOKEN=hf_... setup/install.sh        # 1–2 h, everything into runtime/
 
 Measured on an RTX 3060 Ti 8 GB (WSL2, four-view sheet, `low`, shape at 1024): about 20–25 min, about 5.4 GB VRAM,
 about 11 GB RAM. Objects that reach 1536 take longer (not measured end to end yet).
-**License:** source-available, free for noncommercial use — [PolyForm Noncommercial 1.0.0](LICENSE). Commercial use
-(for example assets made with it in a paid game, or the generator as a paid service) needs a separate license — see
-[COMMERCIAL.md](COMMERCIAL.md). Models and third-party code are downloaded from their own sources under their own
-licenses — see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+**License:** source-available, free for noncommercial use — [PolyForm Noncommercial 1.0.0](LICENSE). Using the
+generator for a commercial purpose (for example to make assets for a paid game, products for sale or client work, or
+offering it as a paid service) needs a separate license — see [COMMERCIAL.md](COMMERCIAL.md). Third-party code with
+its own notice stays under its own license (some MIT portions — scope and copyright notices in
+[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)); models and other third-party code are downloaded from their own
+sources under their own licenses.

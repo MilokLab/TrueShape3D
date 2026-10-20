@@ -1,7 +1,12 @@
 # 상업적 이용 / Commercial use
 
 이 프로젝트의 코드는 [PolyForm Noncommercial License 1.0.0](LICENSE)으로 공개됩니다. 소스는 공개하지만(source-available),
-비상업 목적에만 무료입니다. OSI가 정의하는 "오픈소스" 라이선스는 아닙니다.
+비상업 목적에만 무료입니다. OSI가 정의하는 "오픈소스" 라이선스는 아닙니다. 별도 고지가 있는 제3자 코드에는 그 코드의
+라이선스가 적용됩니다. 적용 범위와 저작권 고지는 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)를 확인하세요.
+
+이 라이선스는 **생성기(소프트웨어)를 쓰는 것**에 대한 라이선스입니다. 아래의 허가 대상도 생성기를 어떤 목적으로 쓰는지를
+기준으로 합니다. 생성 결과물 자체의 권리와 이용 조건은 이 라이선스가 정하지 않으며, 그 결과물과 적용되는 법률, 그리고
+생성기가 쓰는 모델의 라이선스(아래 마지막 절)에 따라 따로 판단됩니다.
 
 이 문서는 라이선스의 "비상업 목적"을 이 프로젝트에서 어떻게 보는지 정리하고, 라이선스보다 넓게 허락하는 것과 상업 이용
 허가를 받는 방법을 적습니다. 라이선스 본문과 이 문서가 다르게 읽히면, **이 문서가 허락을 더하는 부분만** 라이선스에 더해진
@@ -18,7 +23,7 @@
 
 ## 허가가 필요한 것 (상업적 이용)
 
-- 이 생성기로 만든 3D 에셋을 **유료 게임, 판매용 상품, 유료 에셋 스토어, 클라이언트 납품** 등 대가를 받는 곳에 쓰는 것
+- **상업적 목적으로 이 생성기를 쓰는 것.** 여기에는 **유료 게임, 판매용 상품, 유료 에셋 스토어, 클라이언트 납품** 등 대가를 받는 곳에 쓸 3D 에셋을 만들기 위한 사용이 포함됩니다
 - 이 생성기를 **유료 서비스나 유료 기능**으로 제공하는 것(웹 서비스, API, 앱에 넣는 것 포함)
 - 이 생성기나 고친 판을 **유료로 배포**하거나 유료 제품에 넣는 것
 - 기업이 자기 제품·서비스 개발을 목적으로 쓰는 것. 기업이 후원한 연구라도 목적이 그 기업의 제품이면 여기에 해당합니다
@@ -43,7 +48,11 @@ GitHub 프로필 [@MilokLab](https://github.com/MilokLab)에 있는 연락 수�
 ## English
 
 The code is released under the [PolyForm Noncommercial License 1.0.0](LICENSE): source-available, free for noncommercial
-purposes only. It is not an OSI open-source license. This page states how this project reads "noncommercial", what it
+purposes only. It is not an OSI open-source license. Third-party code with its own notice stays under its own license —
+scope and copyright notices in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md). The license covers **using the
+generator** (the software), and the permissions below are judged by the purpose the generator is used for; the rights in
+and terms of what it makes are not set by this license — they follow from the output itself, the applicable law and the
+licenses of the models it uses. This page states how this project reads "noncommercial", what it
 allows beyond the license, and how to obtain a commercial license. It only ever adds permissions to the license.
 
 **Allowed without asking:** personal study, research, experiments and hobby use, changes and forks; noncommercial
@@ -53,8 +62,8 @@ including personal channels that carry ads, as long as neither the generator nor
 added to the license — **internal evaluation by a company or business for 30 days from first use**, without using
 anything it made in a real product or service.
 
-**Needs a commercial license:** using assets made with this generator in anything paid for (paid games, products for
-sale, paid asset stores, client work); offering the generator as a paid service, API or feature; distributing it or a
+**Needs a commercial license:** using the generator for a commercial purpose — including making assets for anything
+paid for (paid games, products for sale, paid asset stores, client work); offering the generator as a paid service, API or feature; distributing it or a
 changed version for a fee or inside a paid product; use by a company for its own products or services (sponsored
 research included, when its purpose is the sponsor's product); continued business use after the 30-day evaluation.
 
