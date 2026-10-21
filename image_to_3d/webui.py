@@ -49,7 +49,7 @@ SWITCHES = {
     'mirror': (True, 'arg --mirror'), 'fuse': (True, 'arg --fuse hull (off: none)'), 'rails': (False, 'arg --rails'), 'lod2': (False, 'flag --lod2'),
     'review_pics': (True, 'env REVIEW_PICS'), 'qem_pre': (False, 'env QEM_PRE=1600000'), 'vggt_gpu': (False, 'env GEO_DEVICE=cuda'),
     'sam3_batch': (True, 'env SAM3_BATCH=2 (off: 1)'), 'time_detail': (False, 'env TIME_DETAIL'),
-    'hf_online': (False, 'env HF_ONLINE'), 'clean_memory': (True, 'cache emptied before and after each job'),
+    'hf_online': (False, 'env HF_ONLINE'), 'glossy': (False, 'env MAT_ROUGHNESS=0.3'), 'clean_memory': (True, 'cache emptied before and after each job'),
 }
 
 
@@ -250,6 +250,8 @@ def command(j):
         env['TIME_DETAIL'] = '1'
     if sw['hf_online']:
         env['HF_ONLINE'] = '1'
+    if sw.get('glossy'):
+        env['MAT_ROUGHNESS'] = '0.3'
     env.update(gpu_env(j.get('gpu')))
     return cmd, env
 
@@ -683,7 +685,7 @@ const ROLE={front:'정면',side:'측면',rear:'후면',side_mirror:'대칭 측�
 const SW={stages:['2~6단계','부품·관계·4~6단계 (세 시점 이상 시트)'],lines:['가는 선 복원','와이어·지지대를 실제 굵기로'],top:['평면도 사용','시트에 평면도가 있으면 생성에 넣음'],
  mirror:['좌우 대칭','6단계가 없을 때 상자 대칭'],rails:['곧은 난간','선박용'],lod2:['LOD2 만들기','8 %, 1024 텍스처'],review_pics:['단계별 검토 그림','부품·관계 단계 그림 (끄면 약 100초 빠름)'],
  qem_pre:['GPU 면 줄이기','GPU로 160만 면까지 먼저 줄이고 Blender가 마무리 (약 2분 반 빠름, 열린 모서리 조금 늘어남)'],vggt_gpu:['VGGT GPU','약 150초 빠름 — 6단계 판이 두꺼워진 사례 있음'],
- sam3_batch:['SAM 3 묶음 질의','2개씩 (끄면 1개씩, 조금 느림)'],time_detail:['구간 시간 기록','로그에 [time] 줄'],hf_online:['모델 내려받기 허용','새 PC 첫 실행'],
+ glossy:['광택 재질','표면 전체 거칠기 0.3 (생성기 값 대신, 유광 차체 등) — 켠 뒤 텍스처 생성을 다시 누르면 적용'],sam3_batch:['SAM 3 묶음 질의','2개씩 (끄면 1개씩, 조금 느림)'],time_detail:['구간 시간 기록','로그에 [time] 줄'],hf_online:['모델 내려받기 허용','새 PC 첫 실행'],
  fuse:['시점별 가림 판정 융합','복셀마다 그 복셀을 보는 시점 위주로 특징을 합침 (끄면 Pixal3D 원래 방식, 모든 시점 평균)'],
  clean_memory:['작업 전후 메모리 비우기','WSL 파일 캐시 비우기 + 남은 프로세스 정리']};
 let J=[],sel=null,q='low',sw={},views=[],edited=null,shown='',sure=false;

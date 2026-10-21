@@ -191,6 +191,12 @@ def main():
     glb.apply_transform(ROT)
     mat = glb.visual.material
     mat.name, mat.doubleSided = 'surface', True
+    # MAT_ROUGHNESS=<0–1> (the page's 광택 재질, 10-21): one roughness / metallic for the whole surface in place of the
+    # generator's — on a glossy black car it predicted roughness 0.91 everywhere, a matte look
+    if os.environ.get('MAT_ROUGHNESS'):
+        mat.metallicRoughnessTexture = None
+        mat.roughnessFactor = float(os.environ['MAT_ROUGHNESS'])
+        mat.metallicFactor = float(os.environ.get('MAT_METALLIC', '0'))
     scene = trimesh.Scene()
     scene.add_geometry(glb, geom_name='surface')
     counts = {'surface': len(glb.faces)}
