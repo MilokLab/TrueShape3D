@@ -42,7 +42,10 @@ from image_to_3d.structure import structure_map as SM  # noqa: E402
 K = 1024 * 0.909                                     # px per generator unit at the object (prepare_views' framing)
 ST_TOL = float(os.environ.get('ST_TOL', '0.02'))     # units: a view this far from the other two is the odd one
 ST_LINK = float(os.environ.get('ST_LINK', '0.03'))   # units: a side element this close in height is the same structure
-ST_DOWN = float(os.environ.get('ST_DOWN', '0.25'))   # its weight in that structure's place
+# its weight in that structure's place. 1.0 (10-21 user): the 1:3 judgment is still made and recorded (odd_view,
+# turned_down) but no longer weighs the generation down — a car's body band (98 % of its cells) had the side view,
+# the one view that shows the wheels, at 0.25 for a 2 % height difference. ST_DOWN=0.25: the old turn-down
+ST_DOWN = float(os.environ.get('ST_DOWN', '1.0'))
 FILES = {'front': 'view00_azim000.png', 'side': 'view01_azim090.png', 'rear': 'view02_azim180.png', 'top': 'view04_top.png'}
 
 
@@ -418,7 +421,7 @@ def main():
     if cells:
         np.savez_compressed(os.path.join(out, 's_fuse.npz'), cells64=np.concatenate(cells).astype(np.int16), part=np.concatenate(part).astype(np.int16),
                             seen=np.array(seen, np.float32), files=np.array(views_all), names=np.array([f'S{i:02d}_{s_["kind"]}' for i, s_ in enumerate(S)]))
-    rec['turned_down'] = [dict(structure=f'S{i:02d}', view=s_['odd_view'], heights=s_['heights']) for i, s_ in enumerate(S) if s_['odd_view']]
+    rec['turned_down'] = [dict(structure=f'S{i:02d}', view=s_['odd_view'], heights=s_['heights'], weight=ST_DOWN) for i, s_ in enumerate(S) if s_['odd_view']]
     json.dump(rec, open(os.path.join(out, 'structure.json'), 'w'), indent=1, ensure_ascii=False, default=float)
     draw(A, fr, rr, sd, sc_side, S, rec, os.path.join(out, 'struct.png'), os.path.basename(os.path.dirname(os.path.abspath(vdir))))
     print(f'[struct] {len(S)} structures ({sum(1 for s_ in S if s_["kind"] == "contact")} contact groups); turned down {rec["turned_down"]}; '

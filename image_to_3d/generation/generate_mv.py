@@ -760,7 +760,7 @@ PICK_LOG = {}
 
 
 def install_seed_pick(pipe, seed):
-    """SEED_PICK=<n> (default 5): before the sparse structure, n candidate seeds (seed, seed+1, …) sampled quickly at
+    """SEED_PICK=<n> (default 1 since 10-21 — off; it was 5): before the sparse structure, n candidate seeds (seed, seed+1, …) sampled quickly at
     SEED_PICK_STEPS (default 12) steps — the conditioning shared, the flow model kept on the GPU — one chosen, and
     the structure then sampled from the chosen seed at the full steps (the shape and texture stages follow from it).
     From 12 steps on a seed's structure is already its own (a shuttle's at 12 vs 50 steps IoU 0.987–0.995, another
@@ -768,7 +768,9 @@ def install_seed_pick(pipe, seed):
     at 50. Chosen (2026-10-05, five shuttle seeds at 50 steps judged by eye — the two flawed ones, stray lines under
     the rear, were the most like the majority and held more cells no other seed had): the fewest cells only that
     seed fills, and the least like the majority structure — the two ranks summed. SEED_PICK=1: off."""
-    n = int(os.environ.get('SEED_PICK', '5'))
+    # (10-21 user: a pick by likeness to the majority structure is a judgment before the shape exists — it ranks down
+    # what one view alone shows; off by default, SEED_PICK=5 the old pick)
+    n = int(os.environ.get('SEED_PICK', '1'))
     if n <= 1 or os.environ.get('SS_COORDS'):
         return
     st = int(os.environ.get('SEED_PICK_STEPS', '12'))
