@@ -34,11 +34,9 @@ def views_and_cams(vdir):
     vj = json.load(open(os.path.join(vdir, 'views.json')))
     meta = json.load(open(os.path.join(vdir, 'transforms.json')))
     fr = {f['file_path']: np.array(f['transform_matrix']) for f in meta['frames']}
-    fov0 = float(meta['camera_angle_x'])
-    fovs = {f['file_path']: float(f.get('camera_angle_x', fov0)) for f in meta['frames']}   # (per frame: CAM_FOV)
+    fov = float(meta['camera_angle_x'])
     out = []
     for f in vj['real']:
-        fov = fovs.get(f, fov0)
         im = Image.open(os.path.join(vdir, f)).convert('RGBA')
         bg = Image.new('RGBA', im.size, (255, 255, 255, 255))   # on white: the models read photographs
         bg.alpha_composite(im)
