@@ -415,6 +415,17 @@ def main():
         the second witness before a view is left out. shape: fitted to a shape made from the front alone (its depth
         is the generator's guess — a da Vinci glider's side view was left out against it). rig: the assumed rig."""
         rec['views_dir'] = 'views'
+        if os.environ.get('CAM_FOV') == 'vggt':
+            # (CAM_FOV) VGGT's per-view estimate before stage 0, so that the 1:3 turns, the witnesses, the structure
+            # stage and the generation all read the same cameras; the witness step then finds it done
+            single = P('witness/single')
+            os.makedirs(single, exist_ok=True)
+            todo_ = [f for f in json.load(open(P('views/views.json')))['real']
+                     if not os.path.exists(os.path.join(single, f[:-4] + '_geo.npz'))]
+            if todo_:
+                run([GEO_PY, *M('geo_cameras'), 'vggt', P('views'), '--each', single] + todo_, log,
+                    env={'DEVICE': os.environ.get('GEO_DEVICE', 'cpu')})
+            cam_fov_vggt(P('views'), single)
         if a.cameras == 'rig' or n_real(P('views')) < 2:
             return
         env = {}
@@ -672,6 +683,8 @@ def main():
             # each view on its own (as before), the model loaded once for all of them
             run([GEO_PY, *M('geo_cameras'), 'vggt', VD(), '--each', os.path.join(w, 'single')] + todo_, log,
                 env={'DEVICE': os.environ.get('GEO_DEVICE', 'cpu')})
+        if os.environ.get('CAM_FOV') == 'vggt':
+            cam_fov_vggt(VD(), os.path.join(w, 'single'))
         # the models of one environment in one process, one after another (one on the GPU at a time)
         # (10-16, the front alone: DA3's multi-view pose alignment has nothing to align and raised) the multi-view
         # witnesses need two drawn views; one witness failing leaves the others — they vote, they do not decide
@@ -686,6 +699,42 @@ def main():
                 except SystemExit as e:
                     rec.setdefault('witness_failed', {})[m] = str(e)[:200]
                     print(f'[make_asset] witness {m} failed — left out ({str(e)[:100]})', flush=True)
+
+    def cam_fov_vggt(vd, single):
+        """CAM_FOV=vggt (10-21 experiment, off by default): each drawn view's field of view from VGGT's own estimate on
+        that view alone, written per frame into the generation's cameras (vd/transforms.json) — the distance set so the
+        centre plane keeps its scale (f / d as the rig's), the object's size unchanged, only the perspective the
+        photograph's. Before the other witnesses, the structure stage and the generation, which all read this file. A
+        stand-in follows the view it was made from; a view without an estimate keeps the rig's."""
+        import math
+        import numpy as np
+        p = os.path.join(vd, 'transforms.json')
+        t = json.load(open(p))
+        if t.get('cam_fov') == 'vggt':
+            return
+        fov = {}
+        for f in os.listdir(single):
+            if f.endswith('.json'):
+                try:
+                    fov[f[:-5] + '.png'] = float(json.load(open(os.path.join(single, f)))['cameras'][0]['fov'])
+                except (KeyError, IndexError, ValueError, OSError):
+                    pass
+        if 'view01_azim090.png' in fov:
+            fov.setdefault('view03_azim270.png', fov['view01_azim090.png'])
+        if 'view00_azim000.png' in fov:
+            fov.setdefault('view02_azim180.png', fov['view00_azim000.png'])
+        k0 = (0.5 / math.tan(float(t['camera_angle_x']) / 2)) / 3.1192049980163574   # the rig's f / d, frame widths per unit
+        for fr in t['frames']:
+            if fr['file_path'] in fov:
+                th = math.radians(fov[fr['file_path']])
+                d = (0.5 / math.tan(th / 2)) / k0
+                M = np.array(fr['transform_matrix'], float)
+                M[:3, 3] *= d / np.linalg.norm(M[:3, 3])
+                fr['transform_matrix'], fr['camera_angle_x'] = M.tolist(), th
+        t['cam_fov'] = 'vggt'
+        json.dump(t, open(p, 'w'), indent=1)
+        rec['cam_fov'] = {k: round(v, 1) for k, v in fov.items()}
+        print(f'[make_asset] cameras at VGGT\'s fields of view (CAM_FOV): {rec["cam_fov"]}', flush=True)
 
     def relations():
         """Stage 3: relations against the drawn views (witness votes, parts re-organised, place checks, frame and

@@ -21,6 +21,14 @@ import torch
 
 S_RANGE = float(os.environ.get('FRAME_S', '0.15'))     # scale searched within 1 ± this
 T_RANGE = float(os.environ.get('FRAME_T', '40'))       # shift searched within ± this many px of the 1024 frame
+# FRAME_PITCH=1 (10-21, second experiment): each drawn view's camera elevation fitted too (cameras.camera pitch,
+# positive looking down) within P_RANGE degrees — photos are taken from standing height, the rig is at eye level;
+# written into views/transforms.json, which stage 0 starts from
+# per view (1) let the hull coherence turn each camera on its own — 10-21 on the car it took the side to 30° and the
+# front to −8° (0.987, the shape far worse); shared: one elevation for every view (one photographer's height)
+FRAME_PITCH = os.environ.get('FRAME_PITCH', '0') == '1'
+SHARED_PITCH = os.environ.get('FRAME_PITCH', '0') == 'shared'
+P_RANGE = (float(os.environ.get('FRAME_P0', '-5')), float(os.environ.get('FRAME_P1', '30')))
 G = 256                                                # the masks' size for the search (Hull's S)
 
 
@@ -38,8 +46,28 @@ def _mask(im, f, ox, oy, S):
 
 
 def fit(views, place, names, real, S):
-    """views: {kind: RGBA cut}, place: {kind: [f, ox, oy]} as framed → (place refitted, record)."""
-    from image_to_3d.camera.cameras import Hull
+    """views: {kind: RGBA cut}, place: {kind: [f, ox, oy]} as framed → (place refitted, record). FRAME_PITCH=shared:
+    the one elevation shared by every view searched outside, each candidate's scale / shift fitted inside."""
+    if not SHARED_PITCH:
+        return fit_at(views, place, names, real, S, 0.0)
+    best = None
+    for pd in list(np.arange(P_RANGE[0], P_RANGE[1] + 1e-9, 2.5)):
+        r = fit_at(views, place, names, real, S, float(pd), quiet=True)
+        if best is None or r[1].get('coherence_after', 0) > best[1].get('coherence_after', 0):
+            best = r
+    p0 = best[1]['shared_pitch']
+    for pd in np.arange(p0 - 2.0, p0 + 2.0 + 1e-9, 0.5):
+        r = fit_at(views, place, names, real, S, float(pd), quiet=True)
+        if r[1].get('coherence_after', 0) > best[1]['coherence_after']:
+            best = r
+    print(f'[frame_fit] shared elevation {best[1]["shared_pitch"]}°: coherence {best[1]["coherence_before"]} → '
+          f'{best[1]["coherence_after"]}: {best[1]["views"]}', flush=True)
+    return best
+
+
+def fit_at(views, place, names, real, S, pitch0, quiet=False):
+    """The fit with every camera at elevation pitch0 (degrees, positive looking down)."""
+    from image_to_3d.camera.cameras import Hull, camera
     rig = json.load(open(os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'camera', 'rig_4views.json')))
     frames = {fr['file_path']: np.array(fr['transform_matrix']) for fr in rig['frames']}
     fov = float(rig['camera_angle_x'])
@@ -47,10 +75,11 @@ def fit(views, place, names, real, S):
     if len(kinds) < 2:
         return place, {'fitted': False, 'why': 'fewer than two drawn views on the rig'}
     H = Hull([{'alpha': torch.zeros(G, G, device='cuda'), 'fov': fov} for _ in kinds], k=128, S=G)
-    cams = [frames[names[k]] for k in kinds]
+    cams = [camera(frames[names[k]], pitch=pitch0) for k in kinds]
+    cam0 = list(cams)
     ids = list(range(len(kinds)))
     size = {k: (views[k].width, views[k].height) for k in kinds}
-    par = {k: [1.0, 0.0, 0.0] for k in kinds}                 # s, tx, ty
+    par = {k: [1.0, 0.0, 0.0, 0.0] for k in kinds}            # s, tx, ty, pitch (deg)
 
     def placed(k, p):
         f0, ox0, oy0 = place[k]
@@ -71,24 +100,28 @@ def fit(views, place, names, real, S):
         for steps in ((0.02, 8.0), (0.005, 2.0)):
             for _ in range(2):
                 for i, k in enumerate(kinds):
-                    if k == 'front':
-                        continue                               # the gauge
                     s0 = par['front'][0]
-                    for j, (lo, hi, st) in enumerate(((s0 * (1 - S_RANGE), s0 * (1 + S_RANGE), steps[0]),
-                                                      (-T_RANGE, T_RANGE, steps[1]), (-T_RANGE, T_RANGE, steps[1]))):
+                    coarse = steps[0] == 0.02
+                    ranges = [(s0 * (1 - S_RANGE), s0 * (1 + S_RANGE), steps[0]), (-T_RANGE, T_RANGE, steps[1]),
+                              (-T_RANGE, T_RANGE, steps[1]), (P_RANGE[0], P_RANGE[1], 2.5 if coarse else 0.5)]
+                    for j, (lo, hi, st) in enumerate(ranges):
+                        if (k == 'front' and j < 3) or (j == 3 and not FRAME_PITCH):
+                            continue                           # the front's scale and place: the gauge
                         H.alpha[i] = _mask(views[k], *placed(k, par[k]), S)
+                        cams[i] = camera(cam0[i], pitch=par[k][3])
                         best = (coherence(), par[k][j])
-                        coarse = steps[0] == 0.02
                         grid = np.arange(lo, hi + 1e-9, st) if coarse else np.arange(par[k][j] - 3 * st, par[k][j] + 3 * st + 1e-9, st)
                         for x in grid:
                             p = list(par[k])
                             p[j] = float(x)
                             H.alpha[i] = _mask(views[k], *placed(k, p), S)
+                            cams[i] = camera(cam0[i], pitch=p[3])
                             sc = coherence()
                             if sc > best[0] + 1e-6:
                                 best = (sc, float(x))
                         par[k][j] = best[1]
                         H.alpha[i] = _mask(views[k], *placed(k, par[k]), S)
+                        cams[i] = camera(cam0[i], pitch=par[k][3])
 
     search()
     # the object kept inside the generator's cube (10-21, first run: the front held as given and the side scaled ×1.13
@@ -99,7 +132,7 @@ def fit(views, place, names, real, S):
     g = min(1.0, lim / ext)
     if g < 1:
         for i, k in enumerate(kinds):
-            par[k] = [par[k][0] * g, par[k][1] * g, par[k][2] * g]
+            par[k] = [par[k][0] * g, par[k][1] * g, par[k][2] * g, par[k][3]]
             H.alpha[i] = _mask(views[k], *placed(k, par[k]), S)
         search()                                               # the whole search again, the front at its new scale
     for i, k in enumerate(kinds):
@@ -115,9 +148,17 @@ def fit(views, place, names, real, S):
     if 'rear' in views and 'rear' not in kinds and 'front' in kinds:
         p = par['front']
         out['rear'] = list(placed_from(place['rear'], views['rear'].size, (p[0], -p[1], p[2])))
-    rec = {'fitted': True, 'common_scale': round(g, 4), 'views': {k: {'s': round(par[k][0], 4), 'tx': round(par[k][1], 1), 'ty': round(par[k][2], 1)} for k in kinds},
+    pitch = {k: float(par[k][3]) + pitch0 for k in kinds}
+    if 'left' in views and 'left' not in kinds and 'right' in kinds:
+        pitch['left'] = pitch['right']
+    if 'rear' in views and 'rear' not in kinds and 'front' in kinds:
+        pitch['rear'] = pitch['front']
+    rec = {'fitted': True, 'common_scale': round(g, 4), 'pitch': pitch if (FRAME_PITCH or pitch0) else {}, 'shared_pitch': pitch0,
+           'views': {k: {'s': round(float(par[k][0]), 4), 'tx': round(float(par[k][1]), 1), 'ty': round(float(par[k][2]), 1),
+                         'pitch': round(float(par[k][3]), 1)} for k in kinds},
            'coherence_before': round(before, 4), 'coherence_after': round(after, 4)}
-    print(f'[frame_fit] silhouette coherence {before:.4f} → {after:.4f}: {rec["views"]}', flush=True)
+    if not quiet:
+        print(f'[frame_fit] silhouette coherence {before:.4f} → {after:.4f}: {rec["views"]}', flush=True)
     return out, rec
 
 

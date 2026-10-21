@@ -150,6 +150,12 @@ def main():
     d = float(np.linalg.norm(np.array(rig['frames'][0]['transform_matrix'])[:3, 3]))
     frames['view04_top.png'] = {'file_path': 'view04_top.png', 'name': 'top',
                                 'transform_matrix': [[1, 0, 0, 0], [0, 1, 0, 0], [0, 0, 1, d], [0, 0, 0, 1]]}
+    # the cameras' elevations the coherent framing fitted (VIEW_FRAME=coherent with FRAME_PITCH=1): stage 0 starts here
+    if frame_rec.get('pitch'):
+        from image_to_3d.camera.cameras import camera
+        for k, pd in frame_rec['pitch'].items():
+            fn = names[k]
+            frames[fn] = dict(frames[fn], transform_matrix=camera(np.array(frames[fn]['transform_matrix']), pitch=pd).tolist())
     order = [names[k] for k in real] + [names[k] for k in ('rear', 'left') if k not in real and k in boxes]
     rig['frames'] = [frames[n] for n in order]
     json.dump(rig, open(os.path.join(out, 'transforms.json'), 'w'), indent=1)

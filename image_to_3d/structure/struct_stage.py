@@ -69,17 +69,21 @@ def cam_scales(vdir):
     real = json.load(open(os.path.join(vdir, 'views.json')))['real'] if os.path.exists(os.path.join(vdir, 'views.json')) else list(frames)
     ks = [f for f in real if f in frames and os.path.exists(os.path.join(vdir, f))]
     al = [torch.tensor(np.asarray(Image.open(os.path.join(vdir, f)).convert('RGBA'))[..., 3] > 127, device='cuda') for f in ks]
-    H = Hull([{'alpha': a, 'fov': fov} for a in al], k=128, S=256)
+    fv = {fr['file_path']: float(fr.get('camera_angle_x', fov)) for fr in meta['frames']}
+    H = Hull([{'alpha': a, 'fov': fv[f]} for a, f in zip(al, ks)], k=128, S=256)
     occ = torch.ones(len(H.W), dtype=torch.bool, device='cuda')
     for i, f in enumerate(ks):
-        u, v, ok = H.project(frames[f], fov)
+        u, v, ok = H.project(frames[f], fv[f])
         occ &= ok & H.alpha[i][v, u]
     Wo = H.W[occ]
     fpx = 512 / np.tan(fov / 2)
     out = {}
+    fovs = {fr['file_path']: float(fr.get('camera_angle_x', fov)) for fr in meta['frames']}   # (per frame: CAM_FOV)
     for view, f in FILES.items():
         if f not in frames or f not in ks:
             continue
+        fov = fovs[f]
+        fpx = 512 / np.tan(fov / 2)
         w2c = torch.tensor(np.linalg.inv(frames[f]), dtype=torch.float32, device='cuda')
         c = Wo @ w2c[:3, :3].T + w2c[:3, 3]
         dep = -c[:, 2]
