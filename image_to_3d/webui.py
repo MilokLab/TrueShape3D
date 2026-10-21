@@ -252,6 +252,8 @@ def command(j):
         env['HF_ONLINE'] = '1'
     if j.get('mat_rough') is not None:
         env['MAT_ROUGHNESS'] = str(j['mat_rough'])     # (the settings tab's 재질 거칠기: one value for the surface)
+    if j.get('seed_pick') is not None:
+        env['SEED_PICK'] = str(j['seed_pick'])         # (the settings tab's 시드 후보 수; a fixed seed turns the pick off in make_asset)
     env.update(gpu_env(j.get('gpu')))
     return cmd, env
 
@@ -334,6 +336,15 @@ def mat_rough(req):
     except (TypeError, ValueError):
         return None
     return v if 0.0 <= v <= 1.0 else None
+
+
+def seed_pick(req):
+    """The settings tab's 시드 후보 수 (1–5) from a request, None when empty or out of range (the generator's own)."""
+    try:
+        v = int(req.get('seed_pick'))
+    except (TypeError, ValueError):
+        return None
+    return v if 1 <= v <= 5 else None
 
 
 def read_panels(jd, sheet, name='panels'):
@@ -615,7 +626,7 @@ class H(BaseHTTPRequestHandler):
                      length=float(req['length']), quality=req.get('quality', 'low'), part='shape',
                      seed=int(req['seed']) if req.get('seed') not in (None, '') else None, switches=sw,
                      outdir=(req.get('outdir') or '').strip(), status='queued', error='', copied_to='', gpu=chosen_gpu(st),
-                     mat_rough=mat_rough(req))
+                     mat_rough=mat_rough(req), seed_pick=seed_pick(req))
             st['outdir'] = j['outdir']
             save(st)
             return self.send(200, j)
@@ -774,7 +785,7 @@ $('#flip').onchange=()=>{sure=true;const j=J.find(x=>x.id===sel);if(j)ask(j)};
 window.onresize=()=>{const j=J.find(x=>x.id===sel);if(j)drawViews(j)};
 $('#go').onclick=async()=>{const j=J.find(x=>x.id===sel);if(!j)return;
  const body={views:views.map(v=>({index:v.index,role:v.role,on:v.on})),flip:$('#flip').checked,label:$('#label').value,length:+$('#length').value,
-  quality:q,seed:$('#seedfix').checked?$('#seed').value:'',outdir:od.value.trim(),switches:sw,mat_rough:($('#matRough')||{}).value||''};
+  quality:q,seed:$('#seedfix').checked?$('#seed').value:'',outdir:od.value.trim(),switches:sw,mat_rough:($('#matRough')||{}).value||'',seed_pick:($('#seedPick')||{}).value||''};
  const r=await fetch('/api/job/'+j.id+'/start',{method:'POST',body:JSON.stringify(body)});const o=await r.json();
  $('#msg').textContent=r.ok?'형상 생성을 대기열에 넣었습니다':o.error;refresh();};
 $('#tex').onclick=async()=>{const j=J.find(x=>x.id===sel);if(!j)return;
@@ -793,6 +804,9 @@ function drawSettings(d){const p=$('#p_settings');p.innerHTML='<h3>선택 스위
  const mr=document.createElement('label');mr.className='sw';let mv='';try{mv=localStorage.getItem('mat_rough')||''}catch(x){}
  mr.innerHTML=`<input id="matRough" type="number" min="0" max="1" step="0.05" value="${mv}" style="width:70px"><span>재질 거칠기<small>0(거울)~1(무광). 비우면 생성기 값. 표면 전체에 한 값 — 바꾼 뒤 텍스처 생성을 다시 누르면 적용</small></span>`;
  mr.querySelector('input').onchange=e=>{try{localStorage.setItem('mat_rough',e.target.value)}catch(x){}};p.appendChild(mr);
+ const sp=document.createElement('label');sp.className='sw';let sv='';try{sv=localStorage.getItem('seed_pick')||''}catch(x){}
+ sp.innerHTML=`<input id="seedPick" type="number" min="1" max="5" step="1" value="${sv}" style="width:70px"><span>시드 후보 수<small>1~5. 1단계 전에 시드 후보 n개의 구조를 빠르게 뽑아 다수 구조와 가장 닮은 것을 고름 (1 = 고르지 않음). 비우면 생성기 값. 시드 고정을 켜면 적용 안 됨 — 형상 생성부터 적용</small></span>`;
+ sp.querySelector('input').onchange=e=>{try{localStorage.setItem('seed_pick',e.target.value)}catch(x){}};p.appendChild(sp);
  const b=document.createElement('button');b.textContent='기본값으로';b.style.marginTop='8px';b.onclick=()=>{sw={...d};try{localStorage.removeItem('switches')}catch(x){};drawSettings(d)};p.appendChild(b);}
 function drawJobs(){$('#p_jobs').innerHTML=J.map(j=>{const pct=j.status==='done'?100:Math.round(100*j.done/j.total);
  return `<div class="card ${j.id===sel?'sel':''}" onclick="pick('${j.id}')"><b>${j.label||j.name}</b> <span class="st ${j.status}">${stLabel(j)}</span>
