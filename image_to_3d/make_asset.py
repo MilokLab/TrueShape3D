@@ -787,12 +787,15 @@ def main():
         import torch
         return int(torch.load(P('raw.pt'), weights_only=False, mmap=True).get('shape_res', a.res))
 
+    def solid_grid():
+        return a.post_res or max(768, round(0.75 * shape_res()))
+
     def solidify():
         mpu()
         # the slab thickness 0.75 voxel of the shape's grid, at least of the 1024 one, whatever the solidify grid (in its
         # own voxels 0.75 · grid / ref): at 768 with 0.75 of its own voxels the surface stood 0.26 voxel out all round
         ref = max(1024, shape_res())
-        g = a.post_res or max(768, round(0.75 * shape_res()))
+        g = solid_grid()
         run([PY, *M('solidify'), P(rec.get('mesh_in', 'raw.pt')), P('dense.ply'), str(g), f'{0.75 * g / ref:.4f}'], log,
             env=dict({'VIEWS': P(rec.get('views_dir', 'views'))} if a.silhouette else {}, MIRROR=str(mirror())))
 
@@ -819,7 +822,20 @@ def main():
         # outer faces in concave places (between a wing and the body) — 66,910 open edges on the green owl, the holes
         # the user saw on owls and shuttles. 400k (the old 600k less what the culling took) keeps the final size
         # (10-20) the face budget with the shape's resolution — the surface's faces grow with its square — never under 400k
-        target = os.environ.get('QEM_FACES', str(int(400000 * max(1.0, shape_res() / 1024) ** 2)))
+        # the target from the error it leaves (10-21 user; qem_search.py): the smallest that keeps the surface within
+        # the tolerances, Blender probes on dense_nr.ply — the chosen probe's mesh is qem.ply (QEM_PROBE=gpu: GPU
+        # probes, then Blender's result measured and the target raised ×1.25, at most 3 times, where it fails).
+        # QEM_FACES=<n>: the fixed target as before (it was 400k × (res / 1024)²)
+        dynamic = not os.environ.get('QEM_FACES')
+        voxel = 1.0 / solid_grid()
+        sr = None
+        if dynamic:
+            run([PY, *M('qem_search'), 'search', P('dense_nr.ply'), P('qem_search.json'), str(voxel)], log,
+                env={'QEM_SYM': str(mirror()), 'QEM_DIR': P('qem_probes')})
+            sr = json.load(open(P('qem_search.json')))
+            target = str(sr['target'])
+        else:
+            target = os.environ['QEM_FACES']
         src = P('dense_nr.ply')
         if os.environ.get('QEM_PRE'):
             # QEM_PRE=<faces> (the page's 'GPU 면 줄이기', off by default; user 10-19 — it replaced the all-GPU QEM_GPU):
@@ -829,7 +845,26 @@ def main():
             # hole filling does not close them). test/qem_hybrid_check
             run([PY, *M('simplify'), src, P('qem_pre.ply'), os.environ['QEM_PRE'], 'plain'], log)
             src = P('qem_pre.ply')
-        blender([winpath(src), winpath(P('qem.ply')), winpath(P('qem.blend')), target, 'holes=0', f'sym={mirror()}'], log)
+        if sr and sr.get('mesh'):
+            # (Blender probes: the chosen one is already the collapse of dense_nr.ply to that count, measured)
+            shutil.copy2(sr['mesh'], P('qem.ply'))
+            if os.path.exists(sr['mesh'][:-4] + '.blend'):
+                shutil.copy2(sr['mesh'][:-4] + '.blend', P('qem.blend'))
+            chk, k = sr['chosen'], -1
+        for k in range(0 if sr and sr.get('mesh') else 4):
+            blender([winpath(src), winpath(P('qem.ply')), winpath(P('qem.blend')), target, 'holes=0', f'sym={mirror()}'], log)
+            if not dynamic:
+                break
+            run([PY, *M('qem_search'), 'check', P('dense_nr.ply'), P('qem.ply'), P('qem_check.json'), str(voxel)], log)
+            chk = json.load(open(P('qem_check.json')))
+            if chk['pass'] or k == 3:
+                break
+            target = str(int(int(target) * 1.25))
+        if dynamic:
+            rec['qem'] = {'target': int(target), 'searched': sr['target'], 'met': sr['met'] and chk['pass'],
+                          'probe': sr.get('probe', 'gpu'), 'probes': len(sr['probes']), 'non_monotonic': sr['non_monotonic'],
+                          'voxel': voxel, 'tolerance': sr['tolerance'], 'result': {k: chk[k] for k in
+                          ('faces', 'p95', 'p99', 'p999', 'local', 'local_regions_over', 'pass')}, 'blender_runs': k + 1}
         shutil.copy2(P('qem.ply'), P('hull.ply'))
 
     def tubes():

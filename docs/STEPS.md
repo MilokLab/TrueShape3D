@@ -19,7 +19,7 @@
 | shape | `repair/stage6_shape.py` | 6단계: 관계·대칭 보조·기본 도형·큰 형체 맞추기 |
 | solidify | `mesh/solidify.py` | 이중 껍질 → 닫힌 단일 면 |
 | rails | `mesh/simplify.py`, `mesh/cull_hidden.py`, `mesh/rails.py`, `mesh/cut_near.py` | GPU QEM 대리 메시에서 난간 검출·직선 경로, 원 메시에서 잘라냄 |
-| qem | `blender/blender_fix.py`(Blender) (+ `mesh/simplify.py`) | Blender QEM(면 40만 × (해상도/1024)², 최소 40만). 안 보이는 면은 지우지 않음. `QEM_PRE=<면 수>`면 GPU로 먼저 줄임 |
+| qem | `mesh/qem_search.py`, `blender/blender_fix.py`(Blender) (+ `mesh/simplify.py`) | Blender QEM. 면 수는 형상마다 남는 오차로 정함: 닫힌 표면에서 Blender로 여러 면 수를 시험해, 양방향 표면 거리 p95·p99·p99.9와 16³ 구역별 p99가 허용 오차(닫힌 표면 복셀 단위, 잠정값) 안인 가장 적은 면 수. 시작 구간은 상한이 아니며 원본 면 수까지 넓힘. `QEM_FACES=<면 수>`면 예전처럼 고정 목표. 안 보이는 면은 지우지 않음 |
 | tubes | `blender/blender_fix.py` | 직선 난간을 실제 굵기 관으로 |
 | lines | `mesh/lines.py` (+ `camera/geo_cameras.py`) | 가는 선·빠진 부재를 시점이 동의하는 곳만 실제 굵기로(1:3) |
 | sheet | `camera/cameras.py`(check), `output/review_stages.py` (+ `output/review_render.py`) | 시점별 IoU 기록, `summary.png` = 입력 시점·1단계·4단계 재생성·5·6단계·최종을 맞춘 카메라 + 비스듬히 두 각도로 |

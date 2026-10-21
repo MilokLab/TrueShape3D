@@ -77,7 +77,7 @@ GROUPS = {
     'generation': ['generate_mv', 'diag', 'decoder_chunks'],
     'parts': ['parts', 'part_split', 'relations', 'stage4_prep'],
     'repair': ['candidates', 'repair_merge', 'stage6_shape', 'zoom_check'],
-    'mesh': ['solidify', 'simplify', 'cull_hidden', 'cut_near', 'rails', 'lines'],
+    'mesh': ['solidify', 'simplify', 'qem_search', 'cull_hidden', 'cut_near', 'rails', 'lines'],
     'blender': ['blender_fix'],
     'output': ['bake', 'texture_color', 'review_render', 'review_stages', 'shape_analysis'],
 }
