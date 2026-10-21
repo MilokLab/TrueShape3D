@@ -47,16 +47,60 @@ ST_LINK = float(os.environ.get('ST_LINK', '0.03'))   # units: a side element thi
 # the one view that shows the wheels, at 0.25 for a 2 % height difference. ST_DOWN=0.25: the old turn-down
 ST_DOWN = float(os.environ.get('ST_DOWN', '1.0'))
 FILES = {'front': 'view00_azim000.png', 'side': 'view01_azim090.png', 'rear': 'view02_azim180.png', 'top': 'view04_top.png'}
+# STRUCT_CAM=1 (10-21 experiment, the default off): px per unit per view from its camera at the depth it actually sees
+# (cam_scales) instead of the one K — K is the cameras' scale at the centre plane (f / d = 2903.6 / 3.119 ≈ 930.9),
+# right only for what lies on it: a long object's end views see its ends nearer their cameras, the side its flank
+KV = {}
+
+
+def kv(view):
+    return KV.get(view, K)
+
+
+def cam_scales(vdir):
+    """{view: px per unit} = f / the median camera distance of the views' visual hull where each view sees it (its
+    first hit along each pixel's ray), from the views dir's own cameras (transforms.json) — the same rig and fov the
+    generation is given."""
+    import torch
+    from image_to_3d.camera.cameras import Hull
+    meta = json.load(open(os.path.join(vdir, 'transforms.json')))
+    fov = float(meta['camera_angle_x'])
+    frames = {fr['file_path']: np.array(fr['transform_matrix']) for fr in meta['frames']}
+    real = json.load(open(os.path.join(vdir, 'views.json')))['real'] if os.path.exists(os.path.join(vdir, 'views.json')) else list(frames)
+    ks = [f for f in real if f in frames and os.path.exists(os.path.join(vdir, f))]
+    al = [torch.tensor(np.asarray(Image.open(os.path.join(vdir, f)).convert('RGBA'))[..., 3] > 127, device='cuda') for f in ks]
+    H = Hull([{'alpha': a, 'fov': fov} for a in al], k=128, S=256)
+    occ = torch.ones(len(H.W), dtype=torch.bool, device='cuda')
+    for i, f in enumerate(ks):
+        u, v, ok = H.project(frames[f], fov)
+        occ &= ok & H.alpha[i][v, u]
+    Wo = H.W[occ]
+    fpx = 512 / np.tan(fov / 2)
+    out = {}
+    for view, f in FILES.items():
+        if f not in frames or f not in ks:
+            continue
+        w2c = torch.tensor(np.linalg.inv(frames[f]), dtype=torch.float32, device='cuda')
+        c = Wo @ w2c[:3, :3].T + w2c[:3, 3]
+        dep = -c[:, 2]
+        fs = 128 / np.tan(fov / 2)
+        uu = (128 + fs * c[:, 0] / dep).long().clamp(0, 255)
+        vv = (128 - fs * c[:, 1] / dep).long().clamp(0, 255)
+        z = torch.full((256 * 256,), float('inf'), device='cuda')
+        z.scatter_reduce_(0, vv * 256 + uu, dep, reduce='amin')
+        z = z[torch.isfinite(z)]
+        out[view] = float(fpx / z.median().item())
+    return out
 
 
 def to_units(view, u=None, v=None):
     """Picture pixel → generator units: front u → +x, rear u → −x, side u → −z (nose left); v → +y."""
     out = {}
     if u is not None:
-        s = (np.asarray(u, float) - 512) / K
+        s = (np.asarray(u, float) - 512) / kv(view)
         out[{'front': 'x', 'rear': 'x', 'side': 'z'}[view]] = s * (-1 if view in ('rear', 'side') else 1)
     if v is not None:
-        out['y'] = (512 - np.asarray(v, float)) / K
+        out['y'] = (512 - np.asarray(v, float)) / kv(view)
     return out
 
 
@@ -101,6 +145,9 @@ def main():
     os.makedirs(out, exist_ok=True)
     A = {k: np.asarray(Image.open(os.path.join(vdir, f)).convert('RGBA'))[..., 3] > 127 for k, f in FILES.items()
          if os.path.exists(os.path.join(vdir, f))}
+    if os.environ.get('STRUCT_CAM', '0') == '1':
+        KV.update(cam_scales(vdir))
+        print(f'[struct] px per unit per view (STRUCT_CAM): {({k: round(v, 1) for k, v in KV.items()})} (K {K:.1f})', flush=True)
     cf = json.load(open(os.path.join(vdir, 'camera_fit.json'))) if os.path.exists(os.path.join(vdir, 'camera_fit.json')) else {}
     turn = ((cf.get('plan_turn') or {}).get('chosen') or {}).get('톱뷰', 0.0)
     # the views it can work from (10-15, 1–4 view inputs): a structure is placed in 3D by an end view (front or rear:
@@ -128,7 +175,7 @@ def main():
         px = b['px']
         xa = to_units(view, u=[px['x0'], px['x1']])['x']
         return dict(x0=float(min(xa)), x1=float(max(xa)), y=float(to_units(view, v=px['y'])['y']),
-                    thick=float((px['y1'] - px['y0'] + 1) / K), kind=b['kind'])
+                    thick=float((px['y1'] - px['y0'] + 1) / kv(view)), kind=b['kind'])
     fb = [band_units('front', b) for b in fr['bands']] if fr is not None else []
     rb = [band_units('rear', b) for b in rr['bands']] if rr is not None else []
     ground = {k: float(to_units(k, v=v_['px']['ground'])['y']) for k, v_ in (('front', fr), ('rear', rr), ('side', sd)) if v_ is not None}
@@ -139,7 +186,7 @@ def main():
         side_els.append(dict(kind=e['kind'], z0=float(za[0]), z1=float(za[1]), y0=float(ya[0]), y1=float(ya[1])))   # z0 nose side
     ys_, xs_ = np.nonzero(A['side'])
     z_nose, z_tail = float(to_units('side', u=xs_.min())['z']), float(to_units('side', u=xs_.max())['z'])
-    widths = {k: float((np.nonzero(A[k])[1].max() - np.nonzero(A[k])[1].min()) / K) for k in ends}
+    widths = {k: float((np.nonzero(A[k])[1].max() - np.nonzero(A[k])[1].min()) / kv(k)) for k in ends}
     width_f = widths[ends[0]]                       # (the front's; the rear's when no front is drawn)
     rec['checks'] = dict(ground_y=ground, width_front=round(widths['front'], 4) if 'front' in widths else None,
                          width_rear=round(widths['rear'], 4) if 'rear' in widths else None,
@@ -180,7 +227,7 @@ def main():
         arbitrary 10 % of the length from its end, or along the whole length)"""
         # the rows within ST_LINK of that height together (the side_at tolerance: one end view's height and the side's
         # differ by a drawing's few pixels — one row alone caught a biplane's strut, not its tail)
-        v0, v1 = int(round(512 - (y + ST_LINK) * K)), int(round(512 - (y - ST_LINK) * K))
+        v0, v1 = int(round(512 - (y + ST_LINK) * kv('side'))), int(round(512 - (y - ST_LINK) * kv('side')))
         v0, v1 = max(v0, 0), min(v1, A['side'].shape[0] - 1)
         if v0 > v1:
             return None
@@ -319,7 +366,7 @@ def main():
             else:
                 gr.append(dict(x=x, members=[x]))
         return gr
-    Hf = E['H_px'] / K
+    Hf = E['H_px'] / kv('front' if fr is not None else 'rear')
     # (contacts are read from the front with the rear as a check; no front drawn: none placed)
     fg = groups('front', fr['wheels'], fr['px']['cx']) if fr is not None else []
     rg = groups('rear', rr['wheels'], rr['px']['cx']) if rr is not None else []

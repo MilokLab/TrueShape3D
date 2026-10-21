@@ -106,11 +106,23 @@ def main():
     info = {}
     names = {'front': 'view00_azim000.png', 'right': 'view01_azim090.png', 'rear': 'view02_azim180.png', 'left': 'view03_azim270.png',
              'top': 'view04_top.png'}
+    # each view's scale and top-left in the frame: one object height, centred (VIEW_FRAME=height, the default) — or
+    # those refitted so the views agree in 3D under the cameras (VIEW_FRAME=coherent, frame_fit.py; 10-21 experiment)
+    place = {}
     for k, im in views.items():
         f = height_px / im.height
         if k == 'top':
             # a plan has no height to share: its longest extent at the object's longest (cameras.py fits it on the box)
             f = FILL * float(os.environ.get('FILL_SCALE', 1)) * S / max(im.width, im.height)
+        w, h = max(1, round(im.width * f)), max(1, round(im.height * f))
+        place[k] = [f, (S - w) // 2, (S - h) // 2]
+    frame_rec = {'mode': 'height'}
+    if os.environ.get('VIEW_FRAME', 'height') == 'coherent':
+        from image_to_3d.views import frame_fit
+        place, frame_rec = frame_fit.fit(views, place, names, real, S)
+        frame_rec['mode'] = 'coherent'
+    for k, im in views.items():
+        f = place[k][0]
         base = names[k][:-4]
         im.save(os.path.join(out, base + '_src.png'))
         rgb = np.asarray(im.convert('RGB')).copy()
@@ -119,7 +131,7 @@ def main():
         al = np.where(added, 255, np.asarray(im)[..., 3]).astype(np.uint8)
         im2 = Image.fromarray(np.dstack([rgb, al]), 'RGBA')
         w, h = max(1, round(im.width * f)), max(1, round(im.height * f))
-        ox, oy = (S - w) // 2, (S - h) // 2
+        ox, oy = int(round(place[k][1])), int(round(place[k][2]))
         canvas = Image.new('RGBA', (S, S), (0, 0, 0, 0))
         canvas.paste(im2.resize((w, h), Image.Resampling.LANCZOS), (ox, oy))
         canvas.save(os.path.join(out, names[k]))
@@ -141,7 +153,7 @@ def main():
     order = [names[k] for k in real] + [names[k] for k in ('rear', 'left') if k not in real and k in boxes]
     rig['frames'] = [frames[n] for n in order]
     json.dump(rig, open(os.path.join(out, 'transforms.json'), 'w'), indent=1)
-    json.dump({'sheet': sheet_path, 'views': info, 'real': [names[k] for k in real], 'fill': FILL, 'thicken': tw},
+    json.dump({'sheet': sheet_path, 'views': info, 'real': [names[k] for k in real], 'fill': FILL, 'thicken': tw, 'frame': frame_rec},
               open(os.path.join(out, 'views.json'), 'w'), indent=1)
 
 
