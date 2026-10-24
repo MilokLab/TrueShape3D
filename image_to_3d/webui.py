@@ -130,6 +130,36 @@ def progress(jd):
     return cur, rec.get('steps', {}), rec.get('peaks', {}), ran
 
 
+def import_glb(jd, data):
+    """A glb into a job: its meshes as one (their scene transforms applied), taken as metres with Y up — the frame of
+    our lod0.glb — and turned into the generator frame shape_analysis reads: final.ply = (−x, y, −z) / mpu, centred,
+    the longest side 1 unit (mpu = that side in metres). The glb itself is the job's shape.glb and lod0.glb (the
+    result tab shows it). → the longest side in metres."""
+    import io
+    import numpy as np
+    import trimesh
+    sc = trimesh.load(io.BytesIO(data), file_type='glb', force='scene')
+    m = sc.to_geometry() if hasattr(sc, 'to_geometry') else sc.dump(concatenate=True)
+    if not isinstance(m, trimesh.Trimesh) or not len(m.faces):
+        raise ValueError('no triangle mesh in it')
+    V = np.asarray(m.vertices, np.float64)
+    V = V - (V.min(0) + V.max(0)) / 2
+    mpu = float(np.ptp(V, 0).max())
+    if mpu <= 0:
+        raise ValueError('a flat or empty mesh')
+    G = np.stack([-V[:, 0], V[:, 1], -V[:, 2]], 1) / mpu
+    # one vertex per position (a textured glb splits its vertices at every UV seam: 10-25, a crane truck's lod0.glb read
+    # as 746,106 open edges and 47,019 pieces, its analysis 796 s)
+    g = trimesh.Trimesh(G, np.asarray(m.faces), process=False)
+    g.merge_vertices(merge_tex=True, merge_norm=True)
+    g.remove_unreferenced_vertices()
+    g.export(os.path.join(jd, 'final.ply'))
+    for f in ('shape.glb', 'lod0.glb'):
+        open(os.path.join(jd, f), 'wb').write(data)
+    json.dump({'imported': True, 'mpu': round(mpu, 6), 'steps': {}}, open(os.path.join(jd, 'make_asset.json'), 'w'), indent=1)
+    return round(mpu, 4)
+
+
 def made(jd):
     """(shape made, texture made): final.ply there; lod0.glb there and not older than the shape."""
     ply, glb = os.path.join(jd, 'final.ply'), os.path.join(jd, 'lod0.glb')
@@ -538,6 +568,21 @@ class H(BaseHTTPRequestHandler):
             jid = time.strftime('%Y%m%d_%H%M%S') + '_' + (re.sub(r'[^A-Za-z0-9_]', '', safe)[:20] or 'asset')
             jd = os.path.join(JOBS, jid)
             os.makedirs(jd, exist_ok=True)
+            if ext == '.glb':
+                # a glb from anywhere (10-25 user: to analyse it — another tool's asset beside ours): a job with a shape and
+                # nothing to generate; its 형상 분석 button in the job list makes the analysis
+                try:
+                    length = import_glb(jd, body)
+                except Exception as e:
+                    shutil.rmtree(jd, ignore_errors=True)
+                    return self.send(400, {'error': f'glb를 읽지 못했습니다: {str(e)[:200]}'})
+                job = {'id': jid, 'name': name, 'label': label, 'safe': safe, 'length': length, 'sheet': '', 'created': time.time(),
+                       'status': 'done', 'views': [], 'imported': True}
+                with LOCK:
+                    st = load()
+                    st['jobs'][jid] = job
+                    save(st)
+                return self.send(200, job)
             sheet = os.path.join(jd, 'sheet' + ext)
             open(sheet, 'wb').write(body)
             pj, r = read_panels(jd, sheet)
@@ -574,6 +619,8 @@ class H(BaseHTTPRequestHandler):
                 return self.send(200, {'ok': True, 'from': j['resume_from']})
             if act == 'texture':
                 # the texture on the shape this job made (make_asset --from texture: texture, bake, LOD)
+                if j.get('imported'):
+                    return self.send(409, {'error': '불러온 glb에는 텍스처를 만들지 않습니다'})
                 if j['status'] in ('queued', 'running'):
                     return self.send(409, {'error': '이미 대기 중이거나 실행 중입니다'})
                 if not made(os.path.join(JOBS, jid))[0]:
@@ -581,6 +628,17 @@ class H(BaseHTTPRequestHandler):
                 j.pop('resume_from', None)
                 j.update(part='texture', status='queued', error='', copied_to='', gpu=chosen_gpu(st),
                          mat_rough=mat_rough(json.loads(body or b'{}')))
+                save(st)
+                return self.send(200, j)
+            if act == 'analyze':
+                # the job list's 형상 분석 (10-25 user): an imported glb, or a job made before the analysis was part of the
+                # run — the analysis alone, queued like a run (it uses the GPU); density ANA_DENSITY's default
+                if j['status'] in ('queued', 'running'):
+                    return self.send(409, {'error': '이미 대기 중이거나 실행 중입니다'})
+                if not made(os.path.join(JOBS, jid))[0]:
+                    return self.send(409, {'error': '형상이 있는 작업만 분석할 수 있습니다'})
+                j.pop('resume_from', None)
+                j.update(part='analysis', density=1000.0, gpu=chosen_gpu(st), status='queued', error='', copied_to='')
                 save(st)
                 return self.send(200, j)
             if act == 'cancel':
@@ -603,6 +661,8 @@ class H(BaseHTTPRequestHandler):
                 save(st)
                 return self.send(200, {'ok': True})
             req = json.loads(body or b'{}')
+            if j.get('imported'):
+                return self.send(409, {'error': '불러온 glb는 생성하지 않습니다 — 작업 목록의 [형상 분석]만 씁니다'})
             if j['status'] not in ('check', 'failed', 'cancelled', 'done'):
                 return self.send(409, {'error': '이미 대기 중이거나 실행 중입니다'})
             if float(req.get('length') or 0) <= 0:
@@ -677,7 +737,7 @@ label.sw{display:flex;gap:8px;align-items:flex-start;padding:5px 0;border-bottom
  <div class="blk"><h3>입력 이미지</h3><div class="row" id="mode" style="margin-bottom:8px"><span id="m_single">단일 이미지</span>
   <span class="tog" id="multi" title="단일: 턴어라운드 시트 한 장 · 멀티: 시점마다 그림 한 장"></span><span id="m_multi" class="st">멀티 이미지</span></div>
   <div id="drop"></div>
-  <input type="file" id="file" accept="image/*" multiple hidden><div id="thumb" class="st" style="margin-top:6px"></div></div>
+  <input type="file" id="file" accept="image/*,.glb" multiple hidden><div id="thumb" class="st" style="margin-top:6px"></div></div>
  <div class="blk"><h3>이름 · 실제 크기</h3><div class="row"><input id="label" class="w" placeholder="이름"></div>
   <div class="row" style="margin-top:6px"><input id="length" type="number" step="0.01" min="0" style="width:90px" placeholder="m"> m <small class="st">가장 긴 변</small></div></div>
  <div class="blk"><h3>해상도</h3><div class="seg"><button data-q="low" class="sel">저해상도</button><button data-q="high">고해상도</button></div></div>
@@ -709,7 +769,7 @@ const STATUS={check:'시점 확인 대기',queued:'대기',running:'실행 중',
 const PART={shape:'형상',texture:'텍스처'};
 const stLabel=j=>(PART[j.part]&&['queued','running','done','failed','cancelled'].includes(j.status)?PART[j.part]+' ':'')+(STATUS[j.status]||j.status);
 const canGo=j=>['check','failed','cancelled','done'].includes(j.status),canTex=j=>j.shape_ok&&!['queued','running'].includes(j.status);
-function buttons(j){$('#go').disabled=!canGo(j)||askNose(j);$('#tex').disabled=!canTex(j);}
+function buttons(j){$('#go').disabled=!!j.imported||!canGo(j)||askNose(j);$('#tex').disabled=!!j.imported||!canTex(j);}
 const ROLE={front:'정면',side:'측면',rear:'후면',side_mirror:'대칭 측면',top:'평면도',off:'(없음)'};
 const SW={stages:['2~6단계','부품·관계·4~6단계 (세 시점 이상 시트)'],lines:['가는 선 복원','와이어·지지대를 실제 굵기로'],top:['평면도 사용','시트에 평면도가 있으면 생성에 넣음'],
  mirror:['좌우 대칭','6단계가 없을 때 상자 대칭'],rails:['곧은 난간','선박용'],lod2:['LOD2 만들기','8 %, 1024 텍스처'],review_pics:['단계별 검토 그림','부품·관계 단계 그림 (끄면 약 100초 빠름)'],
@@ -743,6 +803,11 @@ drop.ondrop=e=>{e.preventDefault();drop.classList.remove('on');up([...e.dataTran
 function thumb(src,name){$('#thumb').innerHTML=src?`<img src="${src}" style="max-width:100%;max-height:110px;border:1px solid var(--line);border-radius:4px;display:block"><div>${name||''}</div>`:'';}
 const strip=(srcs,note)=>$('#thumb').innerHTML=`<div class="strip">${srcs.map(s=>`<img src="${s}">`).join('')}</div><div>${note}</div>`;
 async function up(fs){if(!fs.length)return;
+ // a .glb: imported as a job to analyse (10-25), whatever the mode; the pictures go on as before
+ const gl=fs.filter(f=>/\.glb$/i.test(f.name));fs=fs.filter(f=>!/\.glb$/i.test(f.name));
+ for(const f of gl){$('#msg').textContent='glb 불러오는 중: '+f.name;const r=await fetch('/api/upload',{method:'POST',headers:{'X-Filename':encodeURIComponent(f.name)},body:f});
+  const j=await r.json();$('#msg').textContent=r.ok?'불러왔습니다 — 작업 목록의 [형상 분석]으로 분석합니다':j.error;if(r.ok){await refresh();pick(j.id);}}
+ if(!fs.length){$('#file').value='';return;}
  if(multi){$('#msg').textContent=`시점 판별 중: ${fs.length}장`;strip(fs.map(f=>URL.createObjectURL(f)),fs.length+'장 (판별 중)');
   const r=await fetch('/api/upload',{method:'POST',headers:{'X-Filenames':encodeURIComponent(JSON.stringify(fs.map(f=>f.name))),
    'X-Sizes':fs.map(f=>f.size).join(',')},body:new Blob(fs)});const j=await r.json();
@@ -750,7 +815,7 @@ async function up(fs){if(!fs.length)return;
  for(const f of fs){$('#msg').textContent='시점 판별 중: '+f.name;thumb(URL.createObjectURL(f),f.name+' (판별 중)');
  const r=await fetch('/api/upload',{method:'POST',headers:{'X-Filename':encodeURIComponent(f.name)},body:f});const j=await r.json();
  await refresh();pick(j.id);} $('#msg').textContent='';}
-function pick(id){sel=id;const j=J.find(x=>x.id===id);if(!j)return;edited=null;if(j.sources)strip(j.sources.map((_,i)=>`/api/job/${j.id}/pic/${i}`),j.name||j.label);else thumb('/api/job/'+j.id+'/sheet',j.name||j.label);views=j.views.map(v=>({...v}));$('#flip').checked=!!j.flip;sure=false;
+function pick(id){sel=id;const j=J.find(x=>x.id===id);if(!j)return;edited=null;if(j.imported){thumb('',(j.name||j.label)+' (불러온 glb)');views=[];$('#stage').className='';$('#stage').innerHTML='<div class="st">불러온 glb — 시점 그림 없음. 결과·형상 분석 탭에서 봅니다.</div>';$('#label').value=j.label||'';$('#length').value=j.length||'';drawJobs();buttons(j);result(j);show('ctabs','result');return;}if(j.sources)strip(j.sources.map((_,i)=>`/api/job/${j.id}/pic/${i}`),j.name||j.label);else thumb('/api/job/'+j.id+'/sheet',j.name||j.label);views=j.views.map(v=>({...v}));$('#flip').checked=!!j.flip;sure=false;
  $('#label').value=j.label||'';$('#length').value=j.length||'';drawViews(j);drawJobs();
  buttons(j);
  if(j.shape_ok){result(j);show('ctabs','result')}else{show('ctabs','views')}}
@@ -827,6 +892,7 @@ function drawJobs(){$('#p_jobs').innerHTML=J.map(j=>{const pct=j.status==='done'
  ${j.error?`<div class="st failed">${j.error.slice(-160).replace(/</g,'&lt;')}</div>`:''}
  <div class="row" style="margin-top:6px">${['queued','running','check'].includes(j.status)?`<button onclick="event.stopPropagation();act('${j.id}','cancel')">취소</button>`:''}
  ${['failed','cancelled'].includes(j.status)?`<button onclick="event.stopPropagation();act('${j.id}','resume')">이어서 실행${j.step?' ('+(KO[j.step]||j.step)+'부터)':''}</button>`:''}
+ ${j.shape_ok&&!['queued','running'].includes(j.status)?`<button onclick="event.stopPropagation();act('${j.id}','analyze')">${j.ana_ok?'형상 분석 다시':'형상 분석'}</button>`:''}
  ${j.status!=='running'?`<button onclick="event.stopPropagation();act('${j.id}','delete')">목록에서 지우기</button>`:''}</div></div>`}).join('')||'<div class="st">작업이 없습니다.</div>';}
 async function act(id,a){if(a==='delete'&&!confirm('목록에서 지울까요? (작업 파일은 남습니다)'))return;await fetch('/api/job/'+id+'/'+a,{method:'POST'});refresh();}
 // (10-20 user: the viewer reset every 4 s — the refresh compared a key without ':g'; one key for both now)
@@ -851,10 +917,10 @@ const ANA=[['volume','부피','volume.glb'],['mass','질량','mass.glb'],['com',
  ['difference','차이','difference.glb'],['parts','부품','parts.glb'],['convex','볼록 조각','convex.glb'],['thickness','두께','thickness.glb'],['seen','그림이 본 곳','seen.glb']];
 async function analysis(j){const box=$('#ana');
  if(!j||!j.shape_ok){box.innerHTML='<div class="st">형상이 만들어진 작업을 고르면 여기서 분석합니다.</div>';anaShown='';return;}
- if(!j.ana_ok){box.innerHTML='<div class="st">'+(['queued','running'].includes(j.status)?'형상 분석은 생성 파이프라인 안에서 만들어집니다 — 작업이 끝나면 여기 나옵니다.':'이 작업에는 형상 분석이 없습니다 (분석이 파이프라인에 들어가기 전에 만든 작업). 새로 생성하면 함께 만들어집니다.')+'</div>';anaShown='';return;}
+ if(!j.ana_ok){box.innerHTML='<div class="st">'+(['queued','running'].includes(j.status)?'형상 분석은 생성 파이프라인 안에서 만들어집니다 — 작업이 끝나면 여기 나옵니다.':'이 작업에는 형상 분석이 없습니다 — 작업 목록의 [형상 분석] 버튼으로 만듭니다.')+'</div>';anaShown='';return;}
  const key=j.id+':'+anaView;if(anaShown===key)return;anaShown=key;
  const a=await (await fetch('/api/job/'+j.id+'/analysis/analysis.json?'+Date.now())).json();const t=Date.now();
- if(!a.mass||!a.boundary||!a.files){box.innerHTML='<div class="st">이전 방식의 분석 결과입니다 — 새로 생성하면 새 항목으로 만들어집니다.</div>';return;}
+ if(!a.mass||!a.boundary||!a.files){box.innerHTML='<div class="st">이전 방식의 분석 결과입니다 — 작업 목록의 [형상 분석 다시]로 새 항목을 만듭니다.</div>';return;}
  if(!ANA.find(x=>x[0]===anaView))anaView='volume';
  const it=ANA.find(x=>x[0]===anaView);
  const mm=x=>x==null?'-':(1000*x).toFixed(1)+' mm',pct=x=>(100*x).toFixed(1)+'%';
