@@ -97,7 +97,7 @@ GEO_PY = paths.GEO_PY       # VGGT / MapAnything (geo_cameras.py)
 # then --from texture). The texture reads stage 4's kept shape (raw.pt) and stages 5–6 read g2 / s1, s5: no step
 # between needs the colour volume, so moving it changes no shape
 STEPS = ['panels', 'views', 'cameras', 'witness', 'struct', 'generate', 'parts', 'relations', 'stage4', 'repair', 'shape',
-         'solidify', 'rails', 'qem', 'tubes', 'lines', 'sheet', 'texture', 'bake', 'lod']
+         'solidify', 'rails', 'qem', 'tubes', 'lines', 'sheet', 'analysis', 'texture', 'bake', 'lod']
 MONO_PY = paths.MONO_PY     # DA3 / DA3 mono / MoGe-2 (geo_witness.py)
 
 
@@ -949,6 +949,17 @@ def main():
             rec['verify_error'] = str(e)[:300]
         run([PY, *M('review_stages'), o, P('summary.png')], log)
         shape_glb()
+
+    def analysis():
+        # the shape analysis (10-25 user: part of the run, not a button) — both groups of geometry metadata from the
+        # final mesh, mass (volume, mass, centre of mass, inertia) and boundary (convex pieces, how far they stand from
+        # the surface); the web page's 「형상 분석」 tab only shows them. ANA_DENSITY (kg/m³, default 1000)
+        # (a failed analysis is recorded, not a failed run — the shape and the texture do not depend on it)
+        try:
+            run([PY, *M('shape_analysis'), o, '--density', os.environ.get('ANA_DENSITY', '1000')], log)
+            rec.pop('analysis_error', None)
+        except (SystemExit, Exception) as e:
+            rec['analysis_error'] = str(e)[:300]
 
     def shape_glb():
         # the shape alone, to turn in 3D before the texture (10-20 user: the web page showed nothing until the bake):

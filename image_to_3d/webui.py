@@ -38,8 +38,9 @@ os.makedirs(JOBS, exist_ok=True)
 LOCK = threading.Lock()
 RUNNING = {}                      # job id → Popen of its make_asset run
 STEPS = ['panels', 'views', 'cameras', 'witness', 'struct', 'generate', 'parts', 'relations', 'stage4', 'repair',
-         'shape', 'solidify', 'rails', 'qem', 'tubes', 'lines', 'sheet', 'texture', 'bake', 'lod']   # (make_asset's order)
-PARTS = {'shape': STEPS[:STEPS.index('sheet') + 1], 'texture': STEPS[STEPS.index('texture'):], 'analysis': ['analysis']}
+         'shape', 'solidify', 'rails', 'qem', 'tubes', 'lines', 'sheet', 'analysis', 'texture', 'bake', 'lod']   # (make_asset's order)
+# (the shape part runs through the shape analysis — 10-25 user: it is part of the run; 'analysis' alone: older jobs' part)
+PARTS = {'shape': STEPS[:STEPS.index('analysis') + 1], 'texture': STEPS[STEPS.index('texture'):], 'analysis': ['analysis']}
 ANALYSIS = ('analysis.json', 'parts.glb', 'thickness.glb', 'seen.glb', 'boundary.glb', 'difference.glb', 'convex.glb',
             'volume.glb', 'mass.glb', 'com.glb')   # (shape_analysis.py's outputs)
 ROLES = ('front', 'side', 'rear', 'side_mirror', 'top')
@@ -242,7 +243,7 @@ def command(j):
     elif j.get('part') == 'texture':
         cmd += ['--from', 'texture']
     if j.get('part') == 'shape':
-        cmd += ['--until', 'sheet']
+        cmd += ['--until', 'analysis']
     # the texture's colours: make_asset's one texture line (projection registered + blended, then matched) — no choice (10-18)
     env = {'REVIEW_PICS': str(int(sw['review_pics'])), 'SAM3_BATCH': '2' if sw['sam3_batch'] else '1'}
     if sw.get('qem_pre'):
@@ -291,7 +292,7 @@ def finish(j, rc, jd):
             if j.get('sources') and os.path.isdir(os.path.join(jd, 'inputs')):
                 # one picture per view: the pictures as given
                 shutil.copytree(os.path.join(jd, 'inputs'), os.path.join(dst, 'inputs'), dirs_exist_ok=True)
-            if j.get('part') == 'analysis':
+            if os.path.exists(os.path.join(jd, 'analysis', 'analysis.json')):    # (made in every run since 10-25)
                 os.makedirs(os.path.join(dst, 'analysis'), exist_ok=True)
                 for f in ANALYSIS:
                     if os.path.exists(os.path.join(jd, 'analysis', f)):
@@ -582,18 +583,6 @@ class H(BaseHTTPRequestHandler):
                          mat_rough=mat_rough(json.loads(body or b'{}')))
                 save(st)
                 return self.send(200, j)
-            if act == 'analyze':
-                # the shape analysis tab (shape_analysis.py), queued like a run: it uses the GPU
-                if j['status'] in ('queued', 'running'):
-                    return self.send(409, {'error': '이미 대기 중이거나 실행 중입니다'})
-                if not made(os.path.join(JOBS, jid))[0]:
-                    return self.send(409, {'error': '형상을 먼저 만들어 주세요'})
-                req = json.loads(body or b'{}')
-                j.pop('resume_from', None)
-                j.update(part='analysis', density=float(req.get('density') or 1000), gpu=chosen_gpu(st),
-                         status='queued', error='', copied_to='')
-                save(st)
-                return self.send(200, j)
             if act == 'cancel':
                 if j['status'] in ('queued', 'check'):
                     j['status'] = 'cancelled'
@@ -862,13 +851,10 @@ const ANA=[['volume','부피','volume.glb'],['mass','질량','mass.glb'],['com',
  ['difference','차이','difference.glb'],['parts','부품','parts.glb'],['convex','볼록 조각','convex.glb'],['thickness','두께','thickness.glb'],['seen','그림이 본 곳','seen.glb']];
 async function analysis(j){const box=$('#ana');
  if(!j||!j.shape_ok){box.innerHTML='<div class="st">형상이 만들어진 작업을 고르면 여기서 분석합니다.</div>';anaShown='';return;}
- const run=`<div class="row" style="margin:8px 0"><label>밀도 <input id="anaRho" type="number" value="1000" style="width:80px"> kg/m³</label>
-  <button class="pri" onclick="anaRun('${j.id}')">${j.ana_ok?'다시 분석':'형상 분석 실행'}</button><span class="st">약 1~2분 (볼록 분해 포함)</span></div>`;
- if(['queued','running'].includes(j.status)&&j.part==='analysis'){box.innerHTML='<div class="st">형상 분석 중…</div>';anaShown='';return;}
- if(!j.ana_ok){box.innerHTML='<div class="st">최종 메시에서 물리 계산에 쓰는 메타데이터(부피·질량·무게중심, 충돌 경계)를 만들고, 보이는 형상과 얼마나 다른지 보여 줍니다.</div>'+run;anaShown='';return;}
+ if(!j.ana_ok){box.innerHTML='<div class="st">'+(['queued','running'].includes(j.status)?'형상 분석은 생성 파이프라인 안에서 만들어집니다 — 작업이 끝나면 여기 나옵니다.':'이 작업에는 형상 분석이 없습니다 (분석이 파이프라인에 들어가기 전에 만든 작업). 새로 생성하면 함께 만들어집니다.')+'</div>';anaShown='';return;}
  const key=j.id+':'+anaView;if(anaShown===key)return;anaShown=key;
  const a=await (await fetch('/api/job/'+j.id+'/analysis/analysis.json?'+Date.now())).json();const t=Date.now();
- if(!a.mass||!a.boundary||!a.files){box.innerHTML='<div class="st">이전 방식의 분석 결과입니다 — [다시 분석]을 누르면 새 항목으로 만듭니다.</div>'+run;return;}
+ if(!a.mass||!a.boundary||!a.files){box.innerHTML='<div class="st">이전 방식의 분석 결과입니다 — 새로 생성하면 새 항목으로 만들어집니다.</div>';return;}
  if(!ANA.find(x=>x[0]===anaView))anaView='volume';
  const it=ANA.find(x=>x[0]===anaView);
  const mm=x=>x==null?'-':(1000*x).toFixed(1)+' mm',pct=x=>(100*x).toFixed(1)+'%';
@@ -903,9 +889,7 @@ async function analysis(j){const box=$('#ana');
  box.innerHTML=`<div class="row" style="margin-bottom:6px;flex-wrap:wrap">${ANA.map(v=>`<button class="${v[0]===anaView?'pri':''}" onclick="anaView='${v[0]}';anaShown='';analysis(J.find(x=>x.id==='${j.id}'))">${v[1]}</button>`).join('')}</div>
  <model-viewer src="/api/job/${j.id}/analysis/${it[2]}?${t}" camera-controls exposure="1.0"></model-viewer>
  <div class="st" style="margin:6px 0">단위: m · glb 좌표(Y 위) · ${a.seconds} s</div>${D[anaView]()}
- <div class="row" style="margin:8px 0"><a href="/api/job/${j.id}/analysis/${it[2]}" download><button>${it[2]}</button></a><a href="/api/job/${j.id}/analysis/analysis.json" download><button>analysis.json</button></a></div>`+run;}
-async function anaRun(id){const r=await fetch('/api/job/'+id+'/analyze',{method:'POST',body:JSON.stringify({density:$('#anaRho').value})});
- const o=await r.json();$('#msg').textContent=r.ok?'형상 분석을 대기열에 넣었습니다':o.error;anaShown='';refresh();}
+ <div class="row" style="margin:8px 0"><a href="/api/job/${j.id}/analysis/${it[2]}" download><button>${it[2]}</button></a><a href="/api/job/${j.id}/analysis/analysis.json" download><button>analysis.json</button></a></div>`;}
 async function log(){if(!sel)return;const r=await fetch('/api/job/'+sel+'/log');$('#log').textContent=await r.text();}
 async function refresh(){const r=await fetch('/api/jobs');const d=await r.json();J=d.jobs;if(!od.value&&d.outdir)od.value=d.outdir;
  if(!$('#p_settings').children.length)drawSettings(d.switches);drawGpu(d.gpus||[],d.gpu);drawJobs();const j=J.find(x=>x.id===sel);
