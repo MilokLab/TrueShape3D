@@ -46,6 +46,12 @@ ST_LINK = float(os.environ.get('ST_LINK', '0.03'))   # units: a side element thi
 # turned_down) but no longer weighs the generation down — a car's body band (98 % of its cells) had the side view,
 # the one view that shows the wheels, at 0.25 for a 2 % height difference. ST_DOWN=0.25: the old turn-down
 ST_DOWN = float(os.environ.get('ST_DOWN', '1.0'))
+# STRUCT_CAM=1 (10-25, docs/PLAN_1025.md §1): the end views read through their cameras (camera/rig.py — the generator's
+# perspective rig, with CAM_PITCH's pitch) instead of the constant K: an end view's band is matched to the side element
+# whose height, PROJECTED through that end camera at the element's length, lands on it, and its height and width are
+# then taken on the plane at that length. K is the rig's scale at the origin only — a long object's ends differ by up to
+# ≈ 19 %, and a pitched view moves a band by its length. 0: the orthographic reading as before
+STRUCT_CAM = os.environ.get('STRUCT_CAM', '0') == '1'
 FILES = {'front': 'view00_azim000.png', 'side': 'view01_azim090.png', 'rear': 'view02_azim180.png', 'top': 'view04_top.png'}
 
 
@@ -101,6 +107,25 @@ def main():
     os.makedirs(out, exist_ok=True)
     A = {k: np.asarray(Image.open(os.path.join(vdir, f)).convert('RGBA'))[..., 3] > 127 for k, f in FILES.items()
          if os.path.exists(os.path.join(vdir, f))}
+    CAMS = None
+    if STRUCT_CAM and os.path.exists(os.path.join(vdir, 'transforms.json')):
+        from image_to_3d.camera import rig
+        CAMS = rig.load(vdir)
+
+    def end_app(view, h, zg):
+        """The apparent height (K units, as to_units reads the picture) of the point (0, h, zg) in an end view."""
+        if CAMS is None or FILES[view] not in CAMS:
+            return h
+        uv, _ = rig.project(CAMS[FILES[view]], rig.gen_to_world(np.array([0.0, h, zg])))
+        return float((512 - uv[1]) / K)
+
+    def end_true(view, y_app, zg, x_app=0.0):
+        """An end view's reading (apparent height, width in K units) → (height, x) on the plane at length zg."""
+        if CAMS is None or FILES[view] not in CAMS:
+            return y_app, x_app
+        u = 512 + K * x_app * (-1 if view == 'rear' else 1)
+        g = rig.world_to_gen(rig.on_plane(CAMS[FILES[view]], u, 512 - K * y_app, 1, -zg))
+        return float(g[1]), float(g[0])
     cf = json.load(open(os.path.join(vdir, 'camera_fit.json'))) if os.path.exists(os.path.join(vdir, 'camera_fit.json')) else {}
     turn = ((cf.get('plan_turn') or {}).get('chosen') or {}).get('톱뷰', 0.0)
     # the views it can work from (10-15, 1–4 view inputs): a structure is placed in 3D by an end view (front or rear:
@@ -155,7 +180,8 @@ def main():
     def side_at(y, end):
         """The side element whose nose end (end='front') or tail end ('rear') stands at height y."""
         key = 'y0' if end == 'front' else 'y1'
-        c = [k for k, e in enumerate(side_els) if abs(e[key] - y) < ST_LINK]
+        zk = 'z0' if end == 'front' else 'z1'
+        c = [k for k, e in enumerate(side_els) if abs(end_app(end, e[key], e[zk]) - y) < ST_LINK]
         if not c:
             return None
         # the belly (the whole lower outline) last — a local element at that height first; among those the front-most
@@ -216,7 +242,7 @@ def main():
             c, kr = rb[best[1]], best[2]
             el = side_els[kf] if kf is not None else (side_els[kr] if kr is not None else None)
             yb = float((b['y'] + c['y']) / 2)
-            sr = None if el else side_row(yb, 'both')
+            sr = None if el else side_row((end_true('front', b['y'], z_nose)[0] + end_true('rear', c['y'], z_tail)[0]) / 2, 'both')
             z0, z1 = (el['z0'], el['z1']) if el else (sr or (z_nose, z_tail))
             meas = {'front': b['y'], 'rear': c['y']}
             if el is not None:
@@ -227,7 +253,7 @@ def main():
                           front_band=i, rear_band=best[1]))
         else:
             el = side_els[kf] if kf is not None else None
-            sr = None if el else side_row(b['y'], 'front')
+            sr = None if el else side_row(end_true('front', b['y'], z_nose)[0], 'front')
             z0, z1 = (el['z0'], el['z1']) if el else (sr or (z_nose, z_nose - 0.1 * (z_nose - z_tail)))
             S.append(dict(kind=b['kind'], seen=['front'] + (['side'] if el or sr else []), x0=b['x0'], x1=b['x1'], y=b['y'], thick=b['thick'],
                           z0=z0, z1=z1, heights={'front': b['y'], **({'side': float((el['y0'] + el['y1']) / 2)} if el else {})},
@@ -238,7 +264,7 @@ def main():
             continue
         kr = side_at(c['y'], 'rear')
         el = side_els[kr] if kr is not None else None
-        sr = None if el else side_row(c['y'], 'rear')
+        sr = None if el else side_row(end_true('rear', c['y'], z_tail)[0], 'rear')
         z0, z1 = (el['z0'], el['z1']) if el else (sr or (z_tail + 0.1 * (z_nose - z_tail), z_tail))
         S.append(dict(kind=c['kind'], seen=['rear'] + (['side'] if el or sr else []), x0=c['x0'], x1=c['x1'], y=c['y'], thick=c['thick'],
                       z0=z0, z1=z1, heights={'rear': c['y'], **({'side': float((el['y0'] + el['y1']) / 2)} if el else {})},
@@ -380,6 +406,26 @@ def main():
             S.append(dict(kind='vplate', seen=[view] + (['side'] if cand else []), x0=x, x1=x, y=float((ya[0] + ya[1]) / 2), y_lo=float(ya[0]),
                           y_hi=float(ya[1]), thick=float(ya[1] - ya[0]), z0=zc + 0.04, z1=zc - 0.04, heights={view: float((ya[0] + ya[1]) / 2)},
                           depth_from='side vertical' if cand else f'{view} end (no side vertical)'))
+    # (STRUCT_CAM) the end views' readings taken on the plane at each structure's length: height and width
+    if CAMS is not None:
+        for s_ in S:
+            h = s_.get('heights', {})
+            v_ = 'front' if 'front' in h else ('rear' if 'rear' in h else None)
+            if v_ is None:
+                continue
+            zg = lambda view: s_['z'] if s_['kind'] == 'contact' else (s_['z0'] if view == 'front' else s_['z1'])
+            app = dict(h)
+            for view in [k for k in ('front', 'rear') if k in h]:
+                h[view] = end_true(view, h[view], zg(view))[0]
+            if s_['kind'] == 'contact':
+                s_['y'] = h['front']
+            else:
+                s_['x0'], s_['x1'] = sorted([end_true(v_, app[v_], zg(v_), s_['x0'])[1], end_true(v_, app[v_], zg(v_), s_['x1'])[1]])
+                if s_['kind'] == 'vplate':
+                    s_['y_lo'] = end_true(v_, s_['y_lo'], zg(v_))[0]
+                    s_['y_hi'] = end_true(v_, s_['y_hi'], zg(v_))[0]
+                s_['y'] = float(np.median(list(h.values())))
+        rec['notes'].append('STRUCT_CAM: end views read through their cameras (perspective, pitch) at each structure\'s length')
     # S-4 differences, 1:3
     for s_ in S:
         h = s_.get('heights', {})

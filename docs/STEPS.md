@@ -22,7 +22,7 @@
 | qem | `mesh/qem_search.py`, `blender/blender_fix.py`(Blender) (+ `mesh/simplify.py`) | Blender QEM. 면 수는 형상마다 남는 오차로 정함: 닫힌 표면에서 Blender로 여러 면 수를 시험해, 양방향 표면 거리 p95·p99·p99.9와 16³ 구역별 p99가 허용 오차(닫힌 표면 복셀 단위, 잠정값) 안인 가장 적은 면 수. 시작 구간은 상한이 아니며 원본 면 수까지 넓힘. `QEM_FACES=<면 수>`면 예전처럼 고정 목표. 안 보이는 면은 지우지 않음 |
 | tubes | `blender/blender_fix.py` | 직선 난간을 실제 굵기 관으로 |
 | lines | `mesh/lines.py` (+ `camera/geo_cameras.py`) | 가는 선·빠진 부재를 시점이 동의하는 곳만 실제 굵기로(1:3) |
-| sheet | `camera/cameras.py`(check), `output/review_stages.py` (+ `output/review_render.py`) | 시점별 IoU 기록, `summary.png` = 입력 시점·1단계·4단계 재생성·5·6단계·최종을 맞춘 카메라 + 비스듬히 두 각도로 |
+| sheet | `camera/cameras.py`(check), `camera/verify.py`, `output/review_stages.py` (+ `output/review_render.py`) | 시점별 IoU 기록, `verify.json` = 구조물 보존율·구조물 재투영·접지/대칭/조각 수(실루엣은 보조, 보고만), `summary.png` = 입력 시점·1단계·4단계 재생성·5·6단계·최종을 맞춘 카메라 + 비스듬히 두 각도로 |
 | texture | `generation/generate_mv.py` (`TEX_FROM`) | 4단계가 채택한 형상의 잠재 위에 1024 텍스처 흐름 → 색·재질 볼륨 |
 | bake | `output/bake.py` (+ `output/texture_color.py`, `output/normal_bake.py`) | 색 볼륨과 원본 그림 투영으로 텍스처 굽기, 재질 분류, 닫힌 표면(면 줄이기 전)에서 노멀 맵 굽기(glb에 TANGENT 포함) |
 | lod | `blender/blender_fix.py`, `output/bake.py` | 단계별 감축 후 각각 굽기(LOD1, `--lod2`면 LOD2) |
@@ -30,3 +30,16 @@
 
 웹 화면 `image_to_3d/webui.py`: 작업 파일은 `jobs/<작업>/`(`I3D_JOBS`로 바꿈). 단계 서버 `image_to_3d/serve.py`는
 무거운 라이브러리를 한 번 불러 두고 단계마다 fork해 기동 시간을 줄입니다(`STEP_SERVER=0`이면 끔).
+
+## 선택 스위치 — 카메라·가시성·검증·재질 (기본 끔, 웹 화면 설정 탭)
+
+모든 단계가 쓰는 카메라는 하나입니다: 시점 폴더의 `transforms.json`(Pixal3D 리그: 시야 20°, 거리 3.1192, 원점을 봄, 월드 Z 위, 정면 카메라 −Y). 좌표 변환·투영은 `camera/rig.py` 한 곳에 있습니다(월드 ↔ 생성기 프레임 `(x, −z, y)`, 원점 깊이에서 1 단위 = 930.9 px).
+
+| 설정 탭 | 환경 변수 | 하는 일 |
+|---|---|---|
+| 시점 내려봄 각도 추정 | `CAM_PITCH=1` | 정면·후면 그림이 위에서 내려다본 각도(pitch)를 측면 실루엣·평면도 폭/길이 비와 그 그림의 세로/가로 비로 구하고(`camera/view_pitch.py`), 그 카메라와 맞는 배율·세로 위치로 그림을 다시 배치. 비율이 5 % 안에서 맞지 않거나(시점끼리 비율이 다르게 그려짐), 범위 끝이거나, 3 % 측정 오차에 4° 넘게 흔들리면 기권 — 기본 카메라 유지. 결과는 `views_fit/pitch_fit.json` |
+| 구조 단계 카메라 투영 | `STRUCT_CAM=1` | 구조 단계가 상수 K(직교) 대신 각 시점 카메라(원근·pitch)로 읽음: 끝 시점의 띠를 측면 요소의 높이를 그 길이에서 투영한 위치와 대응, 높이·폭은 그 길이의 평면에서 |
+| 가시성 3상태 | `FUSE_VIS=1` | 생성 융합: 한 시점에서 가려지지 않았는데 윤곽 바로 밖(`VIS_BAND` 24 px)이고 다른 시점에서는 윤곽 안인 칸은 그 시점에 '알 수 없음'(가중 `VIS_UNK` 0.2) — 미검출을 부재로 쓰지 않음. 더 바깥은 부재 증거 그대로, 가려진 칸은 예전처럼 `FUSE_OCC` |
+| 구조 보존 시드 선택 | `SEED_SCORE=struct` | 시드 후보마다 구조 단계 구조물(띠·접지·판 — 각각 같은 무게)을 채운 비율을 재어, 많이 지킨 후보를 우선(기존 두 순위와 합산, 두 배 무게) |
+| 재질 맵(색 기반) | `MAT_MAP=1` | 모델 없이 색에서 부위별 거칠기·금속성 맵: 고른 도장은 매끈, 무늬가 많으면 거칠게, 채도 낮고 하이라이트 강한 곳은 금속성, 아주 어두운 무채색(유리)은 매끈. `MAT_ROUGHNESS`가 있으면 그 값이 중심 |
+

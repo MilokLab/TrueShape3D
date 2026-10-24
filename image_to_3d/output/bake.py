@@ -193,7 +193,31 @@ def main():
     mat.name, mat.doubleSided = 'surface', True
     # MAT_ROUGHNESS=<0–1> (the page's 광택 재질, 10-21): one roughness / metallic for the whole surface in place of the
     # generator's — on a glossy black car it predicted roughness 0.91 everywhere, a matte look
-    if os.environ.get('MAT_ROUGHNESS'):
+    if os.environ.get('MAT_MAP', '0') == '1':
+        # MAT_MAP=1 (10-25, docs/PLAN_1025.md §5): roughness and metallic per texel from the colour itself, no model —
+        # a smooth even paint (low local spread) glossier, a busy texture rougher; a grey, unsaturated surface with
+        # strong highlights metallic; very dark low-saturation patches (glass, screens) glossy. MAT_ROUGHNESS, when set,
+        # is the mean the map is centred on. A rule of thumb, not a material reading
+        from scipy import ndimage as ndi
+        c = np.asarray(mat.baseColorTexture.convert('RGB'), np.float32) / 255
+        V_ = c.max(-1)
+        S_ = (V_ - c.min(-1)) / np.maximum(V_, 1e-3)
+        L_ = c @ np.array([0.299, 0.587, 0.114], np.float32)
+        m1 = ndi.uniform_filter(L_, 9)
+        spread = np.sqrt(np.maximum(ndi.uniform_filter(L_ * L_, 9) - m1 * m1, 0))
+        hi = ndi.maximum_filter(L_, 15) - m1                       # a highlight near: the brightest around above the mean
+        r0 = float(os.environ.get('MAT_ROUGHNESS') or 0.6)
+        rough = np.clip(r0 + 3.0 * (spread - float(np.median(spread))), 0.08, 1.0)   # (centred on r0)
+        glass = (V_ < 0.18) & (S_ < 0.25)
+        rough = np.where(glass, 0.1, rough)
+        metal = np.clip((0.15 - S_) / 0.1, 0, 1) * np.clip((hi - 0.2) / 0.3, 0, 1) * (V_ > 0.25)
+        metal *= float(os.environ.get('MAT_METAL_MAX', '0.8'))
+        mr = np.stack([np.ones_like(rough), rough, metal], -1)       # glTF: G roughness, B metallic
+        mat.metallicRoughnessTexture = Image.fromarray((mr * 255).astype(np.uint8))
+        mat.roughnessFactor, mat.metallicFactor = 1.0, 1.0
+        print(f'[bake] material map from the colour: roughness {float(rough.mean()):.2f} (σ {float(rough.std()):.2f}), '
+              f'metallic on {float((metal > 0.2).mean()):.1%} of the texels', flush=True)
+    elif os.environ.get('MAT_ROUGHNESS'):
         mat.metallicRoughnessTexture = None
         mat.roughnessFactor = float(os.environ['MAT_ROUGHNESS'])
         mat.metallicFactor = float(os.environ.get('MAT_METALLIC', '0'))

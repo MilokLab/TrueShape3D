@@ -374,6 +374,13 @@ class Fusion:
         from PIL import Image
         self.spec = spec
         self.occ_w = float(os.environ.get('FUSE_OCC', '0.05'))
+        # FUSE_VIS=1 (10-25, docs/PLAN_1025.md §3): "not seen" is not "absent". A voxel a view sees unhidden but just
+        # outside its outline (within VIS_BAND px of 1024 — the camera's and the drawing's error) while another view
+        # sees it unhidden INSIDE its outline is 'unknown' for that view, not absence: that view's weight there is
+        # VIS_UNK. Farther outside it stays absence evidence (a gap the drawing shows). Hidden voxels: FUSE_OCC as before
+        self.vis = os.environ.get('FUSE_VIS', '0') == '1'
+        self.vis_band = float(os.environ.get('VIS_BAND', '24'))
+        self.vis_unk = float(os.environ.get('VIS_UNK', '0.2'))
         self.anchor = float(os.environ.get('FUSE_ANCHOR', '1'))
         self.masks = torch.stack([torch.tensor(np.asarray(Image.open(os.path.join(views_dir, f)).convert('RGBA'))[..., 3] > 127)
                                   for f in files]).cuda()
@@ -483,10 +490,34 @@ class Fusion:
             b = (p2 * nb / res).long().clamp(0, nb - 1)
             hidden = ok & (d > zb[b[:, 1] * nb + b[:, 0]] + tol)
             Wt[v] = torch.where(hidden, torch.full_like(d, self.occ_w), torch.ones_like(d))
-            P2.append((p2, ok))
+            P2.append((p2, ok, hidden))
             if v < 2:
                 Wt[v] *= self.anchor
             occl.append(round(float(hidden.float().mean()), 3))
+        if self.vis:
+            import numpy as np
+            if not hasattr(self, 'dist'):
+                from scipy import ndimage as ndi
+                self.dist = torch.tensor(np.stack([ndi.distance_transform_edt(~m.cpu().numpy()) for m in self.masks]),
+                                         dtype=torch.float32, device='cuda')
+            H_, W_ = self.masks.shape[1:]
+            ins, dout = [], []
+            for v in range(V):
+                p2, ok, hid = P2[v]
+                x = (p2[:, 0] * W_ / res).long().clamp(0, W_ - 1)
+                y = (p2[:, 1] * H_ / res).long().clamp(0, H_ - 1)
+                seen = ok & ~hid                                        # unhidden in this view
+                ins.append(seen & self.masks[v, y, x])
+                dout.append(torch.where(seen, self.dist[v, y, x] * 1024 / W_, torch.full_like(p2[:, 0], 1e9)))
+            ins = torch.stack(ins)
+            unk_share = []
+            for v in range(V):
+                elsewhere = (ins.sum(0) - ins[v].float()) > 0
+                unk = elsewhere & (dout[v] > 0) & (dout[v] <= self.vis_band)
+                Wt[v] = torch.where(unk, Wt[v] * self.vis_unk, Wt[v])
+                unk_share.append(round(float(unk.float().mean()), 4))
+            self.log.append(dict(grid=R, vis_unknown_share_per_view=unk_share, vis_band=self.vis_band, vis_unk=self.vis_unk))
+            print(f'[fuse] stage grid {R}³: visibility — unknown (just outside one outline, inside another) per view {unk_share}', flush=True)
         for part_ in self.parts:
             # each stage voxel → the part of the nearest part cell within 1.5 cells of 64³ (none: weights untouched)
             P = part_['pts']
@@ -802,11 +833,31 @@ def install_seed_pick(pipe, seed):
         iou = [round(float((g & maj).sum() / (g | maj).sum().clamp(min=1)), 4) for g in G_]
         rank = lambda v: {i: r for r, i in enumerate(sorted(range(n), key=lambda k: v[k]))}
         ra, ri = rank(alone), rank(iou)
-        best = min(range(n), key=lambda i: (ra[i] + ri[i], alone[i]))
+        # SEED_SCORE=struct (10-25, docs/PLAN_1025.md §4): the structures the drawings place (structure stage s_fuse.npz:
+        # every band, contact, plate — a wheel counts as much as the body) — each one's share of cells the candidate
+        # fills (one cell of slack); the candidate keeping most of them ranks first, weighed twice against the two ranks
+        sc_ = None
+        sf = [x for x in os.environ.get('FUSE_PARTS', '').split(',') if x.endswith('s_fuse.npz')]
+        if os.environ.get('SEED_SCORE', '') == 'struct' and sf and os.path.exists(os.path.normpath(os.path.join(CWD, sf[0]))):
+            import numpy as np
+            z_ = np.load(os.path.normpath(os.path.join(CWD, sf[0])))
+            c64 = torch.tensor(z_['cells64'].astype(np.int64), device=G_.device) * resolution // 64
+            pid = torch.tensor(z_['part'].astype(np.int64), device=G_.device)
+            Gd = torch.nn.functional.max_pool3d(G_[:, None].float(), 3, 1, 1)[:, 0] > 0
+            sc_ = []
+            for g in Gd:
+                hit = g[c64[:, 0], c64[:, 1], c64[:, 2]].float()
+                cov = torch.zeros(int(pid.max()) + 1, device=G_.device).index_add_(0, pid, hit) / \
+                    torch.bincount(pid, minlength=int(pid.max()) + 1).clamp(min=1)
+                sc_.append(round(float(cov.mean()), 4))
+            rs = rank([-x for x in sc_])
+            best = min(range(n), key=lambda i: (ra[i] + ri[i] + 2 * rs[i], alone[i]))
+        else:
+            best = min(range(n), key=lambda i: (ra[i] + ri[i], alone[i]))
         pick = seeds[best]
-        PICK_LOG.update(seeds=seeds, steps=st, cells=[int(g.sum()) for g in G_], alone=alone, iou_to_majority=iou,
+        PICK_LOG.update(seeds=seeds, steps=st, cells=[int(g.sum()) for g in G_], alone=alone, iou_to_majority=iou, structure_kept=sc_,
                         majority=int(maj.sum()), chosen=pick, seconds=round(time.time() - t, 1))
-        print(f'[seed_pick] {n} seeds at {st} steps: cells {PICK_LOG["cells"]}, alone {alone}, IoU to majority {iou} '
+        print(f'[seed_pick] {n} seeds at {st} steps: cells {PICK_LOG["cells"]}, alone {alone}, IoU to majority {iou}, structures kept {sc_} '
               f'→ seed {pick} ({PICK_LOG["seconds"]} s)', flush=True)
         torch.manual_seed(pick)
         return orig(cond, resolution, num_samples, sampler_params)

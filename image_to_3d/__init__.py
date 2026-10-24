@@ -72,7 +72,7 @@ def held(name, load):
 
 GROUPS = {
     'views': ['panels', 'mask', 'thin', 'prepare_views', 'view_depth'],
-    'camera': ['cameras', 'geo_cameras', 'geo_eval', 'geo_witness', 'gt_bench'],
+    'camera': ['cameras', 'geo_cameras', 'geo_eval', 'geo_witness', 'gt_bench', 'verify', 'view_pitch', 'rig'],
     'structure': ['struct_stage', 'structure_map'],
     'generation': ['generate_mv', 'diag', 'decoder_chunks'],
     'parts': ['parts', 'part_split', 'relations', 'stage4_prep'],

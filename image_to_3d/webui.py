@@ -50,6 +50,9 @@ SWITCHES = {
     'review_pics': (True, 'env REVIEW_PICS'), 'qem_pre': (False, 'env QEM_PRE=1600000'), 'vggt_gpu': (False, 'env GEO_DEVICE=cuda'),
     'sam3_batch': (True, 'env SAM3_BATCH=2 (off: 1)'), 'time_detail': (False, 'env TIME_DETAIL'),
     'hf_online': (False, 'env HF_ONLINE'), 'clean_memory': (True, 'cache emptied before and after each job'),
+    # 10-25 (docs/PLAN_1025.md): off until the user's A/B — each one alone or together
+    'cam_pitch': (False, 'env CAM_PITCH=1'), 'struct_cam': (False, 'env STRUCT_CAM=1'), 'fuse_vis': (False, 'env FUSE_VIS=1'),
+    'seed_struct': (False, 'env SEED_SCORE=struct'), 'mat_map': (False, 'env MAT_MAP=1'),
 }
 
 
@@ -250,6 +253,10 @@ def command(j):
         env['TIME_DETAIL'] = '1'
     if sw['hf_online']:
         env['HF_ONLINE'] = '1'
+    for k_, (e_, v_) in {'cam_pitch': ('CAM_PITCH', '1'), 'struct_cam': ('STRUCT_CAM', '1'), 'fuse_vis': ('FUSE_VIS', '1'),
+                         'seed_struct': ('SEED_SCORE', 'struct'), 'mat_map': ('MAT_MAP', '1')}.items():
+        if sw.get(k_):
+            env[e_] = v_
     if j.get('mat_rough') is not None:
         env['MAT_ROUGHNESS'] = str(j['mat_rough'])     # (the settings tab's 재질 거칠기: one value for the surface)
     if j.get('seed_pick') is not None:
@@ -719,6 +726,8 @@ const SW={stages:['2~6단계','부품·관계·4~6단계 (세 시점 이상 시�
  mirror:['좌우 대칭','6단계가 없을 때 상자 대칭'],rails:['곧은 난간','선박용'],lod2:['LOD2 만들기','8 %, 1024 텍스처'],review_pics:['단계별 검토 그림','부품·관계 단계 그림 (끄면 약 100초 빠름)'],
  qem_pre:['GPU 면 줄이기','GPU로 160만 면까지 먼저 줄이고 Blender가 마무리 (약 2분 반 빠름, 열린 모서리 조금 늘어남)'],vggt_gpu:['VGGT GPU','약 150초 빠름 — 6단계 판이 두꺼워진 사례 있음'],
  sam3_batch:['SAM 3 묶음 질의','2개씩 (끄면 1개씩, 조금 느림)'],time_detail:['구간 시간 기록','로그에 [time] 줄'],hf_online:['모델 내려받기 허용','새 PC 첫 실행'],
+ cam_pitch:['시점 내려봄 각도 추정','정면·후면 pitch를 측면·평면도 비율로 (근거 없으면 기본 카메라)'],struct_cam:['구조 단계 카메라 투영','상수 K 대신 원근·pitch 카메라로 읽기'],
+ fuse_vis:['가시성 3상태','한 시점 바깥·다른 시점 안 = 부재 아님(알 수 없음)'],seed_struct:['구조 보존 시드 선택','구조물을 많이 지킨 시드 우선'],mat_map:['재질 맵(색 기반)','부위별 거칠기·금속성, 모델 없음'],
  fuse:['시점별 가림 판정 융합','복셀마다 그 복셀을 보는 시점 위주로 특징을 합침 (끄면 Pixal3D 원래 방식, 모든 시점 평균)'],
  clean_memory:['작업 전후 메모리 비우기','WSL 파일 캐시 비우기 + 남은 프로세스 정리']};
 let J=[],sel=null,q='low',sw={},views=[],edited=null,shown='',sure=false;

@@ -1121,11 +1121,30 @@ def fit_coherent(vdir, odir, ids=None):
                                 best = (v_, a_)
             ang[i] = best[1]
             cams[i] = camera(c2w0[i], *ang[i])
+    # CAM_PITCH=1 (10-25, docs/PLAN_1025.md): each end view's pitch — a drawn front / rear seen from above — from the
+    # extents (view_pitch.py: the side's outline through the end camera against the drawing's height / width with the
+    # plan's width); where the evidence does not hold the view keeps the rig. The framing it needs (scale, shift) is put
+    # on the copied pictures below. Off by default until A/B on the user's tests
+    pitch_rec = None
+    if os.environ.get('CAM_PITCH', '0') == '1':
+        from image_to_3d.camera import view_pitch
+        cur = {views[i]['frame']['file_path']: (cams[i], views[i]['fov']) for i in ids}
+        pitch_rec = view_pitch.estimate(vdir, cur)
+        for i in ids:
+            r_ = pitch_rec.get(views[i]['frame']['file_path'])
+            if isinstance(r_, dict) and not r_.get('abstained') and r_.get('pitch'):
+                ang[i] = (ang[i][0], ang[i][1] + r_['pitch'], ang[i][2])
+                cams[i] = camera(c2w0[i], *ang[i])
+        pitch_rec['fill_scale'] = float(os.environ.get('FILL_SCALE', 1))
     fin, fin_v = H.coherence(cams, ids)
     if os.path.abspath(odir) != os.path.abspath(vdir):
         if os.path.isdir(odir):
             shutil.rmtree(odir)
         shutil.copytree(vdir, odir)
+    if pitch_rec is not None:
+        from image_to_3d.camera import view_pitch
+        view_pitch.apply(odir, {f: r_ for f, r_ in pitch_rec.items() if isinstance(r_, dict)})
+        json.dump(pitch_rec, open(os.path.join(odir, 'pitch_fit.json'), 'w'), indent=1)
     recs = {}
     for k, i in enumerate(ids):
         f = views[i]['frame']['file_path']
@@ -1173,7 +1192,7 @@ def fit_coherent(vdir, odir, ids=None):
         picture_1v3(os.path.join(odir, 'plan_turn_1v3.png'), vdir, views, ids, rows, chosen, info, one_draw)
         plan_turn_picture(os.path.join(odir, 'plan_turn.png'), vdir, views, ids, rows, chosen, info, feats, plan_draw)
     json.dump(dict(views=recs, coherence_rig=round(base, 4), coherence_fit=round(fin, 4), plan_turn=plan_turn, prelevel=prelevel_rec,
-                   plan_abstained=abstained, fit_evidence=band or None),
+                   plan_abstained=abstained, fit_evidence=band or None, pitch=pitch_rec),
               open(os.path.join(odir, 'camera_fit.json'), 'w'), indent=1)
     print(f'[cameras] silhouette coherence {base:.3f} (rig) → {fin:.3f} (fitted)', flush=True)
     return recs

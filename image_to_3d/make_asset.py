@@ -493,6 +493,13 @@ def main():
         json.dump(meta, open(os.path.join(fit, 'transforms.json'), 'w'), indent=1)
         for f_, b_ in saved.items():
             open(os.path.join(fit, f_), 'wb').write(b_)
+        if 'pitch_fit.json' in saved:
+            # (CAM_PITCH=1) the pitched views' framing put on the new pictures again — its shift in frame px scales with
+            # the object's size in frame
+            from image_to_3d.camera import view_pitch
+            pr = json.loads(saved['pitch_fit.json'])
+            view_pitch.apply(fit, {f_: r_ for f_, r_ in pr.items() if isinstance(r_, dict)},
+                             float(os.environ.get('FILL_SCALE', 1)) / float(pr.get('fill_scale', 1)))
         rec['views_dir'] = 'views_fit'
         rec['camera_fit']['reused_after_reframe'] = True
         print('[make_asset] views framed again — the chosen cameras put on them as they are (rotations only)', flush=True)
@@ -933,6 +940,13 @@ def main():
         drawn = [files.index(f) for f in drawn_all if f in files]
         run([PY, '-c', f'from image_to_3d.camera import cameras; cameras.check({P("dense.ply")!r}, {allv!r}, {P("camera_check.json")!r}, {drawn!r})'], log)
         rec['camera_check'] = json.load(open(P('camera_check.json')))
+        # the shape against what the drawings established (10-25, camera/verify.py): structures kept, their
+        # reprojection, contacts / mirror / pieces, the silhouette as auxiliary — a report, never a reason to stop
+        try:
+            run([PY, *M('verify'), P('dense.ply'), allv, P('s0/structure.json'), P('camera_check.json'), P('verify.json')], log)
+            rec['verify'] = json.load(open(P('verify.json')))
+        except (SystemExit, Exception) as e:
+            rec['verify_error'] = str(e)[:300]
         run([PY, *M('review_stages'), o, P('summary.png')], log)
         shape_glb()
 
