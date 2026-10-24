@@ -369,6 +369,47 @@ def main(src, out, prev):
         cells.append((x0, y0, x1, y1))
 
     cut(0, 0, W, H, 0, 0)
+
+    # pieces of one view cut apart where a thin part crosses (10-25 user: a tower crane's side cut through its mast, a
+    # biplane's plan through its tail booms — each half a box of its own, the view lost): two cells side by side whose
+    # border the object crosses (foreground on the cut line, no gap) are one view when the smaller object is narrower
+    # than PANEL_JOIN of the larger across the cut and stands within its span. Two views that merely touch (a tug's
+    # mast tip meeting the view above) are about as wide as each other — the same object's length — and stay apart
+    def obox(c):
+        ys, xs = np.nonzero(fg[c[1]:c[3], c[0]:c[2]])
+        return (c[0] + xs.min(), c[1] + ys.min(), c[0] + xs.max() + 1, c[1] + ys.max() + 1) if len(ys) else None
+    JOIN = float(os.environ.get('PANEL_JOIN', '0.6'))
+    merged = True
+    while merged:
+        merged = False
+        for i in range(len(cells)):
+            for k in range(len(cells)):
+                a, b = cells[i], cells[k]
+                if i == k:
+                    continue
+                for ax in (0, 1):                  # 0: b below a (a row cut), 1: b right of a (a column cut)
+                    if (a[3] if ax == 0 else a[2]) != (b[1] if ax == 0 else b[0]):
+                        continue
+                    lo, hi = (max(a[0], b[0]), min(a[2], b[2])) if ax == 0 else (max(a[1], b[1]), min(a[3], b[3]))
+                    if hi - lo < 2:
+                        continue
+                    edge = a[3] if ax == 0 else a[2]
+                    band = fg[max(edge - 2, 0):edge + 2, lo:hi] if ax == 0 else fg[lo:hi, max(edge - 2, 0):edge + 2]
+                    oa, ob = obox(a), obox(b)
+                    if not band.any() or oa is None or ob is None:
+                        continue
+                    sa, sb = ((oa[0], oa[2]), (ob[0], ob[2])) if ax == 0 else ((oa[1], oa[3]), (ob[1], ob[3]))
+                    small, large = sorted((sa, sb), key=lambda s: s[1] - s[0])
+                    inside = max(0, min(small[1], large[1]) - max(small[0], large[0])) / max(small[1] - small[0], 1)
+                    if (small[1] - small[0]) < JOIN * (large[1] - large[0]) and inside >= 0.8:
+                        cells[i] = (min(a[0], b[0]), min(a[1], b[1]), max(a[2], b[2]), max(a[3], b[3]))
+                        cells.pop(k)
+                        merged = True
+                        break
+                if merged:
+                    break
+            if merged:
+                break
     regions = []
     for (cx0, cy0, cx1, cy1) in cells:
         cm = fg[cy0:cy1, cx0:cx1]
