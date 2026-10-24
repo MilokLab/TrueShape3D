@@ -292,11 +292,11 @@ def finish(j, rc, jd):
             if j.get('sources') and os.path.isdir(os.path.join(jd, 'inputs')):
                 # one picture per view: the pictures as given
                 shutil.copytree(os.path.join(jd, 'inputs'), os.path.join(dst, 'inputs'), dirs_exist_ok=True)
-            if os.path.exists(os.path.join(jd, 'analysis', 'analysis.json')):    # (made in every run since 10-25)
-                os.makedirs(os.path.join(dst, 'analysis'), exist_ok=True)
-                for f in ANALYSIS:
-                    if os.path.exists(os.path.join(jd, 'analysis', f)):
-                        shutil.copy2(os.path.join(jd, 'analysis', f), os.path.join(dst, 'analysis'))
+            # the shape analysis (made in every run since 10-25): its numbers (analysis.json) and the collision pieces a
+            # physics engine takes (convex.glb) beside the asset — the other glbs are the tab's views (≈ 200 MB), kept in the job
+            for f in ('analysis.json', 'convex.glb'):
+                if os.path.exists(os.path.join(jd, 'analysis', f)):
+                    shutil.copy2(os.path.join(jd, 'analysis', f), dst)
             sep = '\\' if '\\' in j['outdir'] else '/'          # (shown the way it was typed: a Windows or a Linux path)
             j['copied_to'] = j['outdir'].rstrip(sep) + sep + os.path.basename(dst)
     except OSError as e:
