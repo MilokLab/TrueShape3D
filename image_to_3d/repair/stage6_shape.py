@@ -261,6 +261,22 @@ def frame_xyz(fr):
     return p0, rt, up, fw
 
 
+_PIECES = {}
+
+
+def connected_pieces(F, n):
+    """Each vertex's mesh-connected piece (cached per face array)."""
+    key = (id(F), len(F), n)
+    if key not in _PIECES:
+        from scipy.sparse import coo_matrix
+        from scipy.sparse.csgraph import connected_components
+        e = np.concatenate([F[:, [0, 1]], F[:, [1, 2]], F[:, [2, 0]]])
+        g = coo_matrix((np.ones(len(e), np.int8), (e[:, 0], e[:, 1])), shape=(n, n))
+        _PIECES.clear()
+        _PIECES[key] = connected_components(g, directed=False)[1]
+    return _PIECES[key]
+
+
 def main():
     s5, views_dir, out = sys.argv[1:4]
     os.makedirs(out, exist_ok=True)
@@ -331,8 +347,19 @@ def main():
         ok = after['total'] > state['score']['total'] + 0.001 if strict else after['total'] >= state['score']['total'] - 0.001
         if os.environ.get('ZC_ACCEPT') == 'evidence':
             # (10-26, docs/DESIGN_PLAN_1026.md §4) the close-up comparison is a tool, not the judge: a step its own evidence
-            # proposed is kept; the score is recorded only
+            # proposed is kept; the score is recorded only — except a move that would tear a connected surface: a part
+            # moved inside one mesh-connected piece with the rest standing still sheared along the part's blocky (voxel)
+            # border into a staircase (the car's and the shuttle's stage 6, 10-26). Such a move is recorded, not made;
+            # a piece standing on its own moves whole
             ok = True
+            if len(V2) == len(V):
+                moved = np.linalg.norm(V2 - V, axis=1) > 1e-7
+                if moved.any():
+                    comp = connected_pieces(F, len(V))
+                    torn = np.intersect1d(comp[moved], comp[~moved])
+                    if len(torn):
+                        ok = False
+                        info['not_made'] = f'would tear {len(torn)} connected piece(s)'
         rec['steps'].append(dict(step=name, accepted=bool(ok), score_before=state['score']['total'], score_after=after['total'], **info))
         print(f'[stage6] {name}: {info.get("summary", "")} — score {state["score"]["total"]} → {after["total"]} → {"kept" if ok else "reverted"}', flush=True)
         if ok:

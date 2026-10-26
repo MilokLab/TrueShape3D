@@ -821,7 +821,9 @@ def main():
             ev = {'ZC_ACCEPT': 'evidence'}
             run([PY, *M('candidates'), s2_, s3_, VD(), P('s5')], log, env=ev)
             run([PY, *M('repair_merge'), s2_, s3_, VD(), P('s5/candidates.json'), P('s5')], log, env=ev)
-            run([PY, *M('stage6_shape'), P('s5'), VD(), P('s5d')], log, env=dict(ev, ST_SKIP='pair,centre,height,whole'))
+            # (10-26) 'hidden plate' left out: it took away plates no view sees — not seen is not absent; it left the
+            # shuttle's underside ragged
+            run([PY, *M('stage6_shape'), P('s5'), VD(), P('s5d')], log, env=dict(ev, ST_SKIP='pair,centre,height,whole,hidden'))
             return
         use = (rec.get('stage4_accept') or {}).get('used', 'g2')
         s2_, s3_ = (P('g2'), P('g2s3')) if use == 'g2' else (P('s1'), P('s3'))

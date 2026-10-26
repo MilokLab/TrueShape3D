@@ -52,6 +52,8 @@ W_WIT = float(os.environ.get('EV_WIT_W', '0.5'))
 W_STRUCT = float(os.environ.get('EV_STRUCT_W', '0'))
 G = 32
 WITNESSES = ('mapanything', 'da3', 'moge2')
+# EV_ONLY=<names> (diagnosis): only these providers speak — 3dgs, vggt, mapanything, da3, moge2
+ONLY = [x for x in os.environ.get('EV_ONLY', '').split(',') if x]
 
 
 def fit_plane(r, xy, tol, rng):
@@ -193,7 +195,7 @@ def main():
         maps3 = None
         # 3DGS face patch (splat.py): its scale is the picture's; shift and tilt fitted
         ev = os.path.join(sdir, f[:-4] + '_evidence.npz')
-        if os.path.exists(ev):
+        if os.path.exists(ev) and (not ONLY or '3dgs' in ONLY):
             e = np.load(ev)
             zg, valid = e['depth'].astype(np.float64), e['valid']
             info = json.load(open(os.path.join(sdir, f[:-4] + '.json')))
@@ -213,6 +215,8 @@ def main():
                 maps3 = (zg, valid, v_['maps'], w)
         # depth witnesses (depth only): scale and shift fitted to the first shape
         for m, dw in witness_depths(wdir, f).items():
+            if ONLY and m not in ONLY:
+                continue
             ok = np.isfinite(dw) & (dw > 0) & mv & pm
             if ok.sum() < 200:
                 continue

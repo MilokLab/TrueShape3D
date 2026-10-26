@@ -62,15 +62,17 @@ def main():
         del D
         torch.cuda.empty_cache()
     glb, ply = os.path.join(run, 'lod0.glb'), os.path.join(run, 'final.ply')
+    items = None
     if os.path.exists(glb) and (not os.path.exists(ply) or os.path.getmtime(glb) >= os.path.getmtime(ply)):
         items = RR.load(glb)
-    else:
+    elif os.path.exists(ply):
         # the shape alone (the web page's shape button stops before the texture): final.ply, in the stage meshes' frame
         import trimesh
         m = trimesh.load(ply, force='mesh', process=False)
         items = [dict(V=np.asarray(m.vertices, np.float32), F=np.asarray(m.faces, np.int32), col=np.full((len(m.vertices), 3), 0.7, np.float32))]
-    D = RR.Draw(items)
-    rows.append(('최종\n(후처리 후)', [D.image(c, fov, grey=True).resize((T, T)) for c in cams]))
+    if items is not None:                       # (a run stopped before the post-process has no final row)
+        D = RR.Draw(items)
+        rows.append(('최종\n(후처리 후)', [D.image(c, fov, grey=True).resize((T, T)) for c in cams]))
     font = label_font(20)
     W = 130 + len(cams) * (T + 6)
     sheet = Image.new('RGB', (W, 50 + len(rows) * (T + 34)), (22, 22, 24))
