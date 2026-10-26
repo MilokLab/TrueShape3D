@@ -30,6 +30,9 @@ PIXAL3D = os.environ.get('I3D_PIXAL3D', os.path.join(SRC, 'Pixal3D'))
 P3D_WEIGHTS = os.environ.get('P3D_WEIGHTS', os.path.join(WEIGHTS, 'Pixal3D'))
 DINO = os.environ.get('DINO_WEIGHTS', os.path.join(WEIGHTS, 'dinov3-vitl16-pretrain-lvd1689m'))
 BIREFNET = os.environ.get('BIREFNET_DIR', os.path.join(WEIGHTS, 'birefnet_general'))
+# TripoSplat (VAST-AI, MIT; 10-26 evidence flow: one 3DGS per drawn view, its view-facing patch as stage 4's evidence) —
+# the official code with its ckpts/ beside it (docs/SETUP.md)
+TRIPOSPLAT = os.environ.get('I3D_TRIPOSPLAT', os.path.join(SRC, 'TripoSplat'))
 SYSLIB = os.environ.get('I3D_SYSLIB', os.path.join(HOME, 'syslib', 'root', 'usr', 'lib', 'x86_64-linux-gnu'))
 
 WSL = shutil.which('wsl.exe') is not None and os.path.exists('/proc/sys/fs/binfmt_misc/WSLInterop')

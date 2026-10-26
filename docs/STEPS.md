@@ -9,7 +9,7 @@
 | panels | `views/panels.py` (+ `views/mask.py`, `views/view_depth.py`(envs/mono)) | 시트에서 시점 그림 찾기(`--boxes`로 손 지정 가능), 역할·측면 방향 판별 |
 | views | `views/prepare_views.py` (+ `views/thin.py`) | 배경 제거·바닥 그림자 제거·리그(`camera/rig_4views.json`)에 맞춰 배치 |
 | cameras | `camera/cameras.py`, `camera/geo_cameras.py`(envs/geo), `camera/geo_eval.py` | 0단계: 그림 자체 기울기 + 1:3 평면도 돌림, VGGT-1B-Commercial 카메라 초깃값 |
-| witness | `camera/geo_cameras.py`, `camera/geo_witness.py`(envs/geo, envs/mono) | 깊이 증인 다섯(VGGT 시점별·MapAnything·DA3·DA3 mono·MoGe-2) |
+| witness | `camera/geo_cameras.py`, `camera/geo_witness.py`(envs/geo, envs/mono) | 깊이 증인 넷(VGGT 시점별·MapAnything·DA3·MoGe-2) |
 | struct | `structure/struct_stage.py` (+ `structure/structure_map.py`) | S단계: 시점별 구조 대응·공유 치수, 혼자 다른 시점은 그 자리에서 가중 낮춤 |
 | generate | `generation/generate_mv.py` (+ `generation/diag.py`, `generation/decoder_chunks.py`) | 1단계: Pixal3D 다중 시점 생성(외피 가림 가중 × S 가중), 형상만 — low 32³→512→1536, high 64³→1536(둘 다 토큰 상한에 맞춰 128씩 낮춤, high는 최저 1024) |
 | parts | `parts/part_split.py` (+ `parts/parts.py`) | 2단계: 부품 라벨(DINOv3 과잉 분할 → SAM 3 부품 단어 증거로 병합) |

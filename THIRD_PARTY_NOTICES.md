@@ -21,7 +21,8 @@ This list is a summary, not legal advice: check the original license texts befor
 | [SAM 3](https://huggingface.co/facebook/sam3) | part evidence (stage 2) | SAM License (Meta) | gated; prohibited-use clauses |
 | [VGGT-1B-Commercial](https://huggingface.co/facebook/VGGT-1B-Commercial) | camera initialisation, depth witness | VGGT License (acceptable use policy) | gated; **not** the non-commercial VGGT-1B |
 | [MapAnything (apache)](https://huggingface.co/facebook/map-anything-apache) | depth witness | Apache-2.0 | |
-| [Depth Anything 3](https://huggingface.co/depth-anything) (DA3-BASE, DA3MONO-LARGE) | depth witnesses | Apache-2.0 | |
+| [Depth Anything 3](https://huggingface.co/depth-anything) (DA3-BASE) | depth witnesses | Apache-2.0 | |
+| [TripoSplat](https://huggingface.co/VAST-AI/TripoSplat) | per-view 3DGS — stage 4's evidence | MIT | |
 | [MoGe-2 ViT-L normal](https://huggingface.co/Ruicheng/moge-2-vitl-normal) | depth witness, side-view direction | MIT | |
 | [BiRefNet (general)](https://huggingface.co/ZhengPeng7/BiRefNet) | background removal | MIT | `trust_remote_code` files reviewed |
 | [NAF](https://github.com/valeoai/NAF) | feature upsampling inside Pixal3D | Apache-2.0 (its repository) | fetched by torch.hub |

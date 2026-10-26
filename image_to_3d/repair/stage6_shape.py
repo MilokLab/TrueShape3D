@@ -329,6 +329,10 @@ def main():
         # relations: not worse; a primitive replaces a part — only when better (the decided rule: 'replaced only where
         # the comparison reads better')
         ok = after['total'] > state['score']['total'] + 0.001 if strict else after['total'] >= state['score']['total'] - 0.001
+        if os.environ.get('ZC_ACCEPT') == 'evidence':
+            # (10-26, docs/DESIGN_PLAN_1026.md §4) the close-up comparison is a tool, not the judge: a step its own evidence
+            # proposed is kept; the score is recorded only
+            ok = True
         rec['steps'].append(dict(step=name, accepted=bool(ok), score_before=state['score']['total'], score_after=after['total'], **info))
         print(f'[stage6] {name}: {info.get("summary", "")} — score {state["score"]["total"]} → {after["total"]} → {"kept" if ok else "reverted"}', flush=True)
         if ok:

@@ -1,18 +1,18 @@
 """
 Stage 3's depth witnesses: each drawn view's depth from one more model, saved alike for relations.py to fit (scale and
 shift per view, on our fitted camera's rays) and vote with. Commercial-use weights only (model cards checked
-2026-10-06): MapAnything (facebook/map-anything-apache, Apache 2.0), Depth Anything 3 BASE and MONO-LARGE (Apache 2.0),
+2026-10-06): MapAnything (facebook/map-anything-apache, Apache 2.0), Depth Anything 3 BASE (Apache 2.0),
 MoGe-2 (Ruicheng/moge-2-vitl-normal, MIT). VGGT-1B-Commercial runs through geo_cameras.py (one view at a time).
 
   mapanything  the drawn views together, GIVEN our fitted cameras (intrinsics + OpenCV cam-to-world poses): its depth
                is read in our cameras' geometry — a relation witness
   da3          Depth Anything 3 BASE, the views together, given our cameras (pose-conditioned depth) — a relation witness
-  da3mono      Depth Anything 3 MONO-LARGE, one view at a time (relative depth) — the order inside a view
   moge2        MoGe-2 one view at a time, told our field of view — depth and normals, the order inside a view
 
 usage: geo_witness.py <model>[,<model>…] <views_fit dir> <out dir>   (several models: one after another in this process,
        one on the GPU at a time — the start-up shared; '{model}' in <out dir> is each model's name)
-       (mapanything: runtime/envs/geo/bin/python; da3, da3mono, moge2: runtime/envs/mono/bin/python)
+       (mapanything: runtime/envs/geo/bin/python; da3, moge2: runtime/envs/mono/bin/python)
+(10-26: DA3 MONO-LARGE taken out — its depth was VGGT's and MoGe-2's again, rank correlation 0.87–0.92 over 35 views)
 → <out dir>/<view>.npz: depth (H, W) — z along the camera's axis; conf (H, W); normal (H, W, 3) when the model gives one
 """
 import json
@@ -78,21 +78,16 @@ def run_mapanything(vs, out):
         save(out, v['file'], p['depth_z'][0, ..., 0].float().cpu().numpy(), p['conf'][0].float().cpu().numpy())
 
 
-def run_da3(vs, out, mono):
+def run_da3(vs, out):
     from depth_anything_3.api import DepthAnything3
     from image_to_3d import tick
     tick('witness DepthAnything3 imports', key='w')
-    model = DepthAnything3.from_pretrained('depth-anything/DA3MONO-LARGE' if mono else 'depth-anything/DA3-BASE').to('cuda')
+    model = DepthAnything3.from_pretrained('depth-anything/DA3-BASE').to('cuda')
     tick('witness DepthAnything3 model load', key='w', sync=True)
-    if mono:
-        for v in vs:
-            pr = model.inference([Image.fromarray(v['rgb'])])
-            save(out, v['file'], pr.depth[0], getattr(pr, 'conf', None)[0] if getattr(pr, 'conf', None) is not None else None)
-    else:
-        ext = np.stack([np.linalg.inv(v['c2w']) for v in vs])            # OpenCV world-to-camera
-        pr = model.inference([Image.fromarray(v['rgb']) for v in vs], extrinsics=ext, intrinsics=np.stack([v['K'] for v in vs]))
-        for k, v in enumerate(vs):
-            save(out, v['file'], pr.depth[k], pr.conf[k] if pr.conf is not None else None)
+    ext = np.stack([np.linalg.inv(v['c2w']) for v in vs])            # OpenCV world-to-camera
+    pr = model.inference([Image.fromarray(v['rgb']) for v in vs], extrinsics=ext, intrinsics=np.stack([v['K'] for v in vs]))
+    for k, v in enumerate(vs):
+        save(out, v['file'], pr.depth[k], pr.conf[k] if pr.conf is not None else None)
 
 
 def run_moge2(vs, out):
@@ -131,8 +126,8 @@ def one(model, vs, out):
     base = torch.cuda.memory_allocated()
     if model == 'mapanything':
         run_mapanything(vs, out)
-    elif model in ('da3', 'da3mono'):
-        run_da3(vs, out, model == 'da3mono')
+    elif model == 'da3':
+        run_da3(vs, out)
     elif model == 'moge2':
         run_moge2(vs, out)
     else:

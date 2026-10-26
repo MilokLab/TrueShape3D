@@ -44,7 +44,14 @@ def main():
         bg.alpha_composite(a)
         inputs.append(bg.convert('RGB').resize((T, T)))
     rows = [('입력', inputs)]
-    for rel_, lab_ in (('s1/raw.pt', '1단계 형상'), ('g2/raw.pt', '4단계\n재생성'), ('s6/shape.pt', '5·6단계\n(수리·대칭)')):
+    # (10-26) the evidence flow's second pass is the integration's, not stage 4's
+    if os.path.isdir(os.path.join(run, 'integrate')):
+        # (10-26, docs/DESIGN_PLAN_1026.md) ballot → first shape → 4 whole → 5 detail → 6 check and alignment
+        rows_ = (('s1/raw.pt', '1차 형상\n(투표함)'), ('g2/raw.pt', '4단계\n전체 재생성'), ('s5d/shape.pt', '5단계\n디테일'),
+                 ('s6/shape.pt', '6단계\n검사·정렬'))
+    else:
+        rows_ = (('s1/raw.pt', '1단계 형상'), ('g2/raw.pt', '4단계\n재생성'), ('s6/shape.pt', '5·6단계\n(수리·대칭)'))
+    for rel_, lab_ in rows_:
         pth = os.path.join(run, rel_)
         if not os.path.exists(pth):
             continue

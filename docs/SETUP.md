@@ -34,7 +34,7 @@
 | SAM 3 | Hugging Face 캐시 | 3.4 GB | 필요 |
 | VGGT-1B-Commercial | Hugging Face 캐시 | 5.0 GB | 필요 |
 | MapAnything (apache) | Hugging Face 캐시 | 4.9 GB | — |
-| DA3-BASE, DA3MONO-LARGE | Hugging Face 캐시 | 1.9 GB | — |
+| DA3-BASE | Hugging Face 캐시 | 0.5 GB | — |
 | MoGe-2 | Hugging Face 캐시 | 1.3 GB | — |
 | NAF, DINOv2 | torch 허브 캐시 | 1.2 GB | — |
 
@@ -116,3 +116,9 @@ Hugging Face의 DINOv3는 Meta가 직접 승인합니다. 승인이 오지 않�
 | 고해상도 토큰 | 상한 49,152 | 상한 8,000(`TOKEN_CAP`), 넘으면 해상도를 128씩 낮춤 | 8 GB 카드 |
 | 배경 제거 | RMBG-2.0 | BiRefNet | RMBG-2.0은 비상업 라이선스 |
 | 래스터라이저 | nvdiffrast | `image_to_3d/raster.py`(순수 PyTorch) | nvdiffrast는 비상업 라이선스 |
+
+## TripoSplat (4단계 근거, 10-26)
+
+`--flow evidence`(기본)는 TripoSplat 공식 코드와 가중치(`ckpts/`, Hugging Face `VAST-AI/TripoSplat`, MIT)를
+`runtime/src/TripoSplat`에 둡니다(다른 곳이면 `I3D_TRIPOSPLAT`). main 환경에서 그대로 돕니다. 실행 조건: 가우시안 262,144개, 40스텝,
+시점당 약 82 s, VRAM 최대 약 5.6 GB.

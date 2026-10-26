@@ -37,8 +37,8 @@ STATE = os.path.join(JOBS, 'jobs.json')
 os.makedirs(JOBS, exist_ok=True)
 LOCK = threading.Lock()
 RUNNING = {}                      # job id → Popen of its make_asset run
-STEPS = ['panels', 'views', 'cameras', 'witness', 'struct', 'generate', 'parts', 'relations', 'stage4', 'repair',
-         'shape', 'solidify', 'rails', 'qem', 'tubes', 'lines', 'sheet', 'analysis', 'texture', 'bake', 'lod']   # (make_asset's order)
+STEPS = ['panels', 'views', 'cameras', 'witness', 'struct', 'generate', 'splat', 'integrate', 'regen', 'parts', 'relations',
+         'stage4', 'repair', 'shape', 'solidify', 'rails', 'qem', 'tubes', 'lines', 'sheet', 'analysis', 'texture', 'bake', 'lod']   # (make_asset's order)
 # (the shape part runs through the shape analysis — 10-25 user: it is part of the run; 'analysis' alone: older jobs' part)
 PARTS = {'shape': STEPS[:STEPS.index('analysis') + 1], 'texture': STEPS[STEPS.index('texture'):], 'analysis': ['analysis']}
 ANALYSIS = ('analysis.json', 'parts.glb', 'thickness.glb', 'seen.glb', 'boundary.glb', 'difference.glb', 'convex.glb',
@@ -52,8 +52,8 @@ SWITCHES = {
     'sam3_batch': (True, 'env SAM3_BATCH=2 (off: 1)'), 'time_detail': (False, 'env TIME_DETAIL'),
     'hf_online': (False, 'env HF_ONLINE'), 'clean_memory': (True, 'cache emptied before and after each job'),
     # 10-25 (docs/PLAN_1025.md): off until the user's A/B — each one alone or together
-    'cam_pitch': (False, 'env CAM_PITCH=1'), 'struct_cam': (False, 'env STRUCT_CAM=1'), 'fuse_vis': (False, 'env FUSE_VIS=1'),
-    'seed_struct': (False, 'env SEED_SCORE=struct'), 'mat_map': (False, 'env MAT_MAP=1'),
+    'cam_pitch': (True, 'env CAM_PITCH=1'), 'struct_cam': (True, 'env STRUCT_CAM=1'), 'fuse_vis': (False, 'env FUSE_VIS=1'),
+    'seed_struct': (False, 'env SEED_SCORE=struct'), 'mat_map': (True, 'env MAT_MAP=1'),
 }
 
 
@@ -288,6 +288,8 @@ def command(j):
                          'seed_struct': ('SEED_SCORE', 'struct'), 'mat_map': ('MAT_MAP', '1')}.items():
         if sw.get(k_):
             env[e_] = v_
+        elif k_ in ('mat_map', 'cam_pitch', 'struct_cam'):
+            env[e_] = '0'                          # (on by default since 10-26: off only when switched off)
     if j.get('mat_rough') is not None:
         env['MAT_ROUGHNESS'] = str(j['mat_rough'])     # (the settings tab's 재질 거칠기: one value for the surface)
     if j.get('seed_pick') is not None:

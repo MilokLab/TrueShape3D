@@ -32,7 +32,6 @@ HF_CACHE = [
     ('facebook/VGGT-1B-Commercial', 'ebb29a532abe92960eeb6903a5530f16990ef4ab', ['config.json', 'model.safetensors', 'LICENSE']),
     ('facebook/map-anything-apache', '00f9c245bbcb60522d1ed7f9e9d88462c6e3f38a', ['config.json', 'model.safetensors']),
     ('depth-anything/DA3-BASE', 'f4a6c9b3c95e41c82048423d3493a81ec3fa810e', ['config.json', 'model.safetensors']),
-    ('depth-anything/DA3MONO-LARGE', 'f465978e618db8cc79c83b8bbf24964857db1875', ['config.json', 'model.safetensors']),
     ('Ruicheng/moge-2-vitl-normal', 'cb0e8bbd6b1e243589717c78e750b1ba4c093acf', ['model.pt']),
 ]
 PIXAL3D = ('TencentARC/Pixal3D', 'b0cb2e1b794cab9aa0ac38a95d794a4d9337437f')

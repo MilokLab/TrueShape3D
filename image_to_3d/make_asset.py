@@ -2,6 +2,7 @@
 
 usage: python -m image_to_3d.make_asset <sheet.png> <out_dir> --length <m> [--mirror 1|0] [--rails 1|0] [--quality low|high]
                      [--boxes boxes.json] [--from <step>] [--lod2] [--cameras fit|rig] [--lines 1|0] [--top 1|0]
+                     [--flow evidence|stages]
   Any object: a vessel, a person, a vehicle, a prop — the options below are what differs.
   --length   the object's real size in metres along its LONGEST side (a vessel's length, a person's height): sets the
              physical sizes (railing tubes, thresholds) through metres-per-unit
@@ -33,9 +34,12 @@ usage: python -m image_to_3d.make_asset <sheet.png> <out_dir> --length <m> [--mi
              use weights only: VGGT-1B-Commercial (gated; until granted the step is skipped), MapAnything Apache
   --line-geo none (default) | vggt | mapanything: the lines' depth read from that 3D vision model's
              point maps (fitted to the shape) before the shape's own hits and the depth search (licences: geo_cameras.py)
+  --flow     evidence (default, 10-26, docs/DESIGN_FLOW_1026.md): first pass → TripoSplat face patches per view (splat)
+             → the integration layer, the one decision (integrate) → second pass on its structure and weights (regen);
+             stages 2–6 and the structure stage skip themselves | stages: the path below as before
   --stages   1 (default): the structure first (DESIGN_structure_first.md, 10-14) — stage 0 without the small-angle
              silhouette fit (CAM_FIT=0: each view's own drawn tilt and its 1:3 quarter turn only), the depth witnesses
-             (VGGT-1B-Commercial one view at a time, MapAnything, DA3, DA3 mono, MoGe-2), the structure stage
+             (VGGT-1B-Commercial one view at a time, MapAnything, DA3, MoGe-2), the structure stage
              (struct_stage.py: the views' structures matched and placed on the shared axes, a view that disagrees with
              the others turned down in that place — FUSE_PARTS for every generation), then stages 2–6 between the
              generation and the post-process — parts (part_split.py), relations
@@ -96,9 +100,11 @@ GEO_PY = paths.GEO_PY       # VGGT / MapAnything (geo_cameras.py)
 # the shape first (up to the review sheet), the texture last (user 10-18: two buttons in the web page — --until sheet,
 # then --from texture). The texture reads stage 4's kept shape (raw.pt) and stages 5–6 read g2 / s1, s5: no step
 # between needs the colour volume, so moving it changes no shape
-STEPS = ['panels', 'views', 'cameras', 'witness', 'struct', 'generate', 'parts', 'relations', 'stage4', 'repair', 'shape',
-         'solidify', 'rails', 'qem', 'tubes', 'lines', 'sheet', 'analysis', 'texture', 'bake', 'lod']
-MONO_PY = paths.MONO_PY     # DA3 / DA3 mono / MoGe-2 (geo_witness.py)
+# --flow evidence (default since 10-26, docs/DESIGN_FLOW_1026.md): generate → splat → integrate → regen, the integration
+# the one decision; struct, parts, relations, stage4, repair and shape are the --flow stages path's and skip themselves
+STEPS = ['panels', 'views', 'cameras', 'witness', 'struct', 'generate', 'splat', 'integrate', 'regen', 'parts', 'relations',
+         'stage4', 'repair', 'shape', 'solidify', 'rails', 'qem', 'tubes', 'lines', 'sheet', 'analysis', 'texture', 'bake', 'lod']
+MONO_PY = paths.MONO_PY     # DA3 / MoGe-2 (geo_witness.py)
 
 
 winpath = paths.blender_path     # (a file as the Blender process reads it: a Windows path under WSL)
@@ -115,7 +121,7 @@ def weight_files():
     shape = nat('slat_flow_img2shape_dit_1_3B_512_bf16_mv', 'slat_flow_img2shape_dit_1_3B_1024_bf16_mv', 'shape_dec_next_dc_f16c32_fp16')
     return {
         'witness': hf('facebook--VGGT-1B-Commercial', 'model.safetensors') + hf('facebook--map-anything-apache', 'model.safetensors')
-        + hf('depth-anything--DA3-BASE', 'model.safetensors') + hf('depth-anything--DA3MONO-LARGE', 'model.safetensors')
+        + hf('depth-anything--DA3-BASE', 'model.safetensors')
         + hf('Ruicheng--moge-2-vitl-normal', 'model.pt'),
         'generate': nat('ss_flow_img_dit_1_3B_64_bf16_mv') + [f'{paths.P3D_WEIGHTS}/ckpts/ss_dec_conv3d_16l8_fp16.safetensors'] + shape + dino,
         'parts': hf('facebook--sam3', 'model.safetensors'),
@@ -331,6 +337,9 @@ def main():
     ap.add_argument('--view-geo', dest='view_geo', default='vggt', choices=['none', 'vggt', 'mapanything'])
     ap.add_argument('--line-geo', dest='line_geo', default='none', choices=['none', 'vggt', 'mapanything'])
     ap.add_argument('--stages', type=int, default=1)
+    ap.add_argument('--flow', default='evidence', choices=['evidence', 'stages'],
+                    help='evidence (10-26): TripoSplat face patches weighed once by the integration layer; stages: the '
+                         'stage 2–6 path before it')
     ap.add_argument('--quality', default='low', choices=['low', 'high'])
     ap.add_argument('--seed', type=int, default=None)
     a = ap.parse_args()
@@ -350,7 +359,7 @@ def main():
         if name not in todo:
             return
         # (10-19: no drop before generate / stage4 any more — their weights are read in ahead, see prefetch)
-        if name in ('cameras', 'solidify', 'qem'):
+        if name in ('cameras', 'splat', 'solidify', 'qem'):
             drop_caches(log)
         # read ahead only where the disk is otherwise idle (10-19, measured on the green owl: the disk is what the
         # loads wait on, so reading ahead beside another step's own loads only moved the wait — the views step 17 →
@@ -418,22 +427,8 @@ def main():
         if a.cameras == 'rig' or n_real(P('views')) < 2:
             return
         env = {}
-        # the 3D vision model's joint reading only seeds and checks the small-turn fit: with the structure first
-        # (--stages 1, CAM_FIT=0 — the default) there is no such fit and no view is left out on it, so it would change
-        # nothing (10-19 optimisation: VGGT runs once, in the witness step, one view at a time; ~90 s on the CPU saved)
-        if a.view_geo != 'none' and not a.stages:
-            real = json.load(open(P('views/views.json')))['real']
-            gj = P(f'views_geo_{a.view_geo}.json')
-            # on the CPU in fp32 (default, 10-15 user: GEO_DEVICE=cuda — aggregator bf16, 5.1 GB, ≈ 150 s faster — changed
-            # the relations' part split enough for stage 6 to remake two tail plates as thick primitives, a known stage-6 weakness)
-            try:
-                run([GEO_PY, *M('geo_cameras'), a.view_geo, P('views'), gj] + real, log,
-                    env={'DEVICE': os.environ.get('GEO_DEVICE', 'cpu')})
-                env['GEO'] = gj
-            except SystemExit as e:
-                # (VGGT-1B-Commercial pending approval, …): the cameras are fitted on the silhouettes alone
-                rec['view_geo_error'] = str(e)[:300]
-                print(f'[make_asset] 3D vision model unavailable — cameras from the silhouettes alone ({str(e)[:120]})', flush=True)
+        # (10-26 user: VGGT for depth only — its cameras are used nowhere) the 3D vision model's camera reading that
+        # seeded the small-turn fit (--stages 0) was taken out; --view-geo is kept as an argument and ignored
         if a.cameras == 'shape':
             if not os.path.exists(P('raw_front.pt')) or a.start == 'cameras':
                 run([PY, *M('generate_mv'), P('gen_front'), P('views')], log,
@@ -580,6 +575,14 @@ def main():
         them; a shuttle's rear view cut its front fit from 0.79 to 0.45 while a biplane gained with all four views.)"""
         vd = P(rec.get('views_dir', 'views'))
         real = json.load(open(os.path.join(vd, 'views.json')))['real']
+        if stages_on() and a.flow == 'evidence':
+            # the first pass (10-26): the shape only, one seed (no pick — a decision of its own), no structure-stage
+            # weights; the integration's evidence is measured on it and decides the second pass
+            os.makedirs(P('s1'), exist_ok=True)
+            gen_raw(vd, len(real), P('s1/raw.pt'), extra={'TEX': '0', 'SEED_PICK': '1', 'FUSE_VIS': '1',
+                                                          'BALLOT_PNG': P('ballot.png'), 'SAVE_FEAT': P('s1/feat.npz')})
+            shutil.copy2(P('s1/raw.pt'), P('raw.pt'))
+            return
         if stages_on():
             # stage 1: the shape and its fused features for stage 2
             os.makedirs(P('s1'), exist_ok=True)
@@ -663,12 +666,18 @@ def main():
         """Stage 2: parts as labels on the stage-1 shape (part_split.py; SAM 3's part instances cached per object)."""
         if not stages_on():
             return
+        if a.flow == 'evidence':
+            # (10-26) the parts of the shape stage 4 kept — the working units of stage 5
+            d = P(rec.get('regen_used', 's1'))
+            run([PY, *M('part_split'), os.path.join(d, 'raw.pt'), os.path.join(d, 'feat.npz'), VD(), d, P('sam3_parts.npz')],
+                log, env={'HF_HUB_OFFLINE': '1'})
+            return
         run([PY, *M('part_split'), P('s1/raw.pt'), P('s1/feat.npz'), VD(), P('s1'), P('sam3_parts.npz')], log,
             env={'HF_HUB_OFFLINE': '1'})
 
     def witness():
         """Stage 3's depth witnesses on the drawn views (CPU for VGGT — one view at a time; the others on the GPU,
-        one model at a time): VGGT-1B-Commercial, MapAnything, DA3, DA3 mono, MoGe-2."""
+        one model at a time): VGGT-1B-Commercial, MapAnything, DA3, MoGe-2 (10-26: DA3 mono out)."""
         if not stages_on():
             return
         w = P('witness')
@@ -683,7 +692,7 @@ def main():
         # (10-16, the front alone: DA3's multi-view pose alignment has nothing to align and raised) the multi-view
         # witnesses need two drawn views; one witness failing leaves the others — they vote, they do not decide
         n_v = len(json.load(open(os.path.join(VD(), 'views.json')))['real'])
-        for py, models in ((GEO_PY, ('mapanything',)), (MONO_PY, ('da3', 'da3mono', 'moge2'))):
+        for py, models in ((GEO_PY, ('mapanything',)), (MONO_PY, ('da3', 'moge2'))):
             todo_ = [m for m in models if not os.path.isdir(os.path.join(w, 'w_' + m)) and (n_v >= 2 or m not in ('mapanything', 'da3'))]
             # (10-19: the models of one environment in one process saved ~10 s but DA3 mono after DA3 in the same
             # process read depths up to 3e-4 apart — the GPU's order of work; one process each keeps runs reproducible)
@@ -694,10 +703,51 @@ def main():
                     rec.setdefault('witness_failed', {})[m] = str(e)[:200]
                     print(f'[make_asset] witness {m} failed — left out ({str(e)[:100]})', flush=True)
 
+    def splat():
+        """(--flow evidence) One TripoSplat 3DGS per drawn view, its view-facing patch as a depth map on that view's
+        picture (evidence/splat.py) — evidence only."""
+        if not stages_on() or a.flow != 'evidence':
+            return
+        run([PY, *M('splat'), VD(), P('splat')], log)
+
+    def integrate():
+        """(--flow evidence) The one decision: each view's patch against the first pass in that view's camera, weighed
+        once into the structure and the weights the second pass takes (evidence/integrate.py)."""
+        if not stages_on() or a.flow != 'evidence':
+            return
+        run([PY, *M('integrate'), VD(), P('splat'), P('witness'), P('s1/raw.pt'), P('integrate'), P('s0/s_fuse.npz')], log)
+        rec['integrate'] = {k: v for k, v in json.load(open(P('integrate/integrate.json'))).items() if k != 'views'}
+
+    def regen():
+        """(--flow evidence) The second pass on the integration's structure and weights — only when it changed
+        anything; otherwise the first pass is kept as it is."""
+        if not stages_on() or a.flow != 'evidence':
+            return
+        if not json.load(open(P('integrate/integrate.json'))).get('changed'):
+            rec['regen_used'] = 's1'
+            if os.path.isdir(P('g2')):
+                shutil.rmtree(P('g2'))               # (a second pass from an earlier run would read as this one's)
+            shutil.copy2(P('s1/raw.pt'), P('raw.pt'))
+            print('[make_asset] integration changed nothing — the first pass kept', flush=True)
+            return
+        os.makedirs(P('g2'), exist_ok=True)
+        real = json.load(open(os.path.join(VD(), 'views.json')))['real']
+        extra = {'SS_COORDS': P('integrate/structure.npz'), 'TEX': '0', 'FUSE_VIS': '1', 'SAVE_FEAT': P('g2/feat.npz')}
+        if os.path.exists(P('integrate/fuse.npz')):
+            extra['FUSE_PARTS'] = P('integrate/fuse.npz')
+        gen_raw(VD(), len(real), P('g2/raw.pt'), extra=extra)
+        shutil.copy2(P('g2/raw.pt'), P('raw.pt'))
+        rec['regen_used'] = 'g2'
+
     def relations():
         """Stage 3: relations against the drawn views (witness votes, parts re-organised, place checks, frame and
         body line)."""
         if not stages_on():
+            return
+        if a.flow == 'evidence':
+            d = rec.get('regen_used', 's1')
+            run([PY, *M('relations'), P(d), VD(), P('witness'), P('sam3_parts.npz'), P('g2s3' if d == 'g2' else 's3')], log,
+                env={'REL_STRUCT': P('s0/structure.json')})
             return
         run([PY, *M('relations'), P('s1'), VD(), P('witness'), P('sam3_parts.npz'), P('s3')], log,
             env={'REL_STRUCT': P('s0/structure.json')})
@@ -705,7 +755,7 @@ def main():
     def stage4():
         """Stage 4: the 32³ structure fixed from the relations and the shape generated again on it, each part's
         cells conditioned by the views that see it; then stages 2 and 3 again on the new shape."""
-        if not stages_on():
+        if not stages_on() or a.flow == 'evidence':
             return
         run([PY, *M('stage4_prep'), P('s1'), P('s3'), VD(), P('sam3_parts.npz'), P('s4')], log)
         # the close-up comparison's view trust per place (one view alone not holding what two others hold)
@@ -733,8 +783,13 @@ def main():
         volume bake.py samples onto the finished mesh (stages 5–6 and the post-process change the mesh, not the volume)."""
         if not stages_on():
             return
-        use = (rec.get('stage4_accept') or {}).get('used', 'g2')
-        fz = s_fuse(P('s4/parts_fuse.npz'), P('s4/z_fuse.npz')) if use == 'g2' else s_fuse()
+        if a.flow == 'evidence':
+            # the texture fused as the kept shape was: the integration's weights when its second pass is kept
+            use = rec.get('regen_used', 's1')
+            fz = {'FUSE_PARTS': P('integrate/fuse.npz')} if use == 'g2' and os.path.exists(P('integrate/fuse.npz')) else {}
+        else:
+            use = (rec.get('stage4_accept') or {}).get('used', 'g2')
+            fz = s_fuse(P('s4/parts_fuse.npz'), P('s4/z_fuse.npz')) if use == 'g2' else s_fuse()
         real = json.load(open(os.path.join(VD(), 'views.json')))['real']
         # not gen_raw: its out-of-memory retry reframes the views, which a texture on a shape already made cannot follow.
         # On "out of memory" (10-16 owl: the texture decoder started with 6.85 GB reserved — the shape decode's — and the
@@ -757,6 +812,17 @@ def main():
         """Stage 5: repair candidates (duplicates by geometry + the drawings' votes, loose pieces) and the repairs."""
         if not stages_on():
             return
+        if a.flow == 'evidence':
+            # stage 5 = the detail (10-26, docs/DESIGN_PLAN_1026.md §4): repairs (doubled plates, loose pieces, members) and
+            # plates re-made (stage6_shape's primitives, face-on cut, hidden plates) — each kept on its own evidence, the
+            # close-up comparison a tool only (ZC_ACCEPT=evidence)
+            use = rec.get('regen_used', 's1')
+            s2_, s3_ = (P('g2'), P('g2s3')) if use == 'g2' else (P('s1'), P('s3'))
+            ev = {'ZC_ACCEPT': 'evidence'}
+            run([PY, *M('candidates'), s2_, s3_, VD(), P('s5')], log, env=ev)
+            run([PY, *M('repair_merge'), s2_, s3_, VD(), P('s5/candidates.json'), P('s5')], log, env=ev)
+            run([PY, *M('stage6_shape'), P('s5'), VD(), P('s5d')], log, env=dict(ev, ST_SKIP='pair,centre,height,whole'))
+            return
         use = (rec.get('stage4_accept') or {}).get('used', 'g2')
         s2_, s3_ = (P('g2'), P('g2s3')) if use == 'g2' else (P('s1'), P('s3'))
         run([PY, *M('candidates'), s2_, s3_, VD(), P('s5')], log)
@@ -765,6 +831,17 @@ def main():
     def shape():
         """Stage 6: symmetry from the drawings (1:3), primitives, the mirror — the post-process's box mirror off."""
         if not stages_on():
+            return
+        if a.flow == 'evidence':
+            # stage 6 = the check and alignment: pairs, centre parts, structure heights, mirror — on stage 5's shape
+            src = P('s5x')
+            os.makedirs(src, exist_ok=True)
+            for a_, b_ in (('s5d/shape.pt', 'merged.pt'), ('s5d/shape_parts.npz', 'merged_parts.npz'), ('s5/relations.json', 'relations.json')):
+                shutil.copy2(P(a_), os.path.join(src, b_))
+            run([PY, *M('stage6_shape'), src, VD(), P('s6')], log,
+                env={'ZC_ACCEPT': 'evidence', 'ST_SKIP': 'primitive,face-on,hidden'})
+            rec['stage6'] = json.load(open(P('s6/shape.json')))
+            rec['mesh_in'] = 's6/shape.pt'
             return
         run([PY, *M('stage6_shape'), P('s5'), VD(), P('s6')], log)
         rec['stage6'] = json.load(open(P('s6/shape.json')))
@@ -943,7 +1020,8 @@ def main():
         # the shape against what the drawings established (10-25, camera/verify.py): structures kept, their
         # reprojection, contacts / mirror / pieces, the silhouette as auxiliary — a report, never a reason to stop
         try:
-            run([PY, *M('verify'), P('dense.ply'), allv, P('s0/structure.json'), P('camera_check.json'), P('verify.json')], log)
+            sj = P('s0/structure.json') if os.path.exists(P('s0/structure.json')) else '-'
+            run([PY, *M('verify'), P('dense.ply'), allv, sj, P('camera_check.json'), P('verify.json')], log)
             rec['verify'] = json.load(open(P('verify.json')))
         except (SystemExit, Exception) as e:
             rec['verify_error'] = str(e)[:300]

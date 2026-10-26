@@ -15,7 +15,7 @@ place only.
       share is checked (front ↔ rear width and wheel track, side length ↔ plan proportion) and recorded
   S-3 correspondence and depth: a front / rear structure (x, y) takes its length position z from the side element at
       its height (the front-most for a front band, the rear-most for a rear one); ground contacts, all at one height,
-      by width and the depth witnesses' order inside the front view (MoGe-2 and DA3 mono must agree; else the centre
+      by width and the depth witnesses' order inside the front view (MoGe-2 and VGGT must agree; else the centre
       contact is the front-most) — a contact with no partner in the side is no contact (the shuttle rear's centre piece)
   S-4 differences, 1:3: a structure measured by three views (front, rear, side) at three heights — the view farthest
       from the other two, past ST_TOL units, is turned down in that structure's place (FUSE_PARTS weights); a front-only
@@ -51,7 +51,7 @@ ST_DOWN = float(os.environ.get('ST_DOWN', '1.0'))
 # whose height, PROJECTED through that end camera at the element's length, lands on it, and its height and width are
 # then taken on the plane at that length. K is the rig's scale at the origin only — a long object's ends differ by up to
 # ≈ 19 %, and a pitched view moves a band by its length. 0: the orthographic reading as before
-STRUCT_CAM = os.environ.get('STRUCT_CAM', '0') == '1'
+STRUCT_CAM = os.environ.get('STRUCT_CAM', '1') == '1'   # (on by default: user 10-26)
 FILES = {'front': 'view00_azim000.png', 'side': 'view01_azim090.png', 'rear': 'view02_azim180.png', 'top': 'view04_top.png'}
 
 
@@ -89,13 +89,19 @@ def contacts_side(a):
 
 
 def depth_at(wdir, view, pts):
-    """Median depth of each pixel set under MoGe-2 and DA3 mono (None where a witness is missing)."""
+    """Median depth of each pixel set under MoGe-2 and VGGT (depth only; None where a witness is missing) — 10-26:
+    VGGT in DA3 mono's place, taken out (the same depth as these two)."""
     res = {}
-    for w in ('moge2', 'da3mono'):
-        p = os.path.join(wdir, f'w_{w}', FILES[view][:-4] + '.npz') if wdir and wdir != '-' else None
-        if not p or not os.path.exists(p):
+    for w in ('moge2', 'vggt'):
+        if not wdir or wdir == '-':
             continue
-        d = np.load(p)['depth']
+        if w == 'vggt':
+            p = os.path.join(wdir, 'single', FILES[view][:-4] + '_geo.npz')
+        else:
+            p = os.path.join(wdir, f'w_{w}', FILES[view][:-4] + '.npz')
+        if not os.path.exists(p):
+            continue
+        d = np.load(p)['pts'][0][..., 2] if w == 'vggt' else np.load(p)['depth']
         sc = d.shape[0] / 1024
         res[w] = [float(np.nanmedian(d[np.clip((yy * sc).astype(int), 0, d.shape[0] - 1), np.clip((xx * sc).astype(int), 0, d.shape[1] - 1)]))
                   for yy, xx in pts]
@@ -363,7 +369,7 @@ def main():
     order, how = None, None
     if fg and len(dep) == 2 and len(set(map(tuple, [np.argsort(v) for v in dep.values()]))) == 1:
         order = list(np.argsort(list(dep.values())[0]))            # nearest first = nose first
-        how = 'witnesses (MoGe-2, DA3 mono agree)'
+        how = 'witnesses (MoGe-2, VGGT agree)'
     elif fg:
         order = sorted(range(len(fg)), key=lambda i: abs(fg[i]['x']))   # the centre contact first
         how = 'centre first (witnesses missing or disagreeing)' + (f': {dep}' if dep else '')

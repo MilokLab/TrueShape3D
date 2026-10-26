@@ -65,8 +65,8 @@ WQ_MAX = float(os.environ.get('REL_WQ', '0.10'))          # a witness-view fitti
 REL_HI = float(os.environ.get('REL_HI', '0.5'))           # a witness this reliable at a spot is a 'reliable' one there
 REL_SIG = float(os.environ.get('REL_SIG', '4'))           # px (at 512): the window the outline agreement is read over
 VGGT_CONF = 1.5
-WITNESSES = [('vggt', 'relation'), ('mapanything', 'relation'), ('da3', 'relation'), ('moge2', 'order'), ('da3mono', 'order')]
-NAMES = {'vggt': 'VGGT', 'mapanything': 'MapAnything', 'da3': 'DA3 BASE', 'moge2': 'MoGe-2', 'da3mono': 'DA3 MONO'}
+WITNESSES = [('vggt', 'relation'), ('mapanything', 'relation'), ('da3', 'relation'), ('moge2', 'order')]   # (10-26: DA3 mono out)
+NAMES = {'vggt': 'VGGT', 'mapanything': 'MapAnything', 'da3': 'DA3 BASE', 'moge2': 'MoGe-2'}
 
 
 def font(n=16):

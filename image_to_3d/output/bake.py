@@ -193,7 +193,7 @@ def main():
     mat.name, mat.doubleSided = 'surface', True
     # MAT_ROUGHNESS=<0–1> (the page's 광택 재질, 10-21): one roughness / metallic for the whole surface in place of the
     # generator's — on a glossy black car it predicted roughness 0.91 everywhere, a matte look
-    if os.environ.get('MAT_MAP', '0') == '1':
+    if os.environ.get('MAT_MAP', '1') == '1':   # (on by default: user 10-26)
         # MAT_MAP=1 (10-25, docs/PLAN_1025.md §5): roughness and metallic per texel from the colour itself, no model —
         # a smooth even paint (low local spread) glossier, a busy texture rougher; a grey, unsaturated surface with
         # strong highlights metallic; very dark low-saturation patches (glass, screens) glossy. MAT_ROUGHNESS, when set,

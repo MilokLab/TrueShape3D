@@ -422,6 +422,27 @@ class Fusion:
                 c = torch.tensor(np.load(p)['coords64']).long()
             self.proxy = self.from_index(c.float(), 64).cuda()
 
+    def ballot_picture(self, path, P2, ins, unks, res, R):
+        import numpy as np
+        from PIL import Image, ImageDraw
+        T = 320
+        H, W = self.masks.shape[1:]
+        canvas = Image.new('RGB', (T * len(P2), T + 24), 'white')
+        d = ImageDraw.Draw(canvas)
+        for v, (p2, ok, hid) in enumerate(P2):
+            img = np.where(self.masks[v].cpu().numpy()[..., None], 200, 255).astype(np.uint8).repeat(3, -1)
+            r_ = max(1, int(W / R / 3))            # a cell's footprint, roughly
+            for m, c in ((ok & hid, (60, 110, 230)), (ins[v], (60, 170, 80)), (unks[v], (235, 190, 30))):
+                q = p2[m]
+                x = (q[:, 0] * W / res).long().clamp(0, W - 1).cpu().numpy()
+                y = (q[:, 1] * H / res).long().clamp(0, H - 1).cpu().numpy()
+                for dx in range(-r_, r_ + 1):
+                    for dy in range(-r_, r_ + 1):
+                        img[np.clip(y + dy, 0, H - 1), np.clip(x + dx, 0, W - 1)] = c
+            canvas.paste(Image.fromarray(img).resize((T, T)), (T * v, 24))
+            d.text((T * v + 4, 4), f'{self.files[v]} — grid {R}: green seen, blue hidden, yellow unknown', fill='black')
+        canvas.save(path)
+
     @staticmethod
     def from_index(c, R):
         """Index (x, y, z) at R³ → the point ProjGrid puts there: linspace(−1, 1, R), axes turned (x, −z, y)."""
@@ -511,11 +532,18 @@ class Fusion:
                 dout.append(torch.where(seen, self.dist[v, y, x] * 1024 / W_, torch.full_like(p2[:, 0], 1e9)))
             ins = torch.stack(ins)
             unk_share = []
+            unks = []
             for v in range(V):
                 elsewhere = (ins.sum(0) - ins[v].float()) > 0
                 unk = elsewhere & (dout[v] > 0) & (dout[v] <= self.vis_band)
                 Wt[v] = torch.where(unk, Wt[v] * self.vis_unk, Wt[v])
                 unk_share.append(round(float(unk.float().mean()), 4))
+                unks.append(unk)
+            # BALLOT_PNG=<file> (10-26, the ballot's picture): per view, where its word is "seen" (inside its outline,
+            # green), "hidden" (behind the hull, blue) and "not seen — unknown" (yellow), once, at the first grid
+            if os.environ.get('BALLOT_PNG') and R >= getattr(self, 'drew_R', 0):
+                self.drew_R = R                    # (every grid in turn: the finest one is what stays)
+                self.ballot_picture(os.environ['BALLOT_PNG'], P2, ins, unks, res, R)
             self.log.append(dict(grid=R, vis_unknown_share_per_view=unk_share, vis_band=self.vis_band, vis_unk=self.vis_unk))
             print(f'[fuse] stage grid {R}³: visibility — unknown (just outside one outline, inside another) per view {unk_share}', flush=True)
         for part_ in self.parts:

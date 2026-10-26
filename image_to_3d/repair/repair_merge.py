@@ -571,6 +571,8 @@ def accept_op(name, V, F, P, op, views_dir, sheets, rec):
     V2, F2, P2 = apply_keep(V, F, P, keep)
     after = ZC.score(ZC.compare(V2, F2, views_dir, sheets=sheets, cover_faces=body_of(F2, len(V2))))
     ok = after['total'] >= before['total'] - 0.002
+    if os.environ.get('ZC_ACCEPT') == 'evidence':
+        ok = True                       # (10-26) the repair stands on its own evidence; the score is recorded only
     rec[name] = dict(r_, accepted=bool(ok), score_before=before['total'], score_after=after['total'],
                      per_view_after=after['per_view'])
     print(f'[repair] {name}: {r_} — score {before["total"]} → {after["total"]} → {"accepted" if ok else "reverted"}', flush=True)

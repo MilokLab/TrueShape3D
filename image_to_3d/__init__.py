@@ -80,6 +80,7 @@ GROUPS = {
     'mesh': ['solidify', 'simplify', 'qem_search', 'cull_hidden', 'cut_near', 'rails', 'lines'],
     'blender': ['blender_fix'],
     'output': ['bake', 'texture_color', 'review_render', 'review_stages', 'shape_analysis'],
+    'evidence': ['splat', 'integrate'],
 }
 GROUP = {m: g for g, ms in GROUPS.items() for m in ms}
 

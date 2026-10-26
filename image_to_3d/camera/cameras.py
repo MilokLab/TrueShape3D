@@ -1124,9 +1124,9 @@ def fit_coherent(vdir, odir, ids=None):
     # CAM_PITCH=1 (10-25, docs/PLAN_1025.md): each end view's pitch — a drawn front / rear seen from above — from the
     # extents (view_pitch.py: the side's outline through the end camera against the drawing's height / width with the
     # plan's width); where the evidence does not hold the view keeps the rig. The framing it needs (scale, shift) is put
-    # on the copied pictures below. Off by default until A/B on the user's tests
+    # on the copied pictures below. On by default (user 10-26); CAM_PITCH=0 turns it off
     pitch_rec = None
-    if os.environ.get('CAM_PITCH', '0') == '1':
+    if os.environ.get('CAM_PITCH', '1') == '1':
         from image_to_3d.camera import view_pitch
         cur = {views[i]['frame']['file_path']: (cams[i], views[i]['fov']) for i in ids}
         pitch_rec = view_pitch.estimate(vdir, cur)
