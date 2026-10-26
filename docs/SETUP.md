@@ -120,5 +120,6 @@ Hugging Face의 DINOv3는 Meta가 직접 승인합니다. 승인이 오지 않�
 ## TripoSplat (4단계 근거, 10-26)
 
 `--flow evidence`(기본)는 TripoSplat 공식 코드와 가중치(`ckpts/`, Hugging Face `VAST-AI/TripoSplat`, MIT)를
-`runtime/src/TripoSplat`에 둡니다(다른 곳이면 `I3D_TRIPOSPLAT`). main 환경에서 그대로 돕니다. 실행 조건: 가우시안 262,144개, 40스텝,
+`runtime/src/TripoSplat`에 둡니다(다른 곳이면 `I3D_TRIPOSPLAT`). `install.sh`가 코드를 고정 커밋으로, `download_weights.py`가
+가중치(3.6 GB)를 고정 리비전으로 받습니다. 별도 환경 없이 main 환경에서 돕니다. 실행 조건: 가우시안 262,144개, 40스텝,
 시점당 약 82 s, VRAM 최대 약 5.6 GB.

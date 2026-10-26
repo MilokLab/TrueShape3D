@@ -1,5 +1,5 @@
 """The model weights, at the revisions the pipeline was tested with (setup/install.sh runs it; again after a failure:
-what is there is kept). About 31 GB when done. The Pixal3D fp32 originals (24 GB) come one file at a time: each is
+what is there is kept). About 34 GB when done (TripoSplat's 3.6 GB included). The Pixal3D fp32 originals (24 GB) come one file at a time: each is
 turned into the native-dtype copy the generator reads (tools/native_weights.py) and removed before the next one.
 
 usage: PYTHONPATH=. runtime/envs/main/bin/python setup/download_weights.py
@@ -36,6 +36,8 @@ HF_CACHE = [
 ]
 PIXAL3D = ('TencentARC/Pixal3D', 'b0cb2e1b794cab9aa0ac38a95d794a4d9337437f')
 BIREFNET = ('ZhengPeng7/BiRefNet', 'e2bf8e4460fc8fa32bba5ea4d94b3233d367b0e4')
+# TripoSplat (MIT; 10-26 stage 4's evidence): its ckpts/ beside its code (install.sh clones it into runtime/src/TripoSplat)
+TRIPOSPLAT = ('VAST-AI/TripoSplat', '56a96e603204ec410c4da60c13ea4fa09a2169a9')
 DINO = 'facebook/dinov3-vitl16-pretrain-lvd1689m'
 DINO_PTH = 'dinov3_vitl16_pretrain_lvd1689m-8aa4cbdd.pth'
 # (url) into torch's hub cache — Pixal3D's NAF upsampler and MapAnything's DINOv2 encoder fetch them on first use
@@ -81,6 +83,14 @@ def pixal3d():
             os.remove(f)            # (the generator reads the native copy; the original only takes space)
 
 
+def triposplat():
+    print(f'-- {TRIPOSPLAT[0]}')
+    snapshot_download(TRIPOSPLAT[0], revision=TRIPOSPLAT[1], local_dir=os.path.join(paths.TRIPOSPLAT, 'ckpts'),
+                      allow_patterns=['README.md', 'background_removal/birefnet.safetensors', 'clip_vision/dino_v3_vit_h.safetensors',
+                                      'diffusion_models/triposplat_fp16.safetensors', 'vae/flux2-vae.safetensors',
+                                      'vae/triposplat_vae_decoder_fp16.safetensors'])   # (the encoder: not on our path)
+
+
 def birefnet():
     print(f'-- {BIREFNET[0]}')
     snapshot_download(BIREFNET[0], revision=BIREFNET[1], local_dir=paths.BIREFNET,
@@ -118,6 +128,7 @@ if __name__ == '__main__':
     os.makedirs(paths.WEIGHTS, exist_ok=True)
     hf_cache()
     pixal3d()
+    triposplat()
     birefnet()
     dinov3()
     torch_hub()
