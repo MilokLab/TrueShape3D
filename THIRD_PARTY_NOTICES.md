@@ -19,7 +19,7 @@ This list is a summary, not legal advice: check the original license texts befor
 | [Pixal3D](https://huggingface.co/TencentARC/Pixal3D) (incl. TRELLIS.2 decoders) | shape and texture generation | MIT | |
 | [DINOv3 ViT-L/16](https://huggingface.co/facebook/dinov3-vitl16-pretrain-lvd1689m) | generator conditioning, part features | DINOv3 License (Meta) | gated; prohibited-use clauses; notice on redistribution |
 | [SAM 3](https://huggingface.co/facebook/sam3) | part evidence (stage 2) | SAM License (Meta) | gated; prohibited-use clauses |
-| [VGGT-1B-Commercial](https://huggingface.co/facebook/VGGT-1B-Commercial) | camera initialisation, depth witness | VGGT License (acceptable use policy) | gated; **not** the non-commercial VGGT-1B |
+| [VGGT-1B-Commercial](https://huggingface.co/facebook/VGGT-1B-Commercial) | depth witness (its camera estimate is not used) | VGGT License (acceptable use policy) | gated; **not** the non-commercial VGGT-1B |
 | [MapAnything (apache)](https://huggingface.co/facebook/map-anything-apache) | depth witness | Apache-2.0 | |
 | [Depth Anything 3](https://huggingface.co/depth-anything) (DA3-BASE) | depth witnesses | Apache-2.0 | |
 | [TripoSplat](https://huggingface.co/VAST-AI/TripoSplat) | per-view 3DGS — stage 4's evidence | MIT | Its weight repository (`ckpts/`) also carries three models of other authors, each under its own license: the FLUX.2 autoencoder `vae/flux2-vae.safetensors` (Black Forest Labs — "released under Apache 2.0", github.com/black-forest-labs/flux2), DINOv3 ViT-H `clip_vision/dino_v3_vit_h.safetensors` (DINOv3 License, as the row above) and BiRefNet `background_removal/birefnet.safetensors` (MIT) |
@@ -47,6 +47,7 @@ released weights is legally unsettled. The pipeline never downloads or reads tha
 | flash-attn | BSD-3-Clause | |
 | NATTEN | MIT | |
 | trimesh, einops, utils3d, CoACD | MIT | CoACD wheel: libgomp (GCC runtime exception), CDT (MPL-2.0) |
+| fast-simplification (Fast-Quadric-Mesh-Simplification, Sven Forstmann) | MIT | the face reduction (QEM); its wheel bundles libgomp (GCC runtime exception) |
 | easydict | LGPL-3.0 | used unmodified, dynamically |
 | Blender | GPL | run as a separate program; its license does not cover your output |
 | NVIDIA CUDA runtime / toolkit | NVIDIA EULA | |

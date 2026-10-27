@@ -85,9 +85,10 @@ runtime/envs/main/bin/python -m image_to_3d.make_asset samples/biplane_4v_v2.png
 카드에 맞춘 값)을 넘으면 128씩 낮춥니다. 가늘고 긴 물체(선박 등)는 1536까지 올라가고, 크고 꽉 찬 물체는 1024 이하로
 내려갑니다. 뒤따르는 닫힌 면 만들기와 면 수 감축도 그 해상도를 따라갑니다.
 
-**실측 (RTX 3060 Ti 8 GB, WSL2, 4시점 시트, `low`, 형상 1024):** 전체 약 20~25분, VRAM 최대 약 5.4 GB(이 프로그램 몫),
-RAM 최대 약 11 GB, 작업 폴더 1 GB 안팎. 1536까지 올라가는 물체는 토큰 상한 안이라 VRAM은 비슷할 것으로 보지만, 시간과
-면 수는 늘어납니다(전체 실측은 아직).
+**실측 (RTX 3060 Ti 8 GB, WSL2, 자동차 4시점 시트, `low`, 텍스처·LOD 포함, 2026-10-27):** 전체 약 33분, VRAM 최대 약
+5.2 GiB(이 프로그램 몫), RAM 최대 약 11 GB, 작업 폴더 1.4 GB. 이 측정 뒤 면 줄이기를 fast-simplification으로 바꿔 그 단계가
+약 10분에서 1분 안팎으로 줄었으므로 전체는 약 24분으로 예상합니다(전체 재측정은 아직). 시간이 가장 많이 드는 곳은
+시점별 3DGS(약 5분)와 깊이 증인(약 2.5분)입니다.
 
 ## 구성
 
@@ -104,7 +105,7 @@ RAM 최대 약 11 GB, 작업 폴더 1 GB 안팎. 1536까지 올라가는 물체�
 | `image_to_3d/evidence/` | 4단계 근거(시점별 TripoSplat 3DGS 면 조각)와 통합 결정 |
 | `image_to_3d/generation/` | Pixal3D 다중 시점 생성(8 GB용 메모리 절약) |
 | `image_to_3d/parts/`, `repair/` | 부품 나누기·관계, 원본 대조 수리 |
-| `image_to_3d/mesh/`, `blender/`, `output/` | 메시 마감, Blender 감축, 텍스처 굽기·검토 그림·형상 분석 |
+| `image_to_3d/mesh/`, `blender/`, `output/` | 메시 마감(면 줄이기, Blender 마무리), 텍스처 굽기·검토 그림·형상 분석 |
 | `docs/` | `OVERVIEW.md` 단계 설명, `STEPS.md` 단계별 모듈, `SETUP.md` 설치 상세 |
 | `tools/` | 가중치 변환(DINOv3·Pixal3D), 메모리 측정 |
 | `samples/` | 입력 시트 예시 두 장 |
@@ -120,6 +121,7 @@ RAM 최대 약 11 GB, 작업 폴더 1 GB 안팎. 1536까지 올라가는 물체�
 
 모델 가중치와 외부 코드는 설치할 때 각자의 배포처에서 받으며, 각자의 라이선스가 적용됩니다. 일부 모델(DINOv3, SAM 3,
 VGGT-1B-Commercial)은 금지 용도 조항이 있습니다. 정리는 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)에 있습니다.
+**Built with DINOv3** — 생성 조건과 부품 특징에 Meta의 DINOv3를 씁니다([DINOv3 License](https://ai.meta.com/resources/models-and-libraries/dinov3-license)).
 기여 방침은 [CONTRIBUTING.md](CONTRIBUTING.md)에 있습니다(이슈는 환영, 풀 리퀘스트는 지금은 받지 않음).
 
 ---
@@ -145,8 +147,10 @@ HF_TOKEN=hf_... setup/install.sh        # 1–2 h, everything into runtime/
 ./asset_maker.sh                        # http://localhost:8765 (Windows/WSL: double-click asset_maker.cmd)
 ```
 
-Measured on an RTX 3060 Ti 8 GB (WSL2, four-view sheet, `low`, shape at 1024): about 20–25 min, about 5.4 GB VRAM,
-about 11 GB RAM. Objects that reach 1536 take longer (not measured end to end yet).
+Measured on an RTX 3060 Ti 8 GB (WSL2, a car's four-view sheet, `low`, texture and LODs included, 2026-10-27): about
+33 min, about 5.2 GiB VRAM, about 11 GB RAM. The face reduction has since moved to fast-simplification (about 10 min →
+about 1 min), so about 24 min is expected (not re-measured end to end yet).
+**Built with DINOv3** — Meta's DINOv3 conditions the generator and gives the part features ([DINOv3 License](https://ai.meta.com/resources/models-and-libraries/dinov3-license)).
 **License:** source-available, free for noncommercial use — [PolyForm Noncommercial 1.0.0](LICENSE). Using the
 generator for a commercial purpose (for example to make assets for a paid game, products for sale or client work, or
 offering it as a paid service) needs a separate license — see [COMMERCIAL.md](COMMERCIAL.md). Third-party code with

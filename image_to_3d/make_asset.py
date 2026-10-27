@@ -977,13 +977,17 @@ def main():
             # hole filling does not close them). test/qem_hybrid_check
             run([PY, *M('simplify'), src, P('qem_pre.ply'), os.environ['QEM_PRE'], 'plain'], log)
             src = P('qem_pre.ply')
-        if sr and sr.get('mesh'):
+        # (10-27 user: fast-simplification's cut is the result, Blender out of the reduction) its collapse checks no
+        # topology (the car's 32 non-manifold edges became 193, the tubes step then left 308 open edges against 12) —
+        # accepted; QEM_FINAL=blender cuts once with Blender to the count found instead
+        reuse = bool(sr and sr.get('mesh') and (sr.get('probe') != 'fs' or os.environ.get('QEM_FINAL', 'fs') == 'fs'))
+        if reuse:
             # (Blender probes: the chosen one is already the collapse of dense_nr.ply to that count, measured)
             shutil.copy2(sr['mesh'], P('qem.ply'))
             if os.path.exists(sr['mesh'][:-4] + '.blend'):
                 shutil.copy2(sr['mesh'][:-4] + '.blend', P('qem.blend'))
             chk, k = sr['chosen'], -1
-        for k in range(0 if sr and sr.get('mesh') else 4):
+        for k in range(0 if reuse else 4):
             blender([winpath(src), winpath(P('qem.ply')), winpath(P('qem.blend')), target, 'holes=0', f'sym={mirror()}'], log)
             if not dynamic:
                 break
@@ -1045,12 +1049,23 @@ def main():
         return {'VIEWS_DIR': P(rec.get('views_dir', 'views'))}
 
     def lod():
+        import numpy as np
         import trimesh
         n = len(trimesh.load(P('final.ply'), process=False).faces)
         rails_ply = P('final_rails.ply') if os.path.exists(P('final_rails.ply')) else 'none'
         levels = [(1, 0.35, min(2048, a.tex // 2), rails_ply)] + ([(2, 0.08, 1024, 'none')] if a.lod2 else [])
         for i, r, tx, rl in levels:
-            blender([winpath(P('final.ply')), winpath(P(f'lod{i}.ply')), winpath(P(f'lod{i}.blend')), str(int(n * r)), 'holes=0', f'sym={mirror()}'], log)
+            if os.environ.get('LOD_CUT', 'blender') == 'fs':
+                # (10-27, off: its collapse made 260 non-manifold edges on the car's LOD1 and CuMesh's hole filling in the
+                # bake failed on it — Blender's 10–20 s kept)
+                import fast_simplification
+                m_ = trimesh.load(P('final.ply'), process=False, force='mesh')
+                V_, F_ = fast_simplification.simplify(np.asarray(m_.vertices, np.float32), np.asarray(m_.faces, np.int32),
+                                                      target_count=int(n * r))
+                trimesh.Trimesh(V_, F_, process=False).export(P(f'lod{i}.ply'))
+                print(f'[make_asset] lod{i}: {len(F_):,} faces (fast-simplification, {r:.0%} of {n:,})', flush=True)
+            else:
+                blender([winpath(P('final.ply')), winpath(P(f'lod{i}.ply')), winpath(P(f'lod{i}.blend')), str(int(n * r)), 'holes=0', f'sym={mirror()}'], log)
             run([PY, *M('bake'), P('raw.pt'), P(f'lod{i}.ply'), P(f'lod{i}.glb'), str(tx), rl, '0'], log,
                 env=dict({'ADDED': P('dense_added.npz'), 'MIRROR': str(mirror()), 'MPU': str(mpu()),
                           'NORMAL_HIGH': P('dense_nr.ply')}, **lines_env(), **tex_env(), **shape_env()))
