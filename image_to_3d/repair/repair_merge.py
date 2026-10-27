@@ -52,6 +52,7 @@ RM_ROD = float(os.environ.get('RM_ROD', '0.8'))           # linearity above this
 RM_FLAT = float(os.environ.get('RM_FLAT', '0.25'))        # a chunk removed only when this flat …
 RM_CHUNK = float(os.environ.get('RM_CHUNK', '0.05'))      # … and this big a share of the group's plate points
 RM_PIECE = float(os.environ.get('RM_PIECE', '0.01'))      # a mesh piece below this share of the faces is judged loose
+RM_SPECK = float(os.environ.get('RM_SPECK', '0.01'))      # a loose piece smaller than this share of the object's size: a speck
 RM_MEMBER = float(os.environ.get('RM_MEMBER', '0.02'))    # an unheld group below this share of the faces is cut out
 
 
@@ -295,6 +296,7 @@ def op_pieces(V, F, fi, cmp=None, views_dir=None, sheets=None):
     flab, size = components(F, len(V))
     big = size >= RM_PIECE * len(F)
     cen = V[F].mean(1)
+    ext = float((V.max(0) - V.min(0)).max())
     rest_bg = None
     keep = np.ones(len(F), bool)
     rec = dict(pieces=int(len(size)), small=int((~big).sum()), dropped_line=0, dropped_unheld=0, kept_supported=0)
@@ -306,6 +308,8 @@ def op_pieces(V, F, fi, cmp=None, views_dir=None, sheets=None):
     ends = np.searchsorted(flab[order], small_labels, side='right')
     for lb, a, b in zip(small_labels, starts, ends):
         fs = order[a:b]
+        if not len(fs):
+            continue                                     # (a label of vertices no face uses)
         P = V[np.unique(F[fs])]
         line_like = False
         if len(P) >= 6:
@@ -331,6 +335,11 @@ def op_pieces(V, F, fi, cmp=None, views_dir=None, sheets=None):
             else:
                 keep[fs] = False
             rec['dropped_line_offdrawing'] = rec.get('dropped_line_offdrawing', 0) + 1
+        elif line_like and not (supp >= 0.6).any():
+            # (10-26) a rod no view's drawn line holds: lines.py rebuilds only what a drawing draws, so it stayed for good
+            # (the shuttle's and the car's rods after stage 4)
+            keep[fs] = False
+            rec['dropped_line_unheld'] = rec.get('dropped_line_unheld', 0) + 1
         elif line_like:
             rec['dropped_line'] += 1                     # on the drawing: left for the post-process (lines.py rebuilds it)
             rec['line_like_faces'] = rec.get('line_like_faces', 0) + int(len(fs))
@@ -340,6 +349,10 @@ def op_pieces(V, F, fi, cmp=None, views_dir=None, sheets=None):
             if (off_share >= 0.5).any():
                 keep[fs] = False                         # where a view's drawing has nothing at all, held by none
                 rec['dropped_unheld'] += 1
+            elif float(np.linalg.norm(P.max(0) - P.min(0))) < RM_SPECK * ext:
+                # (10-26) a speck — under RM_SPECK of the object's size, held by no drawn line: nothing later takes it
+                keep[fs] = False
+                rec['dropped_speck'] = rec.get('dropped_speck', 0) + 1
             else:
                 rec['inside_drawing_left'] = rec.get('inside_drawing_left', 0) + 1   # on the drawing: wire specks, post-process
     return keep, rec

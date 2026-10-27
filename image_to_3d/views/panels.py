@@ -547,6 +547,13 @@ def main(src, out, prev):
         front = ks[0] if ks[0]['lr'] - ks[1]['lr'] > 0.03 else min(el, key=order)
         rear = None
         cand = [max([r for r in el if r is not front], key=lambda k: nose_abs(k, front, None))]
+        # (10-26) no mirror pair (the shuttle's rear shows its engines, its outline 'not the front flipped'): an
+        # elevation left over that is left–right symmetric as a front is (≥ 0.8) is the rear, not dropped
+        left = [r for r in el if r is not front and r not in cand and r['lr'] >= 0.8]
+        if left:
+            rear = max(left, key=lambda r: r['lr'])
+            if order(rear) < order(front):
+                front, rear = rear, front
     else:
         cand, front, rear = [], (live[0] if live else None), None
     hs = min((hgt(r) for r in cand), default=0)

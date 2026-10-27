@@ -15,7 +15,8 @@ structure stage (separate pictures):
   present  P = 1 − Π(1 − p_g) over the groups that say present — more evidence can only raise it, never lower it
   absent   the number of views that saw the cell empty (with nothing of the same view saying present there)
 Decision, once:
-  add      not in the first shape, P ≥ EV_ADD and no view saw it empty, touching the shape or a piece of 3 cells or more
+  add      not in the first shape, P ≥ EV_ADD and no view saw it empty — nor on any view's picture background (a
+           background pixel hides nothing) — touching the shape or a piece of 3 cells or more
   remove   in the first shape, seen empty by EV_REM_VIEWS (2) views or more and P = 0 and no view agreeing it is there
   else     unchanged — present and absent both is a conflict, left to the generator (recorded)
 Weights: an added cell outside a view's outline gets EV_UNSEEN_W (0.2) from that view — not seen there, not absence.
@@ -50,6 +51,8 @@ W_WIT = float(os.environ.get('EV_WIT_W', '0.5'))
 # (10-26) 0: the structure stage's cells are the structure's whole box (a glider's band: 2 046 of 32³) — voting with them
 # swelled the shape (+60 cells); its "structures the first shape lacks" are recorded as a check, not counted
 W_STRUCT = float(os.environ.get('EV_STRUCT_W', '0'))
+EV_THIN = float(os.environ.get('EV_THIN', '3'))
+SIL_TOL = int(os.environ.get('EV_SIL_TOL', '6'))      # px at 512: another view's outline widened before its background says empty      # px at 512 from the edge: 'should be there' needs ≥ 6 px wide
 G = 32
 WITNESSES = ('mapanything', 'da3', 'moge2')
 # EV_ONLY=<names> (diagnosis): only these providers speak — 3dgs, vggt, mapanything, da3, moge2
@@ -139,7 +142,11 @@ def votes(d_src, valid, dep, mv, pm, c2w, fov, tol):
     present (its surface where the shape has none or lies behind), agree, and seen-empty (the shape in front of it)."""
     inside = valid & pm & np.isfinite(d_src)
     agree = inside & mv & (np.abs(dep - d_src) <= tol)
-    should = inside & (~mv | (dep > d_src + tol))
+    # (10-26) "should be there" only where the surface is wider than a line: a part seen edge-on (a wing from the side)
+    # is a few pixels in the picture but long in depth — its depth slightly off laid cells in a row (the shuttle's,
+    # the biplane's thin rods after stage 4)
+    thick = ndimage.distance_transform_edt(inside) >= EV_THIN
+    should = inside & thick & (~mv | (dep > d_src + tol))
     empty = inside & mv & (dep < d_src - tol)
     out = {}
     for name, m in (('agree', agree), ('present', should)):
@@ -255,8 +262,23 @@ def main():
         groups_present.append(sg)
         rec['structures'] = dict(lacking=lacking, weight=W_STRUCT)
     P = 1 - np.prod([1 - g for g in groups_present], axis=0) if groups_present else np.zeros((G, G, G))
+    # a view's picture background is seen empty too — nothing hides a background pixel (10-26: the side's 3DGS laid
+    # cells beyond the wing tips, where the front picture shows background): a cell to add must fall on every other
+    # view's object (its outline widened by SIL_TOL px at 512 for the cameras' error)
+    cand = np.argwhere(~occ & (P >= T_ADD) & (empty_views == 0))
+    sil_empty = np.zeros((G, G, G), bool)
+    for f in real:
+        al = np.asarray(Image.open(os.path.join(vdir, f)).convert('RGBA'))[..., 3]
+        pm_ = ndimage.binary_dilation(np.asarray(Image.fromarray(al).resize((S, S), Image.NEAREST)) > 127, iterations=SIL_TOL)
+        if len(cand):
+            uv = project_cells(cand, np.array(frames[f]['transform_matrix']), fov).astype(int)
+            ok_ = (uv[:, 0] >= 0) & (uv[:, 0] < S) & (uv[:, 1] >= 0) & (uv[:, 1] < S)
+            on = np.zeros(len(cand), bool)
+            on[ok_] = pm_[uv[ok_, 1], uv[ok_, 0]]
+            sil_empty[tuple(cand[~on].T)] = True
+    rec['add_on_background'] = int(sil_empty.sum())
     # the decision, once
-    add = ~occ & (P >= T_ADD) & (empty_views == 0)
+    add = ~occ & (P >= T_ADD) & (empty_views == 0) & ~sil_empty
     lab, n = ndimage.label(add, structure=np.ones((3, 3, 3)))
     touch = ndimage.binary_dilation(occ, structure=np.ones((3, 3, 3)))
     keep = [i for i in range(1, n + 1) if (lab == i).sum() >= 3 or (touch & (lab == i)).any()]

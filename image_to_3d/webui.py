@@ -686,12 +686,14 @@ class H(BaseHTTPRequestHandler):
             if 'front' not in boxes:
                 return self.send(400, {'error': '정면은 켜져 있어야 합니다'})
             boxes['side_flip'] = bool(req.get('flip'))
+            if 'top' in boxes and req.get('top_rot') in (0, 90, 180, 270):
+                boxes['top_rot'] = int(req['top_rot'])         # (10-27: chosen in the page — make_asset turns the plan)
             json.dump(boxes, open(os.path.join(JOBS, jid, 'boxes.json'), 'w'), indent=1)
             label = (req.get('label') or j['label']).strip()
             sw = {k: bool(req.get('switches', {}).get(k, v[0])) for k, v in SWITCHES.items()}
             j.update(views=[dict(views[v['index']], role=v.get('role'), on=bool(v.get('on'))) for v in req.get('views', [])
                             if v['index'] in views],
-                     flip=bool(req.get('flip')), nose_ok=True, label=label, safe=re.sub(r'[^\w가-힣-]+', '_', label).strip('_')[:40] or 'asset',
+                     flip=bool(req.get('flip')), top_rot=boxes.get('top_rot'), nose_ok=True, label=label, safe=re.sub(r'[^\w가-힣-]+', '_', label).strip('_')[:40] or 'asset',
                      length=float(req['length']), quality=req.get('quality', 'low'), part='shape',
                      seed=int(req['seed']) if req.get('seed') not in (None, '') else None, switches=sw,
                      outdir=(req.get('outdir') or '').strip(), status='queued', error='', copied_to='', gpu=chosen_gpu(st),
@@ -719,6 +721,7 @@ button:disabled{opacity:.45;cursor:default}.w{width:100%}.row{display:flex;gap:6
 .tabs button.sel{color:var(--fg);border-bottom:2px solid var(--acc)}.pane{display:none;flex:1;min-height:0;overflow:auto;padding:10px}.pane.sel{display:block}table.ana{border-collapse:collapse;margin:6px 0;font-size:12px;width:100%}table.ana td,table.ana th{border:1px solid var(--line,#444);padding:3px 6px;text-align:left}
 #stage{position:relative;display:inline-block}#stage img{max-width:100%;display:block}
 .ask{border:1px solid #f59e0b;background:rgba(245,158,11,.08);border-radius:6px;padding:10px 12px;margin:-24px 0 12px}
+.ask button.on,.toprot button.on{outline:3px solid #ffd84a}.toprot{margin-top:8px}.toprot .opts{display:flex;gap:10px;flex-wrap:wrap;align-items:flex-end;margin-top:6px}.toprot figure{margin:0;text-align:center}
 .ask .opts{display:flex;gap:14px;flex-wrap:wrap;align-items:flex-end;margin-top:8px}.ask figure{margin:0;text-align:center}
 .ask canvas{display:block;border:2px solid #444;border-radius:4px;background:#111}.ask button canvas{cursor:pointer}
 .ask button{background:none;border:0;padding:0;color:inherit}.ask button:hover canvas{border-color:#f59e0b}.ask.done{border-color:#555;background:none;padding:6px 12px}
@@ -781,7 +784,7 @@ const SW={stages:['2~6단계','부품·관계·4~6단계 (세 시점 이상 시�
  fuse_vis:['가시성 3상태','한 시점 바깥·다른 시점 안 = 부재 아님(알 수 없음)'],seed_struct:['구조 보존 시드 선택','구조물을 많이 지킨 시드 우선'],mat_map:['재질 맵(색 기반)','부위별 거칠기·금속성, 모델 없음'],
  fuse:['시점별 가림 판정 융합','복셀마다 그 복셀을 보는 시점 위주로 특징을 합침 (끄면 Pixal3D 원래 방식, 모든 시점 평균)'],
  clean_memory:['작업 전후 메모리 비우기','WSL 파일 캐시 비우기 + 남은 프로세스 정리']};
-let J=[],sel=null,q='low',sw={},views=[],edited=null,shown='',sure=false;
+let J=[],sel=null,q='low',sw={},views=[],edited=null,shown='',sure=false,topRot=null;
 const od=$('#outdir');
 try{od.value=localStorage.getItem('outdir')||'';sw=JSON.parse(localStorage.getItem('switches')||'{}')}catch(e){}
 od.onchange=()=>{try{localStorage.setItem('outdir',od.value)}catch(e){}};
@@ -817,7 +820,7 @@ async function up(fs){if(!fs.length)return;
  for(const f of fs){$('#msg').textContent='시점 판별 중: '+f.name;thumb(URL.createObjectURL(f),f.name+' (판별 중)');
  const r=await fetch('/api/upload',{method:'POST',headers:{'X-Filename':encodeURIComponent(f.name)},body:f});const j=await r.json();
  await refresh();pick(j.id);} $('#msg').textContent='';}
-function pick(id){sel=id;const j=J.find(x=>x.id===id);if(!j)return;edited=null;if(j.imported){thumb('',(j.name||j.label)+' (불러온 glb)');views=[];$('#stage').className='';$('#stage').innerHTML='<div class="st">불러온 glb — 시점 그림 없음. 결과·형상 분석 탭에서 봅니다.</div>';$('#label').value=j.label||'';$('#length').value=j.length||'';drawJobs();buttons(j);result(j);show('ctabs','result');return;}if(j.sources)strip(j.sources.map((_,i)=>`/api/job/${j.id}/pic/${i}`),j.name||j.label);else thumb('/api/job/'+j.id+'/sheet',j.name||j.label);views=j.views.map(v=>({...v}));$('#flip').checked=!!j.flip;sure=false;
+function pick(id){sel=id;const j=J.find(x=>x.id===id);if(!j)return;edited=null;if(j.imported){thumb('',(j.name||j.label)+' (불러온 glb)');views=[];$('#stage').className='';$('#stage').innerHTML='<div class="st">불러온 glb — 시점 그림 없음. 결과·형상 분석 탭에서 봅니다.</div>';$('#label').value=j.label||'';$('#length').value=j.length||'';drawJobs();buttons(j);result(j);show('ctabs','result');return;}if(j.sources)strip(j.sources.map((_,i)=>`/api/job/${j.id}/pic/${i}`),j.name||j.label);else thumb('/api/job/'+j.id+'/sheet',j.name||j.label);views=j.views.map(v=>({...v}));$('#flip').checked=!!j.flip;sure=false;topRot=(j.top_rot??null);
  $('#label').value=j.label||'';$('#length').value=j.length||'';drawViews(j);drawJobs();
  buttons(j);
  if(j.shape_ok){result(j);show('ctabs','result')}else{show('ctabs','views')}}
@@ -856,11 +859,24 @@ function ask(j){const a=$('#ask');a.className='';a.innerHTML='';const miss=[];
  else if(sure&&sideView()){if(!miss.length)a.className='ask done';
   a.insertAdjacentHTML('beforeend',`${miss.length?'<br>':''}<span class="st">측면 방향 확정: ${$('#flip').checked?'좌우 뒤집기':'그린 그대로'} · </span><a href="#" id="reask">다시 고르기</a>`);
   $('#reask').onclick=e=>{e.preventDefault();sure=false;ask(j)}}
+ // the plan view's turn (10-27 user: a bear's top photo taken upside down, the 1:3 judgment unsure): optional — left
+ // at 자동 the judgment decides; a picture chosen is turned so and its camera kept at the rig. The rig's top camera
+ // sees the front at the bottom of the picture
+ const tv=views.find(v=>v.on&&v.role==='top');
+ if(tv&&!j.imported){a.insertAdjacentHTML('beforeend',`<div class="toprot"><span class="st">톱뷰 방향(선택): 앞(정면도에 보이는 쪽)이 <b>아래</b>에 오는 그림을 누르세요. 애매할 때만 — 그대로 두면 자동 판정.</span><div class="opts"></div></div>`);
+  const o=a.querySelector('.toprot .opts');
+  [[null,'자동'],[0,'그대로'],[90,'왼쪽 90°'],[180,'180°'],[270,'오른쪽 90°']].forEach(([k,t])=>{const b=document.createElement('button'),f=document.createElement('figure');
+   if(k!==null)f.append(cropRot(tv.box,k));f.insertAdjacentHTML('beforeend',`<figcaption>${t}</figcaption>`);b.append(f);if(topRot===k)b.className='on';
+   b.onclick=()=>{topRot=k;ask(j)};o.append(b)})}
  buttons(j)}
+// the box turned counter-clockwise by k degrees (prepare_views' ,rot<k>)
+function cropRot(box,k,h=96){const img=$('#sheet'),[x0,y0,x1,y1]=box,w=x1-x0,hh=y1-y0,s=h/Math.max(w,hh),c=document.createElement('canvas');
+ const sw_=k%180?hh*s:w*s,sh_=k%180?w*s:hh*s;c.width=Math.max(8,Math.round(sw_));c.height=Math.max(8,Math.round(sh_));const g=c.getContext('2d');
+ g.translate(c.width/2,c.height/2);g.rotate(-k*Math.PI/180);g.drawImage(img,x0,y0,w,hh,-w*s/2,-hh*s/2,w*s,hh*s);return c}
 $('#flip').onchange=()=>{sure=true;const j=J.find(x=>x.id===sel);if(j)ask(j)};
 window.onresize=()=>{const j=J.find(x=>x.id===sel);if(j)drawViews(j)};
 $('#go').onclick=async()=>{const j=J.find(x=>x.id===sel);if(!j)return;
- const body={views:views.map(v=>({index:v.index,role:v.role,on:v.on})),flip:$('#flip').checked,label:$('#label').value,length:+$('#length').value,
+ const body={views:views.map(v=>({index:v.index,role:v.role,on:v.on})),flip:$('#flip').checked,top_rot:topRot,label:$('#label').value,length:+$('#length').value,
   quality:q,seed:$('#seedfix').checked?$('#seed').value:'',outdir:od.value.trim(),switches:sw,mat_rough:($('#matRough')||{}).value||'',seed_pick:($('#seedPick')||{}).value||'',st_down:($('#stDown')||{}).value||''};
  const r=await fetch('/api/job/'+j.id+'/start',{method:'POST',body:JSON.stringify(body)});const o=await r.json();
  $('#msg').textContent=r.ok?'형상 생성을 대기열에 넣었습니다':o.error;refresh();};

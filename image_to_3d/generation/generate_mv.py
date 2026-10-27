@@ -374,10 +374,12 @@ class Fusion:
         from PIL import Image
         self.spec = spec
         self.occ_w = float(os.environ.get('FUSE_OCC', '0.05'))
-        # FUSE_VIS=1 (10-25, docs/PLAN_1025.md §3): "not seen" is not "absent". A voxel a view sees unhidden but just
-        # outside its outline (within VIS_BAND px of 1024 — the camera's and the drawing's error) while another view
-        # sees it unhidden INSIDE its outline is 'unknown' for that view, not absence: that view's weight there is
-        # VIS_UNK. Farther outside it stays absence evidence (a gap the drawing shows). Hidden voxels: FUSE_OCC as before
+        # FUSE_VIS=1 (10-25, docs/PLAN_1025.md §3; the ballot, 10-26): "not seen" is not "absent". A voxel a view sees
+        # unhidden but just outside its outline (within VIS_BAND px of 1024 — the camera's and the drawing's error) while
+        # another view sees it unhidden INSIDE its outline is 'unknown' for that view, not absence: that view's weight
+        # there is VIS_UNK. Farther outside, a view that alone says absent where another has the place inside is a
+        # conflict, also VIS_UNK (lone_ok: only where its axes are bounded by another view too); two views or more saying
+        # absent stay absence. Hidden voxels: FUSE_OCC as before
         self.vis = os.environ.get('FUSE_VIS', '0') == '1'
         self.vis_band = float(os.environ.get('VIS_BAND', '24'))
         self.vis_unk = float(os.environ.get('VIS_UNK', '0.2'))
@@ -421,6 +423,21 @@ class Fusion:
             else:
                 c = torch.tensor(np.load(p)['coords64']).long()
             self.proxy = self.from_index(c.float(), 64).cuda()
+
+    def lone_ok(self, v, V):
+        """Whether view v's lone "absent" may be read as a conflict: every world axis its outline bounds (those across its
+        line of sight) is bounded by another of the first V views too. From the views' cameras (transforms.json)."""
+        if not hasattr(self, '_fwd'):
+            import json as _j
+            import numpy as np
+            fr = {f['file_path']: f for f in _j.load(open(os.path.join(self.views_dir, 'transforms.json')))['frames']}
+            self._fwd = [-np.array(fr[f]['transform_matrix'])[:3, 2] if f in fr else None for f in self.files]
+        import numpy as np
+        if self._fwd[v] is None:
+            return False
+        bounds = lambda k: {a for a in range(3) if self._fwd[k] is not None and abs(self._fwd[k][a]) < 0.5}
+        others = set().union(*[bounds(k) for k in range(V) if k != v]) if V > 1 else set()
+        return bounds(v) <= others
 
     def ballot_picture(self, path, P2, ins, unks, res, R):
         import numpy as np
@@ -522,20 +539,30 @@ class Fusion:
                 self.dist = torch.tensor(np.stack([ndi.distance_transform_edt(~m.cpu().numpy()) for m in self.masks]),
                                          dtype=torch.float32, device='cuda')
             H_, W_ = self.masks.shape[1:]
-            ins, dout = [], []
+            ins, dout, inall = [], [], []
             for v in range(V):
                 p2, ok, hid = P2[v]
                 x = (p2[:, 0] * W_ / res).long().clamp(0, W_ - 1)
                 y = (p2[:, 1] * H_ / res).long().clamp(0, H_ - 1)
                 seen = ok & ~hid                                        # unhidden in this view
                 ins.append(seen & self.masks[v, y, x])
+                inall.append(ok & self.masks[v, y, x])                  # inside its outline, hidden or not
                 dout.append(torch.where(seen, self.dist[v, y, x] * 1024 / W_, torch.full_like(p2[:, 0], 1e9)))
-            ins = torch.stack(ins)
+            ins, inall = torch.stack(ins), torch.stack(inall)
+            # (10-26, the ballot) a lone "absent": one view alone has the place outside its outline (seen, past the band)
+            # while another view has it inside — a conflict, not an absence, when the axes that view's outline bounds
+            # are bounded by another view too (lone_ok). A view that alone bounds an axis (a sheet with no plan: the
+            # side alone bounds the length) keeps its word — else one view's extrusion would stand unchecked
+            outside = torch.stack([(dout[v] > self.vis_band) & (dout[v] < 1e8) for v in range(V)])
+            n_out = outside.sum(0)
             unk_share = []
             unks = []
             for v in range(V):
                 elsewhere = (ins.sum(0) - ins[v].float()) > 0
                 unk = elsewhere & (dout[v] > 0) & (dout[v] <= self.vis_band)
+                if self.lone_ok(v, V):
+                    others_in = (inall.sum(0) - inall[v].float()) > 0
+                    unk = unk | (outside[v] & (n_out == 1) & others_in)
                 Wt[v] = torch.where(unk, Wt[v] * self.vis_unk, Wt[v])
                 unk_share.append(round(float(unk.float().mean()), 4))
                 unks.append(unk)
@@ -893,6 +920,41 @@ def install_seed_pick(pipe, seed):
     pipe.sample_sparse_structure = picked
 
 
+def keyed_normal(coords, C, salt):
+    """Standard normal noise [N, C] fixed by each voxel's coordinates (and salt), not by the RNG's state: the same voxel
+    draws the same noise whatever else is in the structure (splitmix64 + Box–Muller, numpy uint64 wraps by definition)."""
+    import numpy as np
+    k = coords.detach().cpu().numpy().astype(np.uint64)
+    key = ((k[:, 0] * np.uint64(4096) + k[:, 1]) * np.uint64(4096) + k[:, 2]) * np.uint64(4096) + k[:, 3]
+    x = key[:, None] * np.uint64(2 * C) + np.arange(2 * C, dtype=np.uint64)[None] + np.uint64(salt * 0xD1B54A32D192ED03 % 2 ** 64)
+    x = x + np.uint64(0x9E3779B97F4A7C15)
+    x = (x ^ (x >> np.uint64(30))) * np.uint64(0xBF58476D1CE4E5B9)
+    x = (x ^ (x >> np.uint64(27))) * np.uint64(0x94D049BB133111EB)
+    x = x ^ (x >> np.uint64(31))
+    u = ((x >> np.uint64(11)).astype(np.float64) + 0.5) / 2.0 ** 53
+    return np.sqrt(-2 * np.log(u[:, :C])) * np.cos(2 * np.pi * u[:, C:])
+
+
+def install_keyed_noise(pipe, seed):
+    """KEYED_NOISE (default 1; 10-27 user report): the shape latents' starting noise keyed by voxel (keyed_normal), per
+    flow model. The second pass (stage 4, SS_COORDS) skips the structure sampling, so with the RNG's noise every voxel
+    drew new noise and the whole shape was made anew — holes on the ship's and the car's sides, the biplane's loose
+    piece made solid, where the integration changed nothing. Keyed, the voxels both passes share start alike."""
+    if os.environ.get('KEYED_NOISE', '1') != '1':
+        return
+    import zlib
+    smp = pipe.shape_slat_sampler
+    orig = smp.sample
+
+    def sample(model, noise, *args, **kwargs):
+        name = next((k for k, m in pipe.models.items() if m is model), 'shape')
+        z = keyed_normal(noise.coords, noise.feats.shape[1], seed * 1000003 + zlib.crc32(name.encode()))
+        noise = noise.replace(feats=torch.as_tensor(z, dtype=noise.feats.dtype, device=noise.feats.device))
+        return orig(model, noise, *args, **kwargs)
+
+    smp.sample = sample
+
+
 def run_low(pipe, views, seed, ss_params, shape_params):
     """The cascade's first half only: sparse structure 32³ → 512 shape on it, decoded at 512, no texture. Whether the
     views were put together right shows here already (where parts are and whether they are there); the 1024 stage and
@@ -954,6 +1016,7 @@ def main():
         from image_to_3d.generation import decoder_chunks
         decoder_chunks.apply()
     install_seed_pick(pipe, seed)
+    install_keyed_noise(pipe, seed)
     stages = []
     for name in dir(pipe):
         if name.startswith(('sample_', 'decode_', 'get_proj_cond')) and callable(getattr(pipe, name)):

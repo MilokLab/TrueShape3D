@@ -59,9 +59,15 @@ def cut(sheet: Image.Image, box: str):
     crop = sheet.crop((x0, y0, x1, y1))
     from image_to_3d.views import mask as M
     m, info = cached_mask(crop, M)
-    if len(parts) > 4 and parts[4] == 'flip':
+    if 'flip' in parts[4:]:
         crop = crop.transpose(Image.Transpose.FLIP_LEFT_RIGHT)
         m = m[:, ::-1]                        # the flipped panel's mask = the panel's mask flipped (one run, exact mirror)
+    # ",rot90" / ",rot180" / ",rot270": turned counter-clockwise (10-27 user: the plan view's turn chosen in the web page
+    # where the 1:3 judgment is unsure — a bear's top photo taken upside down)
+    rot = next((int(p_[3:]) for p_ in parts[4:] if p_ in ('rot90', 'rot180', 'rot270')), 0)
+    if rot:
+        crop = crop.transpose({90: Image.Transpose.ROTATE_90, 180: Image.Transpose.ROTATE_180, 270: Image.Transpose.ROTATE_270}[rot])
+        m = np.rot90(m, rot // 90)
     a = np.asarray(crop.convert('RGB')).astype(np.float32)
     al = np.asarray(crop.convert('RGBA'))[..., 3] if info.get('source') == 'alpha' else None
     alpha = np.where(m, al if al is not None else 255, 0).astype(np.uint8)

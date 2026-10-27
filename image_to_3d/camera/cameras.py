@@ -825,13 +825,20 @@ def choose_1v3(rows, ids, table):
     judged = ids[1:]
     for r in rows:
         t = r['turn_ids']
-        margins = {}
+        margins, axis_m = {}, {}
         for v in judged:
             mine = table[tuple(t[i] for i in ids)][v][0]
             alt = [table[tuple((rr if i == v else t[i]) for i in ids)][v][0] for rr in (0.0, 90.0, 180.0, 270.0) if rr != t[v]]
             alt = [a for a in alt if a is not None]
             margins[v] = round(mine - max(alt), 4) if mine is not None and alt else None
+            # (10-26) the axis alone: against the two turns a quarter away (its half-turn partner left out) — a plan's
+            # nose-left or nose-right can stay unsure while which way its length lies is not (the ship: 90° 0.824,
+            # 270° 0.821, 0° nowhere near)
+            perp = [table[tuple((rr if i == v else t[i]) for i in ids)][v][0] for rr in ((t[v] + 90) % 360, (t[v] + 270) % 360)]
+            perp = [a for a in perp if a is not None]
+            axis_m[v] = round(mine - max(perp), 4) if mine is not None and perp else None
         r['margins'] = margins
+        r['axis_margins'] = axis_m
         r['stands'] = all(m is not None and m > 0 for m in margins.values())
     best_coh = max(r['coherence'] for r in rows)
     ok = [r for r in rows if r['score'] is not None and r['coherence'] >= best_coh - drop]
@@ -1053,13 +1060,27 @@ def fit_coherent(vdir, odir, ids=None):
             held = {}
             for v in ids[1:]:
                 m_v = chosen['margins'].get(v)
+                a_v = (chosen.get('axis_margins') or {}).get(v)
+                # a quarter turn whose axis is clear stays even when its half-turn is not (10-26: the ship's plan was
+                # held at the rig — its length laid across — though every judged combination put it at 90° or 270°)
+                if turn[v] in (90.0, 270.0) and a_v is not None and a_v >= info['tie']:
+                    continue
                 if turn[v] != 0.0 and (info['unsure'] or m_v is None or m_v < info['tie']):
                     held[_role(views, v)] = turn[v]
                     turn[v] = 0.0
             if held:
                 print(f'[cameras] quarter turns without evidence held at the rig: {held} (margins below {info["tie"]})', flush=True)
             info['held_at_rig'] = held
-        keep = lambda r: {k: ({_role(views, v): x for v, x in val.items()} if k in ('per_view', 'parts', 'margins') else val)
+        # CAM_FIXED (10-27): views whose turn the person chose in the web page (the picture already turned) — kept at
+        # the rig whatever the judgment says
+        fixed = [x for x in os.environ.get('CAM_FIXED', '').split(',') if x]
+        for v in ids[1:]:
+            if views[v]['frame']['file_path'] in fixed:
+                info.setdefault('fixed_by_person', {})[_role(views, v)] = turn[v]
+                turn[v] = 0.0
+        if info.get('fixed_by_person'):
+            print(f'[cameras] turns chosen by the person, kept at the rig (judged: {info["fixed_by_person"]})', flush=True)
+        keep = lambda r: {k: ({_role(views, v): x for v, x in val.items()} if k in ('per_view', 'parts', 'margins', 'axis_margins') else val)
                           for k, val in r.items() if k != 'turn_ids'}
         plan_turn = dict(chosen={**chosen['turns'], **{_role(views, v): turn[v] for v in ids}}, judged=chosen['turns'], **{k: v for k, v in keep(chosen).items() if k != 'turns'}, **info,
                          best=[keep(r) for r in rows[:10]])

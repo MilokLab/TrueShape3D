@@ -127,23 +127,40 @@ def weight_files():
         'parts': hf('facebook--sam3', 'model.safetensors'),
         'stage4': shape + dino,
         'texture': nat('slat_flow_imgshape2tex_dit_1_3B_1024_bf16_mv', 'tex_dec_next_dc_f16c32_fp16', 'shape_dec_next_dc_f16c32_fp16') + dino,
+        'splat': sorted(f for f in glob.glob(f'{paths.TRIPOSPLAT}/ckpts/*/*') if os.path.isfile(f)),
     }
 
 
 _PREFETCHED = set()
-PREFETCH_AT = {'cameras': 'witness', 'qem': 'texture'}     # step running → the step whose weights are read meanwhile
+PREFETCH_AT = {'cameras': 'witness', 'qem': 'texture', 'generate': 'splat'}     # step running → the step whose weights are read meanwhile
+# (10-27) the read waits for this line in the log: TripoSplat's weights only once the first pass has loaded its last model,
+# so the read falls in its sampling, not beside its own loads (the TripoSplat load was 24–30 s from the disk)
+PREFETCH_WAIT = {'generate': '[load] slat_flow_img2shape_dit_1_3B_1024'}
 
 
-def prefetch(files):
+def prefetch(files, wait=None):
     """Read the files into the page cache in the background (a sequential read, 16 MB at a time) — each only while the
-    memory available exceeds its size by 4 GB, so a 16 GB machine does not push out what is in use. PREFETCH=0: off."""
+    memory available exceeds its size by 4 GB, so a 16 GB machine does not push out what is in use. PREFETCH=0: off.
+    wait = (log, line): start once the line appears in the log once more than now (at most 10 minutes)."""
     if os.environ.get('PREFETCH', '1') != '1':
         return
     todo = [f for f in files if f not in _PREFETCHED and os.path.exists(f)]
     _PREFETCHED.update(todo)
 
+    def seen():
+        try:
+            with open(wait[0], encoding='utf-8', errors='ignore') as fh:
+                return fh.read().count(wait[1])
+        except OSError:
+            return 0
+
+    n0 = seen() if wait else 0
+
     def read():
         import psutil
+        t0 = time.time()
+        while wait and seen() <= n0 and time.time() - t0 < 600:
+            time.sleep(2)
         for f in todo:
             try:
                 if psutil.virtual_memory().available < os.path.getsize(f) + (4 << 30):
@@ -359,14 +376,16 @@ def main():
         if name not in todo:
             return
         # (10-19: no drop before generate / stage4 any more — their weights are read in ahead, see prefetch)
-        if name in ('cameras', 'splat', 'solidify', 'qem'):
+        # (10-27: none before splat any more — the first pass's weights stay for stage 4's second pass, TripoSplat's
+        # are read in during the first pass)
+        if name in ('cameras', 'solidify', 'qem'):
             drop_caches(log)
         # read ahead only where the disk is otherwise idle (10-19, measured on the green owl: the disk is what the
         # loads wait on, so reading ahead beside another step's own loads only moved the wait — the views step 17 →
         # 53 s, the witnesses 168 → 224 s): the witnesses' weights while the cameras step computes (VGGT's load 25 →
         # 10 s, MapAnything's 39 → 25 s), the texture's while Blender decimates (texture 54 → 41 s)
         if name in PREFETCH_AT and PREFETCH_AT[name] in todo:
-            prefetch(wf[PREFETCH_AT[name]])
+            prefetch(wf[PREFETCH_AT[name]], (log, PREFETCH_WAIT[name]) if name in PREFETCH_WAIT else None)
         t = time.time()
         print(f'[make_asset] {name} …', flush=True)
         meter = Meter()
@@ -385,6 +404,7 @@ def main():
             b = json.load(open(a.boxes))
             json.dump({'views': {k: b[k] for k in ('front', 'side', 'rear', 'side_mirror', 'top') if k in b},
                        'side_flip': b.get('side_flip', False), 'mirror_flip': b.get('mirror_flip', False), 'by_hand': True,
+                       **({'top_rot': int(b['top_rot'])} if b.get('top_rot') is not None else {}),
                        **({'files': b['files']} if b.get('files') else {})},
                       open(P('panels.json'), 'w'), indent=1)
         else:
@@ -408,7 +428,10 @@ def main():
             mir = next((r for r in pj.get('regions', []) if r.get('kind') == 'side_mirror'), {})
             args.append('left=' + box(v['side_mirror'], pj.get('mirror_flip', not mir.get('bow_right', not pj['side_flip'])), 'side_mirror'))
         if 'top' in v and a.top and a.max_views > 2:
-            args.append('top=' + box(v['top'], False, 'top'))
+            # (10-27) a turn chosen by the person (top_rot, counter-clockwise; the page shows the plan with the front
+            # down, as the rig's top camera sees it): the picture turned, its camera then kept at the rig (CAM_FIXED)
+            tr = pj.get('top_rot')
+            args.append('top=' + box(v['top'], False, 'top') + (f',rot{tr}' if tr else ''))
         if os.path.isdir(P('views')):
             shutil.rmtree(P('views'))
         run([PY, *M('prepare_views'), a.sheet, P('views')] + args, log,
@@ -427,6 +450,8 @@ def main():
         if a.cameras == 'rig' or n_real(P('views')) < 2:
             return
         env = {}
+        if json.load(open(P('panels.json'))).get('top_rot') is not None:
+            env['CAM_FIXED'] = 'view04_top.png'
         # (10-26 user: VGGT for depth only — its cameras are used nowhere) the 3D vision model's camera reading that
         # seeded the small-turn fit (--stages 0) was taken out; --view-geo is kept as an argument and ignored
         if a.cameras == 'shape':
@@ -684,10 +709,27 @@ def main():
         os.makedirs(os.path.join(w, 'single'), exist_ok=True)
         todo_ = [f for f in json.load(open(os.path.join(VD(), 'views.json')))['real']
                  if not os.path.exists(os.path.join(w, 'single', f[:-4] + '_geo.npz'))]
+        vggt, err = None, []
         if todo_:
             # each view on its own (as before), the model loaded once for all of them
-            run([GEO_PY, *M('geo_cameras'), 'vggt', VD(), '--each', os.path.join(w, 'single')] + todo_, log,
-                env={'DEVICE': os.environ.get('GEO_DEVICE', 'cpu')})
+            cmd = [GEO_PY, *M('geo_cameras'), 'vggt', VD(), '--each', os.path.join(w, 'single')] + todo_
+            genv = {'DEVICE': os.environ.get('GEO_DEVICE', 'cpu')}
+            import psutil
+            # (10-27 optimisation) VGGT on the CPU beside the GPU witnesses — only with WITNESS_OVERLAP_GB (32) of RAM
+            # or more (VGGT ~5 GB beside a GPU model's process; a 16 GB machine runs them one after another as before)
+            if genv['DEVICE'] == 'cpu' and psutil.virtual_memory().total >= float(os.environ.get('WITNESS_OVERLAP_GB', 32)) * 2 ** 30 * 0.97:
+                import threading
+
+                def bg():
+                    try:
+                        run(cmd, os.path.join(w, 'vggt.log'), env=genv)
+                    except BaseException as e_:          # (SystemExit from run included)
+                        err.append(e_)
+                vggt = threading.Thread(target=bg)
+                vggt.start()
+                print(f'[make_asset] witness: VGGT on the CPU beside the GPU witnesses (its log {os.path.join(w, "vggt.log")})', flush=True)
+            else:
+                run(cmd, log, env=genv)
         # the models of one environment in one process, one after another (one on the GPU at a time)
         # (10-16, the front alone: DA3's multi-view pose alignment has nothing to align and raised) the multi-view
         # witnesses need two drawn views; one witness failing leaves the others — they vote, they do not decide
@@ -702,6 +744,10 @@ def main():
                 except SystemExit as e:
                     rec.setdefault('witness_failed', {})[m] = str(e)[:200]
                     print(f'[make_asset] witness {m} failed — left out ({str(e)[:100]})', flush=True)
+        if vggt is not None:
+            vggt.join()
+            if err:
+                raise err[0]
 
     def splat():
         """(--flow evidence) One TripoSplat 3DGS per drawn view, its view-facing patch as a depth map on that view's

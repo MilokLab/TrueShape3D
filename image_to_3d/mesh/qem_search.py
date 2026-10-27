@@ -192,15 +192,21 @@ def search_blender(ref, dense, out, voxel, t0):
         k = k if k < -0.2 else -1.0                      # (flat or rising: fall back to error ∝ 1 / count)
         return int(np.exp(x2 + (np.log(0.95) - y2) / k))
 
+    # (10-27 optimisation, docs/DESIGN_PLAN_1026.md §9 — fast-simplification measured 7–20× Blender's error at the same
+    # count, so the probes stay Blender's; fewer of them): the second count from the first probe by error ∝ 1 / count
+    # (was ×2 or ÷2 whatever the error), and the search ends at a passing probe already near the tolerance (its worst
+    # ≥ QEM_NEAR of it — at most ~1 / QEM_NEAR more faces than the bracket's 8 %) — 4 probes were 2–3
+    near = float(os.environ.get('QEM_NEAR', '0.85'))
     start = int(os.environ.get('QEM_START', 500_000))
     r = run(start)
-    run(start / 2 if r['pass'] else start * 2)
+    if not (r['pass'] and worst(r) >= near):
+        run(min(max(start * worst(r) / 0.95, start / 4), start * 4))
     for _ in range(int(os.environ.get('QEM_PROBES', 7)) - 2):
         passing = [t for t in seen if seen[t]['pass']]
         failing = [t for t in seen if not seen[t]['pass']]
         hi = min(passing) if passing else None
         lo = max([t for t in failing if hi is None or t < hi], default=None)
-        if hi is not None and (lo is None and hi <= 1000 or lo is not None and hi / lo <= 1.08):
+        if hi is not None and (lo is None and hi <= 1000 or lo is not None and hi / lo <= 1.08 or worst(seen[hi]) >= near):
             break
         t = nxt()
         if hi is not None:

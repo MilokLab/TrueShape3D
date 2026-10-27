@@ -46,7 +46,10 @@ from image_to_3d.parts import relations as RL  # noqa: E402
 
 ST_SYM = float(os.environ.get('ST_SYM', '0.8'))           # a drawing's mirror IoU at which it says 'symmetric'
 ST_PULL = float(os.environ.get('ST_PULL', '0.5'))         # the share of a gap a relation closes (a small correction)
-ST_FADE = float(os.environ.get('ST_FADE', '0.02'))        # a part's move fades to nothing over this near its border
+ST_FADE = float(os.environ.get('ST_FADE', '0.06'))        # a part's move fades to nothing over this near its border (at least;
+#                                                            10-26: twice the 32³ part cells, whose staircase border showed through at 0.02)
+ST_FADE_K = float(os.environ.get('ST_FADE_K', '5'))       # (10-26) and over at least this many times the move itself
+ST_SHEAR = float(os.environ.get('ST_SHEAR', '0.3'))       # (10-26) a move may shear a face's edges at most this much
 ST_FILL = float(os.environ.get('ST_FILL', '0.85'))        # a plate whose cells fill less of its outline has holes
 ST_TOL = float(os.environ.get('ST_TOL', '0.005'))         # the mirrored shape may lose this much mean IoU at most
 ST_EPS = float(os.environ.get('ST_EPS', '0.004'))         # the kept half reaches this far over the plane
@@ -234,47 +237,36 @@ def fill_evidence(V, F, keep, pv, fo, V2, F2, views_dir, sheets):
     return (any(x['held'] for x in vals) and not any(x['contra'] for x in vals)), verdict
 
 
-def fade_weights(V, P, part):
-    """1 inside the part's region, falling to 0 over ST_FADE toward the other parts (a move without a tear). The region:
-    the part's cells on a grid of ST_FADE / 2 (a cell is the part's by majority), small islands of other labels inside
-    it taken in; the distance is to the other parts' cells only — empty space does not count, so a thin plate moves
-    whole (10-20 user: a moved wing plate came out rippled — weights from the nearest other-part vertex left the
-    islands of other labels scattered over the wing, and a ring round each, in place)."""
+def fade_weights(V, P, part, width=None):
+    """1 inside the part's region, falling smoothly to 0 toward the other parts (a move without a tear). The region:
+    the part's cells (a cell is the part's by majority) — then blurred over the fade width (10-26: a hard distance on
+    those blocky cells, 0.02 wide for moves up to 0.02, sheared the surface into a staircase along the cells; now the
+    width is at least ST_FADE_K times the move and the falloff smooth)."""
     from scipy import ndimage
     m = P == part
     if not m.any() or m.all():
         return m.astype(float)
-    c = ST_FADE / 2
-    ij = np.floor((V - V.min(0)) / c).astype(np.int64) + 1
-    tot, own = np.zeros(ij.max(0) + 2, np.int32), np.zeros(ij.max(0) + 2, np.int32)
+    width = max(ST_FADE, width or 0.0)
+    c = width / 4
+    ij = np.floor((V - V.min(0)) / c).astype(np.int64) + 2
+    tot, own = np.zeros(ij.max(0) + 3, np.int32), np.zeros(ij.max(0) + 3, np.int32)
     np.add.at(tot, tuple(ij.T), 1)
     np.add.at(own, tuple(ij[m].T), 1)
     reg = ndimage.binary_closing((tot > 0) & (own * 2 >= tot), iterations=1) & (tot > 0)
     other = (tot > 0) & ~reg
-    d = ndimage.distance_transform_edt(~other) * c
-    w = np.where(reg[tuple(ij.T)], np.clip(d[tuple(ij.T)] / ST_FADE, 0, 1), 0.0)
-    return w
+    # (only the other parts pull the weight down — empty space does not, so a thin plate still moves whole)
+    w = ndimage.gaussian_filter(np.where(other, 0.0, 1.0) * 1.0, sigma=width / c / 2.5)
+    w = np.where(reg, w, 0.0)
+    w = ndimage.gaussian_filter(w, sigma=width / c / 5)
+    # read between the cells (trilinear): a cell's value taken whole jumped at every cell border — a staircase again
+    wv = ndimage.map_coordinates(w, ((V - V.min(0)) / c + 2 - 0.5).T, order=1, mode='nearest')
+    hi = float(np.percentile(wv[m], 95)) if m.any() else 1.0
+    return np.clip(wv / max(hi, 1e-6), 0, 1)
 
 
 def frame_xyz(fr):
     p0, rt, up, fw = (np.array(fr[k], float) for k in ('centre', 'right', 'up', 'forward'))
     return p0, rt, up, fw
-
-
-_PIECES = {}
-
-
-def connected_pieces(F, n):
-    """Each vertex's mesh-connected piece (cached per face array)."""
-    key = (id(F), len(F), n)
-    if key not in _PIECES:
-        from scipy.sparse import coo_matrix
-        from scipy.sparse.csgraph import connected_components
-        e = np.concatenate([F[:, [0, 1]], F[:, [1, 2]], F[:, [2, 0]]])
-        g = coo_matrix((np.ones(len(e), np.int8), (e[:, 0], e[:, 1])), shape=(n, n))
-        _PIECES.clear()
-        _PIECES[key] = connected_components(g, directed=False)[1]
-    return _PIECES[key]
 
 
 def main():
@@ -347,19 +339,24 @@ def main():
         ok = after['total'] > state['score']['total'] + 0.001 if strict else after['total'] >= state['score']['total'] - 0.001
         if os.environ.get('ZC_ACCEPT') == 'evidence':
             # (10-26, docs/DESIGN_PLAN_1026.md §4) the close-up comparison is a tool, not the judge: a step its own evidence
-            # proposed is kept; the score is recorded only — except a move that would tear a connected surface: a part
-            # moved inside one mesh-connected piece with the rest standing still sheared along the part's blocky (voxel)
-            # border into a staircase (the car's and the shuttle's stage 6, 10-26). Such a move is recorded, not made;
-            # a piece standing on its own moves whole
+            # proposed is kept; the score is recorded only — except a move that would shear the surface (the car's and
+            # the shuttle's staircase, 10-26: a part moved along its blocky border)
             ok = True
             if len(V2) == len(V):
-                moved = np.linalg.norm(V2 - V, axis=1) > 1e-7
-                if moved.any():
-                    comp = connected_pieces(F, len(V))
-                    torn = np.intersect1d(comp[moved], comp[~moved])
-                    if len(torn):
+                # a move is made when it bends the surface without shearing it: per face, how far its corners move
+                # apart against its longest edge (99.9th percentile) at most ST_SHEAR — the smooth fade above keeps
+                # ordinary moves well under it; a piece standing on its own moves whole (no shear at all)
+                dv = V2 - V
+                if np.abs(dv).max() > 1e-7:
+                    fd = dv[F]
+                    spread = np.maximum.reduce([np.linalg.norm(fd[:, a] - fd[:, b], axis=1) for a, b in ((0, 1), (1, 2), (2, 0))])
+                    fv = V[F]
+                    edge = np.maximum.reduce([np.linalg.norm(fv[:, a] - fv[:, b], axis=1) for a, b in ((0, 1), (1, 2), (2, 0))])
+                    shear = float(np.percentile(spread / np.maximum(edge, 1e-9), 99.9))
+                    info['shear'] = round(shear, 3)
+                    if shear > ST_SHEAR:
                         ok = False
-                        info['not_made'] = f'would tear {len(torn)} connected piece(s)'
+                        info['not_made'] = f'would shear the surface ({shear:.2f} > {ST_SHEAR})'
         rec['steps'].append(dict(step=name, accepted=bool(ok), score_before=state['score']['total'], score_after=after['total'], **info))
         print(f'[stage6] {name}: {info.get("summary", "")} — score {state["score"]["total"]} → {after["total"]} → {"kept" if ok else "reverted"}', flush=True)
         if ok:
@@ -373,7 +370,8 @@ def main():
 
     def moved_V(part, d, base=None):
         base = V if base is None else base
-        return base + fade_weights(V, P, part)[:, None] * from_o(cap(d))[None]
+        dd = cap(d)
+        return base + fade_weights(V, P, part, ST_FADE_K * float(np.linalg.norm(dd)))[:, None] * from_o(dd)[None]
 
     # 2a pairs (stage 3's mirror pairs of like size and shape): the gap to the partner's mirror image closed by
     # ST_PULL × e, split by support — symmetry as a small correction
@@ -437,7 +435,8 @@ def main():
             if abs(dh) < 0.004:
                 return None
             V2 = V.copy()
-            V2[:, 1] += fade_weights(V, P, p) * float(np.clip(ST_PULL * (1 - s_) * dh, -ST_CAP, ST_CAP))
+            dy_ = float(np.clip(ST_PULL * (1 - s_) * dh, -ST_CAP, ST_CAP))
+            V2[:, 1] += fade_weights(V, P, p, ST_FADE_K * abs(dy_)) * dy_
             return V2, F, P, dict(summary=f'{labels[p]["name"]} toward S{k:02d} height (dh {dh:.3f})')
         step(f'height {lab["name"]}', height_move)
 
@@ -612,10 +611,14 @@ def main():
         c = tri.mean(1)
         drop = np.zeros(len(F), bool)
         per = {}
+        # the ballot's rule (10-27 user report: the shuttle's front wheel, holes in the biplane's tail plate — cut on
+        # one view's word): a face is absent only where ST_FACECUT_VIEWS (2) views have nothing drawn at it; one view
+        # alone is no information
+        n_out = sum((~drawn_at(c, f_, c2w_)).astype(int) for f_, c2w_ in vl)
         for f_, c2w_ in vl:
             d = -np.asarray(c2w_)[:3, 2]
             d = np.array([d[0], d[2], -d[1]])
-            on = np.nonzero(np.abs(n @ d) >= 0.85)[0]
+            on = np.nonzero((np.abs(n @ d) >= 0.85) & (n_out >= int(os.environ.get('ST_FACECUT_VIEWS', '2'))))[0]
             if not len(on):
                 continue
             out_ = on[~drawn_at(c[on], f_, c2w_)]
@@ -640,6 +643,8 @@ def main():
     n /= np.maximum(np.linalg.norm(n, axis=1, keepdims=True), 1e-12)
     c = tri.mean(1)
     hz = np.abs(n[:, 1]) > 0.85
+    # (10-27 optimisation: the candidates took ~14 s on the shuttle even with the step skipped — the evidence flow skips it)
+    hz &= os.environ.get('ST_HIDDEN', '1') == '1' and not any('hidden plate'.startswith(k) for k in ST_SKIP)
     G = 0.01
     cell = np.floor(c[:, [0, 2]] / G).astype(int)
     slab = np.floor(c[:, 1] / G).astype(int)
