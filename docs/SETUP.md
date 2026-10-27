@@ -37,6 +37,7 @@
 | DA3-BASE | Hugging Face 캐시 | 0.5 GB | — |
 | MoGe-2 | Hugging Face 캐시 | 1.3 GB | — |
 | NAF, DINOv2 | torch 허브 캐시 | 1.2 GB | — |
+| TripoSplat (4단계 근거) | `runtime/src/TripoSplat/ckpts` | 3.6 GB | — |
 
 Hugging Face 캐시는 기본으로 `~/.cache/huggingface`입니다. 다른 디스크에 두려면 설치와 실행 모두에서 `HF_HOME`을
 지정하세요. 실행할 때는 모델을 오프라인으로 읽습니다(`HF_HUB_OFFLINE=1`). 받는 일은 설치 때만 합니다.

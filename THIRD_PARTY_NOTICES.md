@@ -22,7 +22,7 @@ This list is a summary, not legal advice: check the original license texts befor
 | [VGGT-1B-Commercial](https://huggingface.co/facebook/VGGT-1B-Commercial) | camera initialisation, depth witness | VGGT License (acceptable use policy) | gated; **not** the non-commercial VGGT-1B |
 | [MapAnything (apache)](https://huggingface.co/facebook/map-anything-apache) | depth witness | Apache-2.0 | |
 | [Depth Anything 3](https://huggingface.co/depth-anything) (DA3-BASE) | depth witnesses | Apache-2.0 | |
-| [TripoSplat](https://huggingface.co/VAST-AI/TripoSplat) | per-view 3DGS — stage 4's evidence | MIT | |
+| [TripoSplat](https://huggingface.co/VAST-AI/TripoSplat) | per-view 3DGS — stage 4's evidence | MIT | Its weight repository (`ckpts/`) also carries three models of other authors, each under its own license: the FLUX.2 autoencoder `vae/flux2-vae.safetensors` (Black Forest Labs — "released under Apache 2.0", github.com/black-forest-labs/flux2), DINOv3 ViT-H `clip_vision/dino_v3_vit_h.safetensors` (DINOv3 License, as the row above) and BiRefNet `background_removal/birefnet.safetensors` (MIT) |
 | [MoGe-2 ViT-L normal](https://huggingface.co/Ruicheng/moge-2-vitl-normal) | depth witness, side-view direction | MIT | |
 | [BiRefNet (general)](https://huggingface.co/ZhengPeng7/BiRefNet) | background removal | MIT | `trust_remote_code` files reviewed |
 | [NAF](https://github.com/valeoai/NAF) | feature upsampling inside Pixal3D | Apache-2.0 (its repository) | fetched by torch.hub |

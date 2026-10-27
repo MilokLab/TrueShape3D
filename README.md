@@ -7,8 +7,8 @@
 그림 한 장만 넣으면 보이지 않는 면은 생성 모델이 추측합니다.
 
 생성 모델([Pixal3D](https://github.com/TencentARC/Pixal3D)) 앞뒤에 그림을 읽는 단계가 붙어 있습니다. 시트에서 시점별
-그림과 카메라를 찾고, 시점들이 서로 동의하는 구조를 세운 뒤 생성하고, 생성된 형상을 원래 그림과 다시 대조해 부품 단위로
-고칩니다. 단계 설명은 [docs/OVERVIEW.md](docs/OVERVIEW.md)에 있습니다.
+그림과 카메라를 찾고, 깊이 증인과 시점별 TripoSplat 3DGS(그 시점을 향한 면 조각만)를 있음·없음·모름의 증거로 모아 한 곳에서만
+결정합니다(못 본 시점은 "없음"을 말하지 않음). 그 뒤 원래 그림과 대조해 디테일을 고치고 정렬합니다. 단계 설명은 [docs/OVERVIEW.md](docs/OVERVIEW.md)에 있습니다.
 
 *English summary at the end.*
 
@@ -19,7 +19,7 @@
 | OS | Linux x86_64, 또는 Windows 10/11의 WSL2 (검증: WSL2 Ubuntu 22.04) |
 | GPU | NVIDIA RTX 30 시리즈 이상, VRAM 8 GB 이상 (검증: RTX 3060 Ti 8 GB). FlashAttention 2 때문에 20 시리즈 이하는 안 됩니다 |
 | RAM | 16 GB 이상 (32 GB 권장). 작업 중 최대 약 11 GB를 씁니다 |
-| 디스크 | 설치 후 약 55 GB, 설치 중 최대 약 61 GB, 작업 하나에 1 GB 안팎 |
+| 디스크 | 설치 후 약 59 GB, 설치 중 최대 약 65 GB(10-26 이전 실측 55·61 GB + TripoSplat 3.6 GB), 작업 하나에 1 GB 안팎 |
 | 프로그램 | git, gcc/g++ 11~13, Python 3.10(venv 포함), [Blender](https://www.blender.org/download/) (5.0에서 검증) |
 | 계정 | Hugging Face 계정. 승인이 필요한 모델 세 개를 받는 데 씁니다(아래 2번) |
 
@@ -46,7 +46,7 @@ cd TrueShape3D
 그다음 [Access Tokens](https://huggingface.co/settings/tokens)에서 **Read** 권한 토큰을 만들어 둡니다. 설치할 때
 환경변수로 넘기거나(`HF_TOKEN=hf_...`), 설치 뒤 `runtime/envs/main/bin/hf auth login`으로 로그인합니다.
 
-**3. 설치 스크립트** — 실행 환경 세 개, 외부 소스, CUDA 확장 빌드, 가중치 약 31 GB를 `runtime/`에 받습니다.
+**3. 설치 스크립트** — 실행 환경 세 개, 외부 소스, CUDA 확장 빌드, 가중치 약 34 GB를 `runtime/`에 받습니다.
 네트워크와 CPU에 따라 1~2시간 걸립니다. 중간에 실패하면 다시 실행하세요. 끝난 단계는 건너뜁니다.
 
 ```bash
@@ -101,6 +101,7 @@ RAM 최대 약 11 GB, 작업 폴더 1 GB 안팎. 1536까지 올라가는 물체�
 | `image_to_3d/views/` | 시트 읽기, 배경 제거(BiRefNet), 시점 그림 준비 |
 | `image_to_3d/camera/` | 카메라 정합, 깊이 증인(VGGT·MapAnything·Depth Anything 3·MoGe-2) |
 | `image_to_3d/structure/` | 시점 사이 구조 대응 |
+| `image_to_3d/evidence/` | 4단계 근거(시점별 TripoSplat 3DGS 면 조각)와 통합 결정 |
 | `image_to_3d/generation/` | Pixal3D 다중 시점 생성(8 GB용 메모리 절약) |
 | `image_to_3d/parts/`, `repair/` | 부품 나누기·관계, 원본 대조 수리 |
 | `image_to_3d/mesh/`, `blender/`, `output/` | 메시 마감, Blender 감축, 텍스처 굽기·검토 그림·형상 분석 |
@@ -129,10 +130,12 @@ A local generator that turns drawings — a turnaround sheet (front, side, rear 
 front view — into a 3D asset whose shape holds up: a textured mesh at real size (metres) with LODs, for games as well as
 3D printing and physics, plus a review picture and a shape analysis that shows how far the metadata a simulation
 computes with (mass properties, the collision boundary) stands from the visible mesh. Around the generative model
-(Pixal3D, multi-view) it reads the drawing: finds the views and their cameras, builds the structure the views agree on,
-generates, then checks the result against the drawing part by part. The web page is in Korean.
+(Pixal3D, multi-view) it reads the drawing: finds the views and their cameras, then gathers evidence — depth witnesses and
+one TripoSplat 3DGS per view, of which only the patch facing that view is kept — as present / absent / unknown, and
+decides in one place only (a view that did not see a spot never says it is absent). Then detail fixes and alignment
+against the drawing. The web page is in Korean.
 
-**Requirements:** Linux x86_64 or WSL2, NVIDIA RTX 30 series or newer with 8 GB+ VRAM, 16 GB+ RAM, about 55 GB of disk,
+**Requirements:** Linux x86_64 or WSL2, NVIDIA RTX 30 series or newer with 8 GB+ VRAM, 16 GB+ RAM, about 59 GB of disk,
 git, gcc/g++ 11–13, Python 3.10 with venv, Blender (tested with 5.0), and a Hugging Face account with access to
 `facebook/sam3`, `facebook/VGGT-1B-Commercial` and `facebook/dinov3-vitl16-pretrain-lvd1689m`.
 
