@@ -1,26 +1,22 @@
-"""Where each view was drawn from: the generated shape checked against the pictures, and the side view's camera fitted
-to them (runtime/envs/main/bin/python).
+"""Where each view was drawn from: the drawn views' cameras placed against each other, and a shape checked against the
+pictures (runtime/envs/main/bin/python).
 
-usage: cameras.py check <mesh.ply | raw.pt> <views_dir> [out.json]
-       cameras.py fit   <mesh.ply | raw.pt> <views_dir> <out_views_dir> [frame indices, default every real view but the main]
-       cameras.py coherent <views_dir> <out_views_dir> [frame indices]   (default in make_asset.py: no shape needed)
+usage: cameras.py coherent <views_dir> <out_views_dir> [frame indices]   (make_asset.py's cameras step)
+       cameras.py check <mesh.ply | raw.pt> <views_dir> [out.json]
+       cameras.py symmetry <views_dir> <out.json>     the drawings' own mirror symmetry (the post-process's mirror)
+       cameras.py hull <views_dir> <out.json>         the share of the unit cube inside the views' visual hull
 
 The generator (Pixal3D) is told where its cameras stand: the front straight ahead, the side exactly 90° round, both at
 eye level, 20° field of view. A turnaround sheet drawn by hand or by an image generator does not keep to that — a side
-"view" seen a little from above or from the front quarter — and the generator then puts each picture's features where
-the assumed rays go: parts doubled, a wing read as thick as the oblique view is tall (the da Vinci glider, the
-paraglider). Nothing measured it.
+"view" seen a little from above, a plan turned on the page — and the generator then puts each picture's features where
+the assumed rays go: parts doubled, a wing read as thick as the oblique view is tall.
 
-check  the shape seen through each view's camera against that view's picture: IoU of the silhouettes, the share of
-       the picture the shape leaves uncovered, and the share of the shape outside the picture (what it made up)
-fit    the camera of one view (the side) fitted to a shape made WITHOUT that view (the front alone: its depth comes from
-       the generator's learned prior, not from the camera being fitted): yaw / pitch / roll around the object, coarse
-       to fine, each candidate's silhouette framed to the picture's box (height and centre: how prepare_views.py framed
-       it) and scored by IoU. The views directory is copied with the fitted camera in transforms.json (Pixal3D takes a
-       camera per frame) and the picture re-framed to the box the fitted camera sees.
-       Feed-forward geometry models were tried for this first (geo_cameras.py, 2026-10-04): on these sheets VGGT
-       read a true 90° side as 67–70° and MASt3R from 16° to 67° (both read the near-orthographic drawings as
-       wide-angle photographs, 40–85° field of view), so their poses are not used as they come.
+coherent  each drawing's own tilt (prelevel), the quarter turns judged 1:3 (each view against the structure the other
+          views make together; a turn without margin held at the rig; a plan turn chosen by the person kept — CAM_FIXED),
+          the end views' pitch (view_pitch.py) — no small-angle silhouette fit (the structure first, 10-14; taken out
+          10-27) and no 3D vision model's cameras (10-26: VGGT for depth only)
+check     the shape seen through each view's camera against that view's picture: IoU of the silhouettes, the share of
+          the picture the shape leaves uncovered, and the share of the shape outside the picture (what it made up)
 """
 import itertools
 import json
@@ -163,111 +159,6 @@ def check(mesh, vdir, out=None, ids=None):
     print('[cameras] check ' + '; '.join(f'{r["view"]}: IoU {r["iou"]:.3f}, picture uncovered {r["uncovered"]:.1%}, '
                                         f'shape outside {r["made_up"]:.1%}' for r in res), flush=True)
     return res
-
-
-def fit_view(R, v, seeds=()):
-    """One view's camera fitted to the shape: (IoU at the rig camera, IoU fitted, yaw, pitch, roll). seeds: extra
-    starting offsets (yaw, pitch, roll) — a geometry model's reading of this view's camera."""
-    c2w0 = np.array(v['frame']['transform_matrix'])
-    fov = v['fov']
-    base = score(R, c2w0, fov, v['alpha'])[0]
-    # a plan's orientation on the sheet is unknown (nose up, down or to a side): its roll tried in quarter turns first
-    rolls = (0.0, 90.0, 180.0, 270.0) if 'top' in v['frame']['file_path'] else (0.0,)
-    starts = [(0.0, 0.0, r0) for r0 in rolls] + list(seeds)
-    best = max(((score(R, camera(c2w0, y, p, r), fov, v['alpha'])[0], y, p, r) for y, p, r in starts), key=lambda b: b[0])
-    for step, span in ((6.0, 30.0), (2.0, 6.0), (0.5, 2.0)):
-        _, y0, p0, r0 = best
-        for dy in np.arange(-span, span + 1e-6, step):
-            for dp in np.arange(-span, span + 1e-6, step):
-                for dr_ in np.arange(-min(span, 10), min(span, 10) + 1e-6, step):
-                    s, _ = score(R, camera(c2w0, y0 + dy, p0 + dp, r0 + dr_), fov, v['alpha'])
-                    if s > best[0]:
-                        best = (s, y0 + dy, p0 + dp, r0 + dr_)
-    return (base,) + best
-
-
-def model_check(vdir, files):
-    """A 3D vision model's own reading of the views (GEO=<geo_cameras.py json, its _geo.npz beside>): per view the
-    share of its points the other views see on their object (the least, both ways) and its camera relative to the
-    front. None without GEO."""
-    gj = os.environ.get('GEO')
-    if not gj or not os.path.exists(gj):
-        return None
-    import subprocess
-    from image_to_3d import step_env
-    subprocess.run([sys.executable, '-m', 'image_to_3d.camera.geo_eval', gj, gj[:-5]], check=True, env=step_env())
-    ev = json.load(open(gj[:-5] + '_eval.json'))
-    gm = json.load(open(gj))
-    names = ev['views']
-    out = {}
-    for k, f in enumerate(gm['views']):
-        n = names[k]
-        vals = [v for key, v in ev['consistency'].items() if key.startswith(n + '→') or key.endswith('→' + n)]
-        out[f] = dict(consistency=min(vals) if vals else None, yaw=gm['cameras'][k]['yaw'], pitch=gm['cameras'][k]['pitch'],
-                      roll=gm['cameras'][k]['roll'])
-    return out
-
-
-def fit(mesh, vdir, odir, ids=None):
-    """Every view but the main one fitted; the views copied to odir with the fitted cameras and re-framed pictures."""
-    V, F = load_mesh(mesh)
-    R = Renderer(V, F)
-    meta, views = load_views(vdir)
-    if os.path.abspath(odir) != os.path.abspath(vdir):
-        if os.path.isdir(odir):
-            shutil.rmtree(odir)
-        shutil.copytree(vdir, odir)
-    recs = {}
-    mc = model_check(vdir, [f['file_path'] for f in meta['frames']])
-    for idx in (ids if ids is not None else real_ids(vdir, meta)[1:]):
-        v = views[idx]
-        seeds = ()
-        m_ = (mc or {}).get(v['frame']['file_path'])
-        if m_:
-            # the model's camera (OpenCV, relative to the front) as an offset from this view's rig camera: its yaw
-            # beyond the rig's nominal azimuth and its pitch (sign: the model's pitch down = looking from above)
-            nominal = {'view01_azim090.png': -90.0, 'view02_azim180.png': 180.0, 'view03_azim270.png': 90.0}.get(v['frame']['file_path'])
-            if nominal is not None:
-                dy = (m_['yaw'] - nominal + 180) % 360 - 180
-                seeds = ((float(np.clip(dy, -30, 30)), float(np.clip(-m_['pitch'], -30, 30)), 0.0),)
-        base, s, yaw, pitch, roll = fit_view(R, v, seeds)
-        c2w0 = np.array(v['frame']['transform_matrix'])
-        c2w = camera(c2w0, yaw, pitch, roll)
-        meta['frames'][idx]['transform_matrix'] = c2w.tolist()
-        sil = R.silhouette(c2w, v['fov'])
-        p = os.path.join(odir, v['frame']['file_path'])
-        im = Image.open(os.path.join(vdir, v['frame']['file_path'])).convert('RGBA')
-        b, B = boxof(sil), boxof(v['alpha'])
-        _, (sc, tx, ty) = reframe(v['alpha'], B, b, R.S)
-        big = im.resize((round(im.width * sc), round(im.height * sc)), Image.Resampling.LANCZOS)
-        canvas = Image.new('RGBA', im.size, (0, 0, 0, 0))
-        canvas.paste(big, (round(tx), round(ty)))
-        canvas.save(p)
-        rec = dict(iou_rig=round(base, 4), iou_fit=round(s, 4), yaw=float(yaw), pitch=float(pitch), roll=float(roll),
-                   reframe=dict(scale=round(float(sc), 4), dx=round(float(tx), 1), dy=round(float(ty), 1)))
-        # does this view agree with the shape at all? Even at its best camera a view drawn of a different object
-        # (a tail drawn twice in one view, once in another) stays far from the front's shape: it is reported and,
-        # under MIN_IOU, left out of the generator's views — averaged in, it would put its parts in twice
-        rec['agrees'] = bool(s >= float(os.environ.get('MIN_IOU', 0.45)))
-        if m_:
-            # a second, independent witness: the 3D vision model's own consistency for this view. A view is left
-            # out only when both say it disagrees (the front-only shape's depth is the generator's guess)
-            rec['model_consistency'] = m_['consistency']
-            rec['agrees'] = rec['agrees'] or (m_['consistency'] is not None and m_['consistency'] >= 0.6)
-        recs[v['frame']['file_path']] = rec
-        print(f'[cameras] fit {v["frame"]["file_path"]}: IoU {base:.3f} (rig) → {s:.3f} at yaw {yaw:+.1f}°, '
-              f'pitch {pitch:+.1f}°, roll {roll:+.1f}°, picture ×{sc:.3f}', flush=True)
-    json.dump(meta, open(os.path.join(odir, 'transforms.json'), 'w'), indent=1)
-    # views that disagree are taken out of the generator's list ('real' in views.json), the front always kept
-    vj = json.load(open(os.path.join(odir, 'views.json')))
-    drop = [f for f, r in recs.items() if not r['agrees']]
-    if drop:
-        vj['real'] = [f for f in vj['real'] if f not in drop]
-        vj['dropped'] = {f: f'IoU {recs[f]["iou_fit"]:.3f} at its best camera' for f in drop}
-        json.dump(vj, open(os.path.join(odir, 'views.json'), 'w'), indent=1)
-        print(f'[cameras] left out (they disagree with the front view\'s shape): {vj["dropped"]}', flush=True)
-    json.dump(recs, open(os.path.join(odir, 'camera_fit.json'), 'w'), indent=1)
-    return recs
 
 
 # ---- silhouette coherence: the views judged by each other, no generated shape involved -----------------------------
@@ -990,7 +881,6 @@ def fit_coherent(vdir, odir, ids=None):
     cams = dict(c2w0)
     ang = {i: (0.0, 0.0, 0.0) for i in ids}
     base, base_v = H.coherence(cams, ids)
-    mc = model_check(vdir, [f['file_path'] for f in meta['frames']])
     # the views' quarter turns, each view against the structure the other three make together (one_vs_three; the
     # main), the features (joint_turns) and silhouette coherence assisting (choose_1v3) — then the small turns fitted
     plan_turn, plan_draw = None, None
@@ -1092,56 +982,10 @@ def fit_coherent(vdir, odir, ids=None):
         for i in (ids if CAM_PRELEVEL else ids[1:]):
             ang[i] = (0.0, 0.0, turn[i] + pre[i])
             cams[i] = camera(c2w0[i], *ang[i])
-    # CAM_FIT=0 (structure first, user 10-14): no small-angle silhouette fit — the drawings' disagreements are not
-    # absorbed into camera turns (they tilted the side 12° past its own drawn axis and split the generated body); each
+    # no small-angle silhouette fit (structure first, user 10-14; the CAM_FIT=1 fit taken out 10-27) — the drawings'
+    # disagreements are not absorbed into camera turns (they tilted the side 12° past its own drawn axis and split the generated body); each
     # view keeps its own drawn tilt (prelevel) and its 1:3 quarter turn, the structure stage (struct_stage.py) reads
     # what the views share and where they differ
-    band = {}
-    for rnd in range((3 if CAM_PRELEVEL else 2) if os.environ.get('CAM_FIT', '1') == '1' else 0):
-        for i in (ids if CAM_PRELEVEL else ids[1:]):
-            kind = 'front' if i == ids[0] else view_kind(views[i]['frame']['file_path'])
-            (by, bp, br), lam = CAM_LIMITS[kind]
-            q = turn[i] + pre[i]
-            n_c = constraining(c2w0, i, ids)
-            band[views[i]['frame']['file_path']] = dict(constraining=n_c, reference=CAM_NREF[kind],
-                                                        cost=None if n_c < 2 else round(lam * CAM_NREF[kind] / n_c, 5))
-            if n_c < 2:
-                continue                             # not fitted: the rig, the drawn tilt and the 1:3 quarter turn stay
-            lam = lam * CAM_NREF[kind] / n_c
-            if i in symv:
-                by, br = 0.0, 0.0                    # a symmetric drawing: yaw 0, its roll from the mirror axis; pitch left
-            starts = [ang[i]]
-            m_ = (mc or {}).get(views[i]['frame']['file_path'])
-            nominal = {'view01_azim090.png': -90.0, 'view02_azim180.png': 180.0, 'view03_azim270.png': 90.0}.get(views[i]['frame']['file_path'])
-            if m_ and nominal is not None and rnd == 0:
-                dy = (m_['yaw'] - nominal + 180) % 360 - 180
-                starts += [(float(np.clip(dy, -40, 40)), float(np.clip(-m_['pitch'], -40, 40)), q),
-                           (float(np.clip(-dy, -40, 40)), float(np.clip(m_['pitch'], -40, 40)), q)]
-
-            def clip(a_):
-                # within the view kind's bounds; the roll about the view's quarter turn
-                return (float(np.clip(a_[0], -by, by)), float(np.clip(a_[1], -bp, bp)), q + float(np.clip(a_[2] - q, -br, br)))
-
-            def sc(a_):
-                # many cameras keep two outlines coherent: a cost per degree of turning away from the drawn layout
-                # (CAM_LIMITS, scaled by the evidence above) — of the cameras that explain the views about as well, the
-                # smallest turn
-                cc = dict(cams)
-                cc[i] = camera(c2w0[i], *a_)
-                return H.coherence(cc, ids)[0] - lam * (abs(a_[0]) + abs(a_[1]) + abs(a_[2] - q))
-            starts = list(dict.fromkeys(clip(a_) for a_ in starts))
-            best = max(((sc(a_), a_) for a_ in starts), key=lambda t: t[0])
-            for step, span in ((8.0, 40.0), (3.0, 9.0), (1.0, 3.0), (0.5, 1.0)):
-                y0, p0, r0 = best[1]
-                for dy_ in np.arange(-span, span + 1e-6, step):
-                    for dp in np.arange(-span, span + 1e-6, step):
-                        for dr_ in np.arange(-min(span, 12), min(span, 12) + 1e-6, step):
-                            a_ = clip((y0 + dy_, p0 + dp, r0 + dr_))
-                            v_ = sc(a_)
-                            if v_ > best[0]:
-                                best = (v_, a_)
-            ang[i] = best[1]
-            cams[i] = camera(c2w0[i], *ang[i])
     # CAM_PITCH=1 (10-25, docs/PLAN_1025.md): each end view's pitch — a drawn front / rear seen from above — from the
     # extents (view_pitch.py: the side's outline through the end camera against the drawing's height / width with the
     # plan's width); where the evidence does not hold the view keeps the rig. The framing it needs (scale, shift) is put
@@ -1172,15 +1016,9 @@ def fit_coherent(vdir, odir, ids=None):
         meta['frames'][i]['transform_matrix'] = cams[i].tolist()
         y, p, r = ang[i]
         rec = dict(coherence_rig=round(base_v[k], 4), coherence_fit=round(fin_v[k], 4), yaw=float(y), pitch=float(p), roll=float(r))
-        m_ = (mc or {}).get(f)
-        if m_:
-            rec['model_consistency'] = m_['consistency']
-        # a view that, at its best camera, still carves the others away is drawn of another object (or so far off
-        # any camera that it cannot be placed): reported, and left out unless the 3D vision model vouches for it
-        # (CAM_FIT=0, structure first: no view is left out on one number — where it disagrees the structure stage turns
-        # it down in that place only)
-        rec['agrees'] = bool(k == 0 or os.environ.get('CAM_FIT', '1') == '0' or fin_v[k] >= float(os.environ.get('MIN_COHERENCE', 0.5))
-                             or (m_ is not None and m_['consistency'] is not None and m_['consistency'] >= 0.6))
+        # no view is left out on one number (structure first) — where it disagrees the structure stage and the ballot
+        # weigh it in that place only
+        rec['agrees'] = True
         recs[f] = rec
         print(f'[cameras] {f}: coherence {base_v[k]:.3f} (rig) → {fin_v[k]:.3f} at yaw {y:+.1f}°, pitch {p:+.1f}°, roll {r:+.1f}°'
               + ('' if rec['agrees'] else ' — disagrees'), flush=True)
@@ -1195,25 +1033,16 @@ def fit_coherent(vdir, odir, ids=None):
     if plan_turn is not None:
         # the check: the combinations judged again at the fitted cameras (the small turns kept, the quarter turns
         # varied) — recorded, not acted on
-        # (CAM_FIT=0, no small turns fitted: the cameras are the judged ones — judging them again only repeats it,
-        # 50–70 s; 10-18 optimisation)
-        if os.environ.get('CAM_FIT', '1') == '0':
-            info['after_fit'] = '맞춤 없음(CAM_FIT=0) — 판정한 카메라 그대로'
-            plan_turn['after_fit'] = dict(same=True, skipped='no small-turn fit')
-        else:
-            rows2, _, _, _, table2 = judge(base={i: (ang[i][0], ang[i][1], ang[i][2] - turn[i]) for i in ids}, feats=feats)
-            first2, _ = choose_1v3(rows2, ids, table2)
-            same = first2['turn_ids'] == chosen['turn_ids']
-            info['after_fit'] = (f'선택 {"같음" if same else "다름: " + str(first2["turns"])} (1:3 평균 {first2["score"]}, 시점별 여유 '
-                                 f'{ {_role(views, v): m for v, m in first2["margins"].items()} })')
-            plan_turn['after_fit'] = dict(same=bool(same), best=[keep(r) for r in rows2[:5]])
+        # (no small turns fitted: the cameras are the judged ones — judging them again only repeats it, 50–70 s; 10-18)
+        info['after_fit'] = '맞춤 없음 — 판정한 카메라 그대로'
+        plan_turn['after_fit'] = dict(same=True, skipped='no small-turn fit')
         plan_turn['timing'] = timing
         plan_turn['grid'] = dict(PLAN_PX=int(os.environ.get('PLAN_PX', '144')), PLAN_GRID=int(os.environ.get('PLAN_GRID', '24')))
         print(f'[cameras] check at the fitted cameras: {info["after_fit"]}', flush=True)
         picture_1v3(os.path.join(odir, 'plan_turn_1v3.png'), vdir, views, ids, rows, chosen, info, one_draw)
         plan_turn_picture(os.path.join(odir, 'plan_turn.png'), vdir, views, ids, rows, chosen, info, feats, plan_draw)
     json.dump(dict(views=recs, coherence_rig=round(base, 4), coherence_fit=round(fin, 4), plan_turn=plan_turn, prelevel=prelevel_rec,
-                   plan_abstained=abstained, fit_evidence=band or None, pitch=pitch_rec),
+                   plan_abstained=abstained, pitch=pitch_rec),
               open(os.path.join(odir, 'camera_fit.json'), 'w'), indent=1)
     print(f'[cameras] silhouette coherence {base:.3f} (rig) → {fin:.3f} (fitted)', flush=True)
     return recs
@@ -1225,8 +1054,6 @@ if __name__ == '__main__':
         check(sys.argv[2], sys.argv[3], sys.argv[4] if len(sys.argv) > 4 else None)
     elif mode == 'coherent':
         fit_coherent(sys.argv[2], sys.argv[3], [int(x) for x in sys.argv[4].split(',')] if len(sys.argv) > 4 else None)
-    elif mode == 'fit':
-        fit(sys.argv[2], sys.argv[3], sys.argv[4], [int(x) for x in sys.argv[5].split(',')] if len(sys.argv) > 5 else None)
     elif mode == 'symmetry':
         # symmetry <views dir> <out.json>: stage 6's symmetry evidence from the drawings alone (the views that show the
         # width — front, rear, plan — each measures its own mirror; a word stands when the others agree; strength 0

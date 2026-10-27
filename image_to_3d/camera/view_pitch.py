@@ -57,20 +57,6 @@ def camera_at(cam, pitch):
     return camera(cam[0], 0.0, pitch, 0.0), cam[1]
 
 
-def features(rgb, m, long_side=448):
-    """DINOv3 patches of a picture's object box: unit features, patch centres in picture px."""
-    from image_to_3d.views import panels
-    ys, xs = np.nonzero(m)
-    y0, y1, x0, x1 = ys.min(), ys.max() + 1, xs.min(), xs.max() + 1
-    h, w = y1 - y0, x1 - x0
-    sc = long_side / max(h, w)
-    size = (max(16, int(round(h * sc / 16)) * 16), max(16, int(round(w * sc / 16)) * 16))
-    f, cov = panels.grid_feats(rgb[y0:y1, x0:x1], m[y0:y1, x0:x1], size)
-    gh, gw = size[0] // 16, size[1] // 16
-    r, c = np.divmod(np.arange(gh * gw), gw)
-    uv = np.stack([x0 + (c + 0.5) * w / gw, y0 + (r + 0.5) * h / gh], 1)
-    on = cov >= 0.5
-    return f[on].numpy(), uv[on]
 
 
 def side_points(cams, side):
@@ -118,25 +104,6 @@ def extent_fit(cams, A, e, ratio, Ps):
                 sensitivity_deg=round(float(min(sens, 99.0)), 2), misfit=round(float(abs(h - want) / want), 4), aspect=round(float(Hf / Wf), 4), plan_ratio=round(ratio, 4))
 
 
-def match_check(cams, A, F, e, th, s, t):
-    """Diagnostic only (PITCH_MATCH=1): DINOv3 end ↔ side mutual matches near their prediction at the found camera
-    and at the rig, their median vertical error (px). 10-25: these matches did not pick a pitch on their own."""
-    fe, ue = F[e]
-    fs, us_ = F[SIDE]
-    sim = fe @ fs.T
-    Ps = rig.on_plane(cams[SIDE], us_[:, 0], us_[:, 1], 0, 0.0)
-    xe = rig.on_plane(cams[e], ue[:, 0], np.full(len(ue), S / 2), 1, 0.0)[:, 0]
-    out = {}
-    for name, (th_, s_, t_) in (('found', (th, s, t)), ('rig', (0.0, 1.0, 0.0))):
-        P = np.repeat(Ps[None], len(ue), 0)
-        P[..., 0] = xe[:, None]
-        uvp, _ = rig.project(camera_at(cams[e], th_), P.reshape(-1, 3))
-        vp = S / 2 + s_ * (uvp[:, 1].reshape(len(ue), len(us_)) - S / 2) + t_
-        sm = np.where(np.abs(vp - ue[:, 1:2]) < BAND, sim, -1)
-        a, b = sm.argmax(1), sm.argmax(0)
-        mut = (b[a] == np.arange(len(a))) & (sm.max(1) > 0.2)
-        out[name] = dict(n=int(mut.sum()), median_px=round(float(np.median(np.abs(vp[np.arange(len(a)), a] - ue[:, 1])[mut])), 2) if mut.any() else None)
-    return out
 
 
 def estimate(vdir, cams=None):
@@ -179,11 +146,6 @@ def estimate(vdir, cams=None):
         out[e] = r
     if len(ends) == 2 and not any(out[e]['abstained'] for e in ends):
         out['agreement_deg'] = round(abs(out[ends[0]]['pitch'] - out[ends[1]]['pitch']), 1)
-    if os.environ.get('PITCH_MATCH', '0') == '1':
-        F = {f: features(RGB[f], A[f]) for f in [SIDE, *ends]}
-        for e in ends:
-            r = out[e]
-            out[e]['matches'] = match_check(cams, A, F, e, r['pitch'], r.get('scale', 1.0), r.get('shift', 0.0))
     for e in ends:
         r = out[e]
         print(f'[pitch] {e}: ' + (f'pitch {r["pitch"]:+.1f}°, scale {r["scale"]:.3f}, shift {r["shift"]:+.1f} px (aspect {r["aspect"]}, '

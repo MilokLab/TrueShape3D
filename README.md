@@ -107,7 +107,7 @@ runtime/envs/main/bin/python -m image_to_3d.make_asset samples/biplane_4v_v2.png
 | `image_to_3d/parts/`, `repair/` | 부품 나누기·관계, 원본 대조 수리 |
 | `image_to_3d/mesh/`, `blender/`, `output/` | 메시 마감(면 줄이기, Blender 마무리), 텍스처 굽기·검토 그림·형상 분석 |
 | `docs/` | `OVERVIEW.md` 단계 설명, `STEPS.md` 단계별 모듈, `SETUP.md` 설치 상세 |
-| `tools/` | 가중치 변환(DINOv3·Pixal3D), 메모리 측정 |
+| `tools/` | 가중치 변환(DINOv3·Pixal3D) |
 | `samples/` | 입력 시트 예시 두 장 |
 
 ## 라이선스

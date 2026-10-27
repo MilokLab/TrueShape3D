@@ -191,67 +191,6 @@ def covered_by(Bs, P):
     return c[1] if len(Bs) >= 3 else c[0]                # 1:3 — all but one of three or more; else every one
 
 
-def umeyama(X, Y):
-    """Similarity (s, R, t) with Y ≈ s R X + t (least squares)."""
-    mx, my = X.mean(0), Y.mean(0)
-    Xc, Yc = X - mx, Y - my
-    U, D, Vt = np.linalg.svd(Yc.T @ Xc / len(X))
-    S_ = np.eye(3)
-    if np.linalg.det(U) * np.linalg.det(Vt) < 0:
-        S_[2, 2] = -1
-    R = U @ S_ @ Vt
-    s = np.trace(np.diag(D) @ S_) / Xc.var(0).sum()
-    return s, R, my - s * R @ mx
-
-
-class ModelGeo:
-    """A 3D vision model's points for the run's views (geo_cameras.py on views/*.png; LINE_GEO=<that json>), put into
-    the generator frame by a similarity fitted on the object pixels where the generated shape is hit (RANSAC)."""
-
-    def __init__(self, gj, views, bvh):
-        g = np.load(gj[:-5] + '_geo.npz')
-        self.pts, self.conf, self.mask = g['pts'], g['conf'], g['mask']
-        self.Wm = self.pts.shape[2]
-        X, Y = [], []
-        rng = np.random.default_rng(0)
-        for i, A in enumerate(views[:len(self.pts)]):
-            ys, xs = np.nonzero(self.mask[i])
-            if not len(ys):
-                continue
-            k = rng.choice(len(ys), min(4000, len(ys)), replace=False)
-            u, v = (xs[k] + 0.5) * S / self.Wm, (ys[k] + 0.5) * S / self.Wm
-            o, d = A.rays(u, v)
-            _, fid, dep = bvh.ray_trace(torch.tensor(o, dtype=torch.float32, device='cuda'), torch.tensor(d, dtype=torch.float32, device='cuda'))
-            dep = dep.cpu().numpy()
-            ok = np.isfinite(dep) & (dep < 50) & (fid.cpu().numpy() >= 0)
-            X.append(self.pts[i][ys[k][ok], xs[k][ok]])
-            Y.append(o[ok] + d[ok] * dep[ok, None])
-        X, Y = np.concatenate(X), np.concatenate(Y)
-        best, inl = None, None
-        for _ in range(300):
-            j = rng.choice(len(X), 4, replace=False)
-            try:
-                s, R, t = umeyama(X[j], Y[j])
-            except np.linalg.LinAlgError:
-                continue
-            e = np.linalg.norm(s * X @ R.T + t - Y, axis=1)
-            n = (e < 0.02).sum()
-            if best is None or n > best:
-                best, inl = n, e < 0.02
-        self.s, self.R, self.t = umeyama(X[inl], Y[inl])
-        self.fit_inliers = float(inl.mean())
-        e = np.linalg.norm(self.s * X @ self.R.T + self.t - Y, axis=1)
-        self.fit_err = float(np.median(e))
-
-    def point(self, i, u, v):
-        """The model's 3D point at 1024-frame pixel (u, v) of view i, in the generator frame (median of a 3×3)."""
-        x, y = int(u * self.Wm / S), int(v * self.Wm / S)
-        y0, y1, x0, x1 = max(0, y - 1), min(self.Wm, y + 2), max(0, x - 1), min(self.Wm, x + 2)
-        p = self.pts[i][y0:y1, x0:x1].reshape(-1, 3)
-        return self.s * self.R @ np.median(p, 0) + self.t
-
-
-
 def attach_floating(V, F, views, mpu, min_share=0.002, max_share=0.45):
     """Pieces of the mesh floating free of the body (a nose wheel whose strut the generator dropped): for each, the
     closest pair of points between it and the body; where every view shows object along that gap (the picture has
@@ -306,29 +245,13 @@ def attach_floating(V, F, views, mpu, min_share=0.002, max_share=0.45):
     return out
 
 
-def place(seg, A, B, bvh, n=24, geo=None, ai=None):
+def place(seg, A, B, bvh, n=24):
     """One picture piece of view A → a 3D piece (P0, P1, how) that the other views B agree with, or None."""
     x0, y0, x1, y1 = seg[:4]
     s = np.linspace(0, 1, n)
     u, v = A.to_px(x0 + (x1 - x0) * s, y0 + (y1 - y0) * s)
     o, d = A.rays(u, v)
-    ot, dt = torch.tensor(o, dtype=torch.float32, device='cuda'), torch.tensor(d, dtype=torch.float32, device='cuda')
-    pos, fid, dep = bvh.ray_trace(ot, dt)
-    dep = dep.cpu().numpy()
-    hit = np.isfinite(dep) & (dep < 50) & (fid.cpu().numpy() >= 0)
     best = None
-    if geo is not None:
-        # the model's depth at the two ends (a little inside them, where the line is surely under the pixel)
-        q0 = geo.point(ai, *A.to_px(x0 + (x1 - x0) * 0.08, y0 + (y1 - y0) * 0.08))
-        q1 = geo.point(ai, *A.to_px(x0 + (x1 - x0) * 0.92, y0 + (y1 - y0) * 0.92))
-        # back onto the rays through the ends (the picture fixes where they are seen; the model says how deep)
-        t0 = float(np.dot(q0 - o[0], d[0]))
-        t1 = float(np.dot(q1 - o[-1], d[-1]))
-        tt = t0 + (t1 - t0) * s
-        P = o + d * tt[:, None]
-        cov = float(covered_by(B, P))
-        if cov >= 0.6:
-            return (P[0], P[-1], 'model', cov)
     if best is None:
         # the shape's own (swollen) copy of the line: along each ray the depth where the ray passes closest to the
         # shape — a thin generated line is easily missed by the ray itself; kept where it passes within 4 voxels
@@ -407,22 +330,13 @@ def main():
     bvh = cumesh.cuBVH(torch.tensor(V, dtype=torch.float32, device='cuda'), torch.tensor(F, dtype=torch.int32, device='cuda'))
     for A in views:
         A.set_cover(V)
-    geo = None
-    if os.environ.get('LINE_GEO'):
-        geo = ModelGeo(os.environ['LINE_GEO'], views, bvh)
-        ok_fit = geo.fit_inliers >= 0.5 and geo.fit_err <= 0.02
-        print(f'[lines] model geometry {os.environ["LINE_GEO"]}: fitted to the shape, {geo.fit_inliers:.0%} inliers, '
-              f'median error {geo.fit_err:.4f} — ' + ('used' if ok_fit else 'NOT used: the model\'s cloud and the generated '
-              'shape disagree (one of them is wrong — the depths it would give cannot be trusted)'), flush=True)
-        if not ok_fit:
-            geo = None
     lines = []
     for a in range(len(views)):
         A, B = views[a], [views[b] for b in range(len(views)) if b != a]
         segs = pieces(A)
-        got = {'model': 0, 'shape': 0, 'search': 0, 'none': 0}
+        got = {'shape': 0, 'search': 0, 'none': 0}
         for seg in segs:
-            r = place(seg, A, B, bvh, geo=geo, ai=a)
+            r = place(seg, A, B, bvh)
             if r is None:
                 got['none'] += 1
                 continue
@@ -434,7 +348,7 @@ def main():
             w_units = w_px * A.scale / (S * 0.909)
             lines.append(dict(p0=r[0].tolist(), p1=r[1].tolist(), r=max(w_units / 2, MIN_R / mpu), rgb=seg[5],
                               view=names[a], how=r[2], cover=r[3]))
-        print(f'[lines] {names[a]}: {len(segs)} pieces → placed by the model {got["model"]}, from the shape {got["shape"]}, '
+        print(f'[lines] {names[a]}: {len(segs)} pieces → placed from the shape {got["shape"]}, '
               f'by search {got["search"]}, dropped {got["none"]}', flush=True)
     # one line seen in both views: kept once
     keep = []

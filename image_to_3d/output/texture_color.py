@@ -118,12 +118,6 @@ def _uv_raster(uv, faces, H, W):
     return dr, rast.flip(1), ft
 
 
-def used_mask(uv, faces, H, W):
-    """The texels the UV layout covers (bool [H, W], rows as the texture image)."""
-    _, rast, _ = _uv_raster(uv, faces, H, W)
-    return (rast[0, ..., 3] > 0).cpu().numpy()
-
-
 def gen_render(tex, uv, V_gen, F, c2w, fov, S):
     """The shape in the generator's own colours (tex, UV) under a view's camera at S² (rows top-down, as the view
     pictures) → (RGB float [S, S, 3], covered bool [S, S]). The camera as zoom_check.render."""

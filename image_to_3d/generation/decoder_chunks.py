@@ -112,33 +112,3 @@ def restore():
         suv.SparseConvNeXtBlock3d._forward = _orig.pop('cnx')
 
 
-@torch.no_grad()
-def compare(pipe, shape_slat, res):
-    """One shape latent decoded at res the official way and in pieces (in that order, the official one first: it may
-    run out of memory). → dict(voxels, faces, same coordinates, feature difference, memory peaks)."""
-    out = {}
-    for name, fn in (('official', restore), ('chunks', apply)):
-        fn()
-        torch.cuda.empty_cache()
-        torch.cuda.reset_peak_memory_stats()
-        try:
-            meshes, subs = pipe.decode_shape_slat(shape_slat, res)
-            m = meshes[0]
-            out[name] = dict(faces=int(m.faces.shape[0]), vertices=m.vertices.detach().float().cpu(),
-                             subs=[int(s.coords.shape[0]) for s in subs],
-                             peakGB=round(torch.cuda.max_memory_allocated() / 1e9, 2),
-                             reservedGB=round(torch.cuda.max_memory_reserved() / 1e9, 2))
-            del meshes, subs, m
-        except torch.OutOfMemoryError as e:
-            out[name] = dict(error='out of memory', peakGB=round(torch.cuda.max_memory_allocated() / 1e9, 2), detail=str(e)[:200])
-        except RuntimeError as e:
-            out[name] = dict(error=str(e)[:200], peakGB=round(torch.cuda.max_memory_allocated() / 1e9, 2))
-        torch.cuda.empty_cache()
-    a, b = out.get('official', {}), out.get('chunks', {})
-    if 'vertices' in a and 'vertices' in b:
-        va, vb = a['vertices'], b['vertices']
-        out['sameVertices'] = bool(va.shape == vb.shape and torch.equal(va, vb))
-        out['maxVertexDiff'] = float((va - vb).abs().max()) if va.shape == vb.shape else None
-    for k in ('official', 'chunks'):
-        out.get(k, {}).pop('vertices', None)
-    return out

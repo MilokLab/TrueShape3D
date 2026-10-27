@@ -130,28 +130,12 @@ def main():
         attrs = torch.cat([attrs[keep], attrs[keep]])          # (MIRROR=0: the volume as generated)
     ok = (coords[:, -3] >= 0) & (coords[:, -3] < g)
     coords, attrs = coords[ok].cuda(), attrs[ok].cuda()
-    added = __import__('os').environ.get('ADDED')
-    if added and __import__('os').path.exists(added):
-        # parts solidify.py filled in from the pictures (sails, a mast): the colour volume holds nothing there; their
-        # colours, read from the views, become voxels of their own (metallic 0, roughness 0.6, opaque)
-        z = np.load(added)
-        L = r['layout']
-        ci = torch.tensor(np.clip(np.floor((z['pos'] + 0.5) * g), 0, g - 1).astype(np.int64), device='cuda').to(coords.dtype)
-        av = torch.zeros(len(ci), attrs.shape[1], device='cuda', dtype=attrs.dtype)
-        av[:, L['base_color']] = torch.tensor(z['rgb'], device='cuda', dtype=attrs.dtype)
-        av[:, L['roughness']] = 0.6
-        av[:, L['alpha']] = 1.0
-        coords, attrs = torch.cat([coords, ci]), torch.cat([attrs, av])
-        coords, keep_i = np.unique(coords.cpu().numpy(), axis=0, return_index=True)
-        coords, attrs = torch.tensor(coords, device='cuda'), attrs[torch.tensor(keep_i, device='cuda')]
-        print(f'[bake] {len(ci):,} voxels coloured from the pictures (parts added by the silhouette edit)', flush=True)
     n0 = len(coords)
     coords, attrs = dilate(coords, attrs, g, int(__import__('os').environ.get('DILATE', 2)))
     print(f'[bake] colour volume {n0:,} → {len(coords):,} voxels (widened for a surface off the generated one)', flush=True)
     if os.environ.get('NO_BLACK', '1') == '1':
         coords, attrs, share = no_black(coords, attrs, g, V, F)
         print(f'[bake] surface reading only empty voxels: {share:.3f} → filled from the nearest held colour', flush=True)
-    L = r['layout']['base_color']
     f = torch.tensor(F, dtype=torch.int32)
     glb = o_voxel.postprocess.to_glb(
         vertices=v.cuda(), faces=f.cuda(), attr_volume=attrs, coords=coords,
@@ -168,9 +152,7 @@ def main():
         texI, share = TC.project(texI, uvs, np.asarray(glb.vertices), np.asarray(glb.faces), np.asarray(glb.vertex_normals),
                                  os.environ['VIEWS_DIR'], None)
         # (10-20: no colour match after the projection — texture_color.project calibrates the generator's colours on the
-        # texels the views see; TEX_FINAL_MATCH=1: the old whole-texture match, for comparing)
-        if os.environ.get('TEX_FINAL_MATCH', '0') == '1':
-            texI = TC.match(texI, TC.used_mask(uvs, np.asarray(glb.faces), Hh, Ww), os.environ['VIEWS_DIR'])
+        # texels the views see; the old whole-texture match taken out 10-27)
         glb.visual.material.baseColorTexture = Image.fromarray(np.concatenate([texI, rgba[..., 3:]], -1))
     # the normal map from the dense surface (NORMAL_HIGH: make_asset's dense_nr.ply, the generator frame; to_glb's
     # frame is (x, z, −y) of it) onto this mesh's UVs at the colour texture's size — normal_bake.py; NORMAL_MAP=0: none

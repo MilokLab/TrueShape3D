@@ -55,8 +55,7 @@ EV_THIN = float(os.environ.get('EV_THIN', '3'))
 SIL_TOL = int(os.environ.get('EV_SIL_TOL', '6'))      # px at 512: another view's outline widened before its background says empty      # px at 512 from the edge: 'should be there' needs ≥ 6 px wide
 G = 32
 WITNESSES = ('mapanything', 'da3', 'moge2')
-# EV_ONLY=<names> (diagnosis): only these providers speak — 3dgs, vggt, mapanything, da3, moge2
-ONLY = [x for x in os.environ.get('EV_ONLY', '').split(',') if x]
+ONLY = []                       # (every provider speaks)
 
 
 def fit_plane(r, xy, tol, rng):

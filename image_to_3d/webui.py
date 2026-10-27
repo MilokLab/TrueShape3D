@@ -38,22 +38,20 @@ os.makedirs(JOBS, exist_ok=True)
 LOCK = threading.Lock()
 RUNNING = {}                      # job id → Popen of its make_asset run
 STEPS = ['panels', 'views', 'cameras', 'witness', 'struct', 'generate', 'splat', 'integrate', 'regen', 'parts', 'relations',
-         'stage4', 'repair', 'shape', 'solidify', 'rails', 'qem', 'tubes', 'lines', 'sheet', 'analysis', 'texture', 'bake', 'lod']   # (make_asset's order)
+         'repair', 'shape', 'solidify', 'rails', 'qem', 'tubes', 'lines', 'sheet', 'analysis', 'texture', 'bake', 'lod']   # (make_asset's order)
 # (the shape part runs through the shape analysis — 10-25 user: it is part of the run; 'analysis' alone: older jobs' part)
 PARTS = {'shape': STEPS[:STEPS.index('analysis') + 1], 'texture': STEPS[STEPS.index('texture'):], 'analysis': ['analysis']}
 ANALYSIS = ('analysis.json', 'parts.glb', 'thickness.glb', 'seen.glb', 'boundary.glb', 'difference.glb', 'convex.glb',
             'volume.glb', 'mass.glb', 'com.glb')   # (shape_analysis.py's outputs)
 ROLES = ('front', 'side', 'rear', 'side_mirror', 'top')
-# the optional switches (settings tab): name → (default, what it sets)
+# the optional switches (settings tab): name → (default, what it sets). (10-27 user: what the pipeline always does is no
+# switch — stages 2–6, the plan view (its box on or off is the choice), the hull fusion, the pitch, the structure stage's
+# camera, the material map, the memory clean-up and the time lines always on; the GPU pre-reduction, the
+# visibility three-state (the ballot's rule), the structure seed score and the structure turn-down weight gone)
 SWITCHES = {
-    'stages': (True, 'arg --stages'), 'lines': (True, 'arg --lines'), 'top': (True, 'arg --top'),
-    'mirror': (True, 'arg --mirror'), 'fuse': (True, 'arg --fuse hull (off: none)'), 'rails': (False, 'arg --rails'), 'lod2': (False, 'flag --lod2'),
-    'review_pics': (True, 'env REVIEW_PICS'), 'qem_pre': (False, 'env QEM_PRE=1600000'), 'vggt_gpu': (False, 'env GEO_DEVICE=cuda'),
-    'sam3_batch': (True, 'env SAM3_BATCH=2 (off: 1)'), 'time_detail': (False, 'env TIME_DETAIL'),
-    'hf_online': (False, 'env HF_ONLINE'), 'clean_memory': (True, 'cache emptied before and after each job'),
-    # 10-25 (docs/PLAN_1025.md): off until the user's A/B — each one alone or together
-    'cam_pitch': (True, 'env CAM_PITCH=1'), 'struct_cam': (True, 'env STRUCT_CAM=1'), 'fuse_vis': (False, 'env FUSE_VIS=1'),
-    'seed_struct': (False, 'env SEED_SCORE=struct'), 'mat_map': (True, 'env MAT_MAP=1'),
+    'lines': (True, 'arg --lines'), 'mirror': (True, 'arg --mirror'), 'rails': (False, 'arg --rails'), 'lod2': (False, 'flag --lod2'),
+    'vggt_gpu': (False, 'env GEO_DEVICE=cuda'), 'sam3_batch': (True, 'env SAM3_BATCH=2 (off: 1)'),
+    'hf_online': (False, 'env HF_ONLINE'),
 }
 
 
@@ -261,10 +259,10 @@ def command(j):
         # the shape analysis tab: the geometry metadata of the final mesh (shape_analysis.py)
         return ([PY, *M('shape_analysis'), jd, '--density', str(float(j.get('density') or 1000))]), gpu_env(j.get('gpu'))
     cmd = [PY, *M('make_asset'), j['sheet'], jd, '--length', str(j['length']), '--quality', j['quality'],
-           '--boxes', os.path.join(jd, 'boxes.json'), '--stages', str(int(sw['stages'])), '--lines', str(int(sw['lines'])),
-           '--top', str(int(sw['top'])), '--mirror', str(int(sw['mirror'])), '--rails', str(int(sw['rails'])),
-           '--fuse', 'hull' if sw.get('fuse', True) else 'none']
-    if sw['lod2']:
+           '--boxes', os.path.join(jd, 'boxes.json'), '--stages', '1', '--lines', str(int(sw.get('lines', True))),
+           '--top', '1', '--mirror', str(int(sw.get('mirror', True))), '--rails', str(int(sw.get('rails', False))),
+           '--fuse', 'hull']
+    if sw.get('lod2'):
         cmd.append('--lod2')
     if j.get('seed') is not None:
         cmd += ['--seed', str(int(j['seed']))]
@@ -275,27 +273,15 @@ def command(j):
     if j.get('part') == 'shape':
         cmd += ['--until', 'analysis']
     # the texture's colours: make_asset's one texture line (projection registered + blended, then matched) — no choice (10-18)
-    env = {'REVIEW_PICS': str(int(sw['review_pics'])), 'SAM3_BATCH': '2' if sw['sam3_batch'] else '1'}
-    if sw.get('qem_pre'):
-        env['QEM_PRE'] = '1600000'
-    if sw['vggt_gpu']:
+    env = {'TIME_DETAIL': '1', 'SAM3_BATCH': '2' if sw.get('sam3_batch', True) else '1'}
+    if sw.get('vggt_gpu'):
         env['GEO_DEVICE'] = 'cuda'
-    if sw['time_detail']:
-        env['TIME_DETAIL'] = '1'
-    if sw['hf_online']:
+    if sw.get('hf_online'):
         env['HF_ONLINE'] = '1'
-    for k_, (e_, v_) in {'cam_pitch': ('CAM_PITCH', '1'), 'struct_cam': ('STRUCT_CAM', '1'), 'fuse_vis': ('FUSE_VIS', '1'),
-                         'seed_struct': ('SEED_SCORE', 'struct'), 'mat_map': ('MAT_MAP', '1')}.items():
-        if sw.get(k_):
-            env[e_] = v_
-        elif k_ in ('mat_map', 'cam_pitch', 'struct_cam'):
-            env[e_] = '0'                          # (on by default since 10-26: off only when switched off)
     if j.get('mat_rough') is not None:
         env['MAT_ROUGHNESS'] = str(j['mat_rough'])     # (the settings tab's 재질 거칠기: one value for the surface)
     if j.get('seed_pick') is not None:
         env['SEED_PICK'] = str(j['seed_pick'])         # (the settings tab's 시드 후보 수; a fixed seed turns the pick off in make_asset)
-    if j.get('st_down') is not None:
-        env['ST_DOWN'] = str(j['st_down'])             # (the settings tab's 어긋난 시점 가중치: the structure stage's 1:3 turn-down)
     env.update(gpu_env(j.get('gpu')))
     return cmd, env
 
@@ -347,7 +333,7 @@ def worker():
             time.sleep(2)
             continue
         jd = os.path.join(JOBS, nxt['id'])
-        clean = nxt['switches'].get('clean_memory', True)
+        clean = True                                   # (10-27: always — no switch)
         if clean:
             drop_caches()
         cmd, env = command(nxt)
@@ -381,21 +367,12 @@ def mat_rough(req):
 
 
 def seed_pick(req):
-    """The settings tab's 시드 후보 수 (1–5) from a request, None when empty or out of range (the generator's own)."""
+    """The settings tab's 시드 후보 수 (1–10) from a request, None when empty or out of range (the generator's own, 5)."""
     try:
         v = int(req.get('seed_pick'))
     except (TypeError, ValueError):
         return None
-    return v if 1 <= v <= 5 else None
-
-
-def st_down(req):
-    """The settings tab's 어긋난 시점 가중치 (0–1) from a request, None when empty or out of range (the generator's own)."""
-    try:
-        v = float(req.get('st_down'))
-    except (TypeError, ValueError):
-        return None
-    return v if 0.0 <= v <= 1.0 else None
+    return v if 1 <= v <= 10 else None
 
 
 def read_panels(jd, sheet, name='panels'):
@@ -697,7 +674,7 @@ class H(BaseHTTPRequestHandler):
                      length=float(req['length']), quality=req.get('quality', 'low'), part='shape',
                      seed=int(req['seed']) if req.get('seed') not in (None, '') else None, switches=sw,
                      outdir=(req.get('outdir') or '').strip(), status='queued', error='', copied_to='', gpu=chosen_gpu(st),
-                     mat_rough=mat_rough(req), seed_pick=seed_pick(req), st_down=st_down(req))
+                     mat_rough=mat_rough(req), seed_pick=seed_pick(req))
             st['outdir'] = j['outdir']
             save(st)
             return self.send(200, j)
@@ -768,22 +745,19 @@ label.sw{display:flex;gap:8px;align-items:flex-start;padding:5px 0;border-bottom
 </section>
 <script>
 const $=s=>document.querySelector(s),$$=s=>[...document.querySelectorAll(s)];
-const KO={analysis:'형상 분석',panels:'판별',views:'입력 준비',cameras:'카메라',witness:'깊이 증인',struct:'구조',generate:'생성',parts:'부품',relations:'관계',
- stage4:'4단계',texture:'텍스처',repair:'5단계',shape:'6단계',solidify:'닫힌 표면',rails:'난간',qem:'면 줄이기',tubes:'관',lines:'가는 선',bake:'굽기',lod:'LOD',sheet:'요약'};
+const KO={analysis:'형상 분석',panels:'판별',views:'입력 준비',cameras:'카메라',witness:'깊이 증인',struct:'구조',generate:'1차 생성',splat:'3DGS 근거',integrate:'4단계 통합',regen:'4단계 재생성',parts:'부품',relations:'관계',
+ texture:'텍스처',repair:'5단계',shape:'6단계',solidify:'닫힌 표면',rails:'난간',qem:'면 줄이기',tubes:'관',lines:'가는 선',bake:'굽기',lod:'LOD',sheet:'요약'};
 const STATUS={check:'시점 확인 대기',queued:'대기',running:'실행 중',done:'완료',failed:'실패',cancelled:'취소'};
 const PART={shape:'형상',texture:'텍스처'};
 const stLabel=j=>(PART[j.part]&&['queued','running','done','failed','cancelled'].includes(j.status)?PART[j.part]+' ':'')+(STATUS[j.status]||j.status);
 const canGo=j=>['check','failed','cancelled','done'].includes(j.status),canTex=j=>j.shape_ok&&!['queued','running'].includes(j.status);
 function buttons(j){$('#go').disabled=!!j.imported||!canGo(j)||askNose(j);$('#tex').disabled=!!j.imported||!canTex(j);}
 const ROLE={front:'정면',side:'측면',rear:'후면',side_mirror:'대칭 측면',top:'평면도',off:'(없음)'};
-const SW={stages:['2~6단계','부품·관계·4~6단계 (세 시점 이상 시트)'],lines:['가는 선 복원','와이어·지지대를 실제 굵기로'],top:['평면도 사용','시트에 평면도가 있으면 생성에 넣음'],
- mirror:['좌우 대칭','6단계가 없을 때 상자 대칭'],rails:['곧은 난간','선박용'],lod2:['LOD2 만들기','8 %, 1024 텍스처'],review_pics:['단계별 검토 그림','부품·관계 단계 그림 (끄면 약 100초 빠름)'],
- qem_pre:['GPU 면 줄이기','GPU로 160만 면까지 먼저 줄이고 Blender가 마무리 (약 2분 반 빠름, 열린 모서리 조금 늘어남)'],vggt_gpu:['VGGT GPU','약 150초 빠름 — 6단계 판이 두꺼워진 사례 있음'],
- sam3_batch:['SAM 3 묶음 질의','2개씩 (끄면 1개씩, 조금 느림)'],time_detail:['구간 시간 기록','로그에 [time] 줄'],hf_online:['모델 내려받기 허용','새 PC 첫 실행'],
- cam_pitch:['시점 내려봄 각도 추정','정면·후면 pitch를 측면·평면도 비율로 (근거 없으면 기본 카메라)'],struct_cam:['구조 단계 카메라 투영','상수 K 대신 원근·pitch 카메라로 읽기'],
- fuse_vis:['가시성 3상태','한 시점 바깥·다른 시점 안 = 부재 아님(알 수 없음)'],seed_struct:['구조 보존 시드 선택','구조물을 많이 지킨 시드 우선'],mat_map:['재질 맵(색 기반)','부위별 거칠기·금속성, 모델 없음'],
- fuse:['시점별 가림 판정 융합','복셀마다 그 복셀을 보는 시점 위주로 특징을 합침 (끄면 Pixal3D 원래 방식, 모든 시점 평균)'],
- clean_memory:['작업 전후 메모리 비우기','WSL 파일 캐시 비우기 + 남은 프로세스 정리']};
+const SW={lines:['가는 선 복원','와이어·지지대를 실제 굵기로'],
+ mirror:['좌우 대칭','6단계가 없을 때 상자 대칭'],rails:['곧은 난간','선박용'],lod2:['LOD2 만들기','8 %, 1024 텍스처'],
+ vggt_gpu:['VGGT GPU','약 150초 빠름 — 6단계 판이 두꺼워진 사례 있음'],
+ sam3_batch:['SAM 3 묶음 질의','2개씩 (끄면 1개씩, 조금 느림)'],hf_online:['모델 내려받기 허용','새 PC 첫 실행'],
+ };
 let J=[],sel=null,q='low',sw={},views=[],edited=null,shown='',sure=false,topRot=null;
 const od=$('#outdir');
 try{od.value=localStorage.getItem('outdir')||'';sw=JSON.parse(localStorage.getItem('switches')||'{}')}catch(e){}
@@ -877,7 +851,7 @@ $('#flip').onchange=()=>{sure=true;const j=J.find(x=>x.id===sel);if(j)ask(j)};
 window.onresize=()=>{const j=J.find(x=>x.id===sel);if(j)drawViews(j)};
 $('#go').onclick=async()=>{const j=J.find(x=>x.id===sel);if(!j)return;
  const body={views:views.map(v=>({index:v.index,role:v.role,on:v.on})),flip:$('#flip').checked,top_rot:topRot,label:$('#label').value,length:+$('#length').value,
-  quality:q,seed:$('#seedfix').checked?$('#seed').value:'',outdir:od.value.trim(),switches:sw,mat_rough:($('#matRough')||{}).value||'',seed_pick:($('#seedPick')||{}).value||'',st_down:($('#stDown')||{}).value||''};
+  quality:q,seed:$('#seedfix').checked?$('#seed').value:'',outdir:od.value.trim(),switches:sw,mat_rough:($('#matRough')||{}).value||'',seed_pick:($('#seedPick')||{}).value||''};
  const r=await fetch('/api/job/'+j.id+'/start',{method:'POST',body:JSON.stringify(body)});const o=await r.json();
  $('#msg').textContent=r.ok?'형상 생성을 대기열에 넣었습니다':o.error;refresh();};
 $('#tex').onclick=async()=>{const j=J.find(x=>x.id===sel);if(!j)return;
@@ -897,11 +871,8 @@ function drawSettings(d){const p=$('#p_settings');p.innerHTML='<h3>선택 스위
  mr.innerHTML=`<input id="matRough" type="number" min="0" max="1" step="0.05" value="${mv}" style="width:70px"><span>재질 거칠기<small>0(거울)~1(무광). 비우면 생성기 값. 표면 전체에 한 값 — 바꾼 뒤 텍스처 생성을 다시 누르면 적용</small></span>`;
  mr.querySelector('input').onchange=e=>{try{localStorage.setItem('mat_rough',e.target.value)}catch(x){}};p.appendChild(mr);
  const sp=document.createElement('label');sp.className='sw';let sv='';try{sv=localStorage.getItem('seed_pick')||''}catch(x){}
- sp.innerHTML=`<input id="seedPick" type="number" min="1" max="5" step="1" value="${sv}" style="width:70px"><span>시드 후보 수<small>1~5. 1단계 전에 시드 후보 n개의 구조를 빠르게 뽑아 다수 구조와 가장 닮은 것을 고름 (1 = 고르지 않음). 비우면 생성기 값. 시드 고정을 켜면 적용 안 됨 — 형상 생성부터 적용</small></span>`;
+ sp.innerHTML=`<input id="seedPick" type="number" min="1" max="10" step="1" value="${sv}" style="width:70px"><span>시드 후보 수<small>1~10 (기본 5). 1차 생성 전에 시드 후보 n개의 뼈대 구조만 빠르게 뽑아(후보당 약 15초), 혼자만 채운 칸이 적고 다수 구조와 덜 닮은 것을 고름 — 고른 시드로 재생성·텍스처까지 (1 = 고르지 않음). 비우면 생성기 값. 시드 고정을 켜면 적용 안 됨 — 형상 생성부터 적용</small></span>`;
  sp.querySelector('input').onchange=e=>{try{localStorage.setItem('seed_pick',e.target.value)}catch(x){}};p.appendChild(sp);
- const sd=document.createElement('label');sd.className='sw';let dv='';try{dv=localStorage.getItem('st_down')||''}catch(x){}
- sd.innerHTML=`<input id="stDown" type="number" min="0" max="1" step="0.05" value="${dv}" style="width:70px"><span>어긋난 시점 가중치<small>0~1. 1:3 판정에서 다른 두 시점과 높이가 어긋난 시점을 1단계 생성에서 얼마나 반영할지 (1 = 그대로 반영, 0.25 = 예전 값, 0 = 제외). 판정·기록은 그대로. 비우면 생성기 값(1). 형상 생성부터 적용</small></span>`;
- sd.querySelector('input').onchange=e=>{try{localStorage.setItem('st_down',e.target.value)}catch(x){}};p.appendChild(sd);
  const b=document.createElement('button');b.textContent='기본값으로';b.style.marginTop='8px';b.onclick=()=>{sw={...d};try{localStorage.removeItem('switches')}catch(x){};drawSettings(d)};p.appendChild(b);}
 function drawJobs(){$('#p_jobs').innerHTML=J.map(j=>{const pct=j.status==='done'?100:Math.round(100*j.done/j.total);
  return `<div class="card ${j.id===sel?'sel':''}" onclick="pick('${j.id}')"><b>${j.label||j.name}</b> <span class="st ${j.status}">${stLabel(j)}</span>
@@ -997,7 +968,8 @@ def main():
                 j['status'] = 'failed'
                 j['error'] = '페이지 서버가 멈춰 중단됨'
         save(st)
-    if os.environ.get('WEBUI_NO_WORKER') != '1':          # (tests of the page alone)
+    no_worker = False
+    if not no_worker:
         threading.Thread(target=worker, daemon=True).start()
     for name in MODEL_SERVERS:                              # (loading while the page opens: the first upload is fast too)
         threading.Thread(target=model_server, args=(name,), daemon=True).start()

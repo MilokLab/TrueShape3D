@@ -11,13 +11,12 @@
 | cameras | `camera/cameras.py`, `camera/view_pitch.py` | 0단계: 그림 자체 기울기, 1:3 평면도·후면 90° 돌림(근거가 약하면 리그 유지, 웹 화면에서 평면도 방향을 고르면 그 방향 — `top_rot`, `CAM_FIXED`), 내려본 각도(`CAM_PITCH`) |
 | witness | `camera/geo_cameras.py`, `camera/geo_witness.py`(envs/geo, envs/mono) | 깊이 증인 넷(VGGT 시점별·MapAnything·DA3·MoGe-2) — 깊이만 쓰고 카메라 추정은 쓰지 않음. RAM이 `WITNESS_OVERLAP_GB`(32) 이상이면 VGGT(CPU)를 GPU 증인과 동시에 |
 | struct | `structure/struct_stage.py` (+ `structure/structure_map.py`) | S단계: 시점별 구조 대응·공유 치수(기본 경로에서는 기록·검사용) |
-| generate | `generation/generate_mv.py` (+ `generation/diag.py`, `generation/decoder_chunks.py`) | 투표함 + 1차 생성: Pixal3D 다중 시점 생성, 복셀마다 시점별 특징을 가시성 3상태(보임·가려짐·모름, `FUSE_VIS`)로 섞음(`ballot.png`), 형상만 — low 32³→512→1536, high 64³→1536(둘 다 토큰 상한에 맞춰 128씩 낮춤, high는 최저 1024). 형상 잠재의 시작 노이즈는 칸 좌표로 정해짐(`KEYED_NOISE`) |
+| generate | `generation/generate_mv.py` (+ `generation/diag.py`, `generation/decoder_chunks.py`) | 투표함 + 1차 생성: Pixal3D 다중 시점 생성, 복셀마다 시점별 특징을 가시성 3상태(보임·가려짐·모름, `FUSE_VIS`)로 섞음(`ballot.png`), 형상만 — low 32³→512→1536, high 64³→1536(둘 다 토큰 상한에 맞춰 128씩 낮춤, high는 최저 1024). 형상 잠재의 시작 노이즈는 칸 좌표로 정해짐(`KEYED_NOISE`). 시드: 후보(`SEED_PICK`, 웹 화면 「시드 후보 수」, 기본 5)의 32³ 뼈대만 12스텝으로 뽑아 하나를 고르고(약 75초), 고른 시드를 `make_asset.json`의 `seed_used`에 기록해 4단계 재생성·텍스처까지 같은 시드로. `--seed`로 고정하면 고르기 없음 |
 | splat | `evidence/splat.py` (TripoSplat, `runtime/src/TripoSplat`) | 그린 시점마다 3DGS(262 144개, 40스텝), 그 시점 카메라를 향한 면 조각만 깊이 근거로 → `splat/` |
 | integrate | `evidence/integrate.py` | 4단계 통합: 1차 형상을 각 시점 카메라에서 3DGS 면 조각·깊이 증인과 대조해 32³ 칸마다 있음·없음·모름, 칸을 더하거나 뺌 → `integrate/structure.npz`, `evidence.png` |
 | regen | `generation/generate_mv.py` (`SS_COORDS`) | 4단계 재생성: 바뀐 칸이 있을 때만 그 구조로 다시 생성(없으면 1차 형상 그대로) |
 | parts | `parts/part_split.py` (+ `parts/parts.py`) | 부품 라벨(DINOv3 과잉 분할 → SAM 3 부품 단어 증거로 병합) |
 | relations | `parts/relations.py` | 증인·관계·제자리 검사, 기준틀·몸통선·구조 이름 |
-| stage4 | `parts/stage4_prep.py`, `repair/zoom_check.py`, `generation/generate_mv.py` | (`--flow stages`만) 예전 4단계: 부품 가중치·확대 대조 가중치로 재생성 |
 | repair | `repair/candidates.py`, `repair/repair_merge.py`, `repair/stage6_shape.py` | 5단계 디테일: 티끌·받쳐 주는 그림이 없는 막대 지우기, 중복 합침, 판을 기본 도형으로 다시 만들기, 정면으로 보이는 판 면은 그림이 빈 시점이 `ST_FACECUT_VIEWS`(2)개 이상일 때만 자름 → `s5d/` |
 | shape | `repair/stage6_shape.py` | 6단계 검사·정렬: 짝 부품·중심선·높이 정렬을 부드러운 감쇠로 옮기고(`ST_FADE`), 면 찢어짐·계단이 없을 때만(`ST_SHEAR`) 채택 → `s6/` |
 | solidify | `mesh/solidify.py` | 이중 껍질 → 닫힌 단일 면 |
@@ -34,15 +33,20 @@
 웹 화면 `image_to_3d/webui.py`: 작업 파일은 `jobs/<작업>/`(`I3D_JOBS`로 바꿈). 단계 서버 `image_to_3d/serve.py`는
 무거운 라이브러리를 한 번 불러 두고 단계마다 fork해 기동 시간을 줄입니다(`STEP_SERVER=0`이면 끔).
 
-## 스위치 — 카메라·가시성·검증·재질 (웹 화면 설정 탭)
+## 늘 켜져 있는 것 (10-27: 스위치 아님)
 
 모든 단계가 쓰는 카메라는 하나입니다: 시점 폴더의 `transforms.json`(Pixal3D 리그: 시야 20°, 거리 3.1192, 원점을 봄, 월드 Z 위, 정면 카메라 −Y). 좌표 변환·투영은 `camera/rig.py` 한 곳에 있습니다(월드 ↔ 생성기 프레임 `(x, −z, y)`, 원점 깊이에서 1 단위 = 930.9 px).
 
-| 설정 탭 | 환경 변수(기본) | 하는 일 |
-|---|---|---|
-| 시점 내려봄 각도 추정 | `CAM_PITCH=1` (켬) | 정면·후면 그림이 위에서 내려다본 각도(pitch)를 측면 실루엣·평면도 폭/길이 비와 그 그림의 세로/가로 비로 구하고(`camera/view_pitch.py`), 그 카메라와 맞는 배율·세로 위치로 그림을 다시 배치. 비율이 5 % 안에서 맞지 않거나(시점끼리 비율이 다르게 그려짐), 범위 끝이거나, 3 % 측정 오차에 4° 넘게 흔들리면 기권 — 기본 카메라 유지. 결과는 `views_fit/pitch_fit.json` |
-| 구조 단계 카메라 투영 | `STRUCT_CAM=1` (켬) | 구조 단계가 상수 K(직교) 대신 각 시점 카메라(원근·pitch)로 읽음: 끝 시점의 띠를 측면 요소의 높이를 그 길이에서 투영한 위치와 대응, 높이·폭은 그 길이의 평면에서 |
-| 가시성 3상태 | `FUSE_VIS=1` (기본 경로의 투표함 규칙) | 생성 융합: 한 시점에서 가려지지 않았는데 윤곽 바로 밖(`VIS_BAND` 24 px)이고 다른 시점에서는 윤곽 안인 칸은 그 시점에 '알 수 없음'(가중 `VIS_UNK` 0.2) — 미검출을 부재로 쓰지 않음. 더 바깥이라도 혼자만 밖인 시점은 모름(다른 시점이 그 축을 함께 볼 때). 가려진 칸은 `FUSE_OCC` |
-| 구조 보존 시드 선택 | `SEED_SCORE=struct` (끔) | 시드 후보마다 구조 단계 구조물(띠·접지·판 — 각각 같은 무게)을 채운 비율을 재어, 많이 지킨 후보를 우선(기존 두 순위와 합산, 두 배 무게) |
-| 재질 맵(색 기반) | `MAT_MAP=1` (켬) | 모델 없이 색에서 부위별 거칠기·금속성 맵: 고른 도장은 매끈, 무늬가 많으면 거칠게, 채도 낮고 하이라이트 강한 곳은 금속성, 아주 어두운 무채색(유리)은 매끈. `MAT_ROUGHNESS`가 있으면 그 값이 중심 |
+| 기능 | 하는 일 |
+|---|---|
+| 시점 내려봄 각도(`camera/view_pitch.py`) | 정면·후면 그림이 위에서 내려다본 각도(pitch)를 측면 실루엣·평면도 폭/길이 비와 그 그림의 세로/가로 비로 구하고, 그 카메라와 맞는 배율·세로 위치로 그림을 다시 배치. 비율이 5 % 안에서 맞지 않거나, 범위 끝이거나, 3 % 측정 오차에 4° 넘게 흔들리면 기권 — 기본 카메라 유지. 결과는 `views_fit/pitch_fit.json` |
+| 구조 단계 카메라 투영(`structure/struct_stage.py`) | 구조 단계가 상수 K(직교) 대신 각 시점 카메라(원근·pitch)로 읽음 |
+| 투표함(가시성 3상태, `generation/generate_mv.py`) | 생성 융합: 한 시점에서 가려지지 않았는데 윤곽 바로 밖(`VIS_BAND` 24 px)이고 다른 시점에서는 윤곽 안인 칸은 그 시점에 '알 수 없음'(가중 `VIS_UNK` 0.2) — 미검출을 부재로 쓰지 않음. 더 바깥이라도 혼자만 밖인 시점은 모름(다른 시점이 그 축을 함께 볼 때). 가려진 칸은 `FUSE_OCC` |
+| 시점별 가림 판정 융합(`--fuse hull`) | 복셀마다 그 복셀을 보는 시점 위주로 특징을 합침 |
+| 시드 고르기 | 1차 생성 전에 후보 시드(웹 「시드 후보 수」, 기본 5)의 32³ 뼈대를 12스텝으로 비교해 하나를 고르고, 그 시드로 재생성·텍스처까지 |
+| 재질 맵(`output/bake.py`) | 모델 없이 색에서 부위별 거칠기·금속성 맵. 「재질 거칠기」 값이 있으면 그 값이 중심 |
+| 작업 전후 메모리 비우기, 구간 시간 기록(`[time]` 줄) | 웹 화면 작업마다 |
 
+웹 화면 설정 탭에 남은 선택: 가는 선 복원, 좌우 대칭, 곧은 난간(선박용), LOD2, VGGT GPU, SAM 3 묶음 질의, 모델 내려받기 허용, 시드 후보 수(1~10), 재질 거칠기.
+
+측정·진단 도구와 파이프라인 안의 진단 코드(`MEM_TRACE`, `DEC_COMPARE`, 검토 그림 `REVIEW_PICS` 등)는 개발 환경에만 있습니다(공개본에는 없음).

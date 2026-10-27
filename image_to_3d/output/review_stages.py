@@ -1,7 +1,8 @@
-"""One make_asset.py run (--stages 1) drawn for review: the input views, the stage-1 shape and the final asset, grey
+"""One make_asset.py run drawn for review: the input views, the stage-1 shape and the final asset, grey
 and shaded, under the views' fitted cameras plus two oblique angles (review_render.py's drawing). (runtime/envs/main/bin/python)
 
-Rows: input, stage 1, stage 4's regeneration, stages 5–6, the final asset — where a change came in shows.
+Rows: input, the first shape (the ballot), stage 4's second pass, stage 5, stage 6, the final asset — where a change came
+in shows.
 usage: python -m image_to_3d.output.review_stages <run dir> <out.png> [title]
 """
 import json
@@ -44,13 +45,9 @@ def main():
         bg.alpha_composite(a)
         inputs.append(bg.convert('RGB').resize((T, T)))
     rows = [('입력', inputs)]
-    # (10-26) the evidence flow's second pass is the integration's, not stage 4's
-    if os.path.isdir(os.path.join(run, 'integrate')):
-        # (10-26, docs/DESIGN_PLAN_1026.md) ballot → first shape → 4 whole → 5 detail → 6 check and alignment
-        rows_ = (('s1/raw.pt', '1차 형상\n(투표함)'), ('g2/raw.pt', '4단계\n전체 재생성'), ('s5d/shape.pt', '5단계\n디테일'),
-                 ('s6/shape.pt', '6단계\n검사·정렬'))
-    else:
-        rows_ = (('s1/raw.pt', '1단계 형상'), ('g2/raw.pt', '4단계\n재생성'), ('s6/shape.pt', '5·6단계\n(수리·대칭)'))
+    # (10-26) ballot → first shape → 4 whole → 5 detail → 6 check and alignment (a row only where its shape exists)
+    rows_ = (('s1/raw.pt', '1차 형상\n(투표함)'), ('g2/raw.pt', '4단계\n전체 재생성'), ('s5d/shape.pt', '5단계\n디테일'),
+             ('s6/shape.pt', '6단계\n검사·정렬'))
     for rel_, lab_ in rows_:
         pth = os.path.join(run, rel_)
         if not os.path.exists(pth):

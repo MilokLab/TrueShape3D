@@ -510,9 +510,6 @@ def member_core(cen, fs, cmp, rest_bg):
             Lg = v['L'] & alone
             sup = float((Lg & v['sup']).sum() / Lg.sum()) if Lg.sum() >= 6 else 0.0
             off = float((alone & v['off']).sum() / alone.sum())
-            if os.environ.get('RM_DEBUG'):
-                print(f'    [member_core] cluster {q} {"axis" if core[m][0] else "off-axis"} faces {int(m.sum())} view {v["file"]} cos {abs(float(ax @ view_dir(v["c2w"]))):.2f} '
-                      f'alone {int(alone.sum())} off {off:.2f} support {sup:.2f}', flush=True)
             if off <= 0.2 and sup >= 0.3:
                 held = True
                 break
@@ -583,9 +580,7 @@ def accept_op(name, V, F, P, op, views_dir, sheets, rec):
         return V, F, P
     V2, F2, P2 = apply_keep(V, F, P, keep)
     after = ZC.score(ZC.compare(V2, F2, views_dir, sheets=sheets, cover_faces=body_of(F2, len(V2))))
-    ok = after['total'] >= before['total'] - 0.002
-    if os.environ.get('ZC_ACCEPT') == 'evidence':
-        ok = True                       # (10-26) the repair stands on its own evidence; the score is recorded only
+    ok = True       # (10-26) the repair stands on its own evidence; the close-up score is recorded only (until 10-26: not worse)
     rec[name] = dict(r_, accepted=bool(ok), score_before=before['total'], score_after=after['total'],
                      per_view_after=after['per_view'])
     print(f'[repair] {name}: {r_} — score {before["total"]} → {after["total"]} → {"accepted" if ok else "reverted"}', flush=True)

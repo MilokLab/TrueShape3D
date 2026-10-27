@@ -202,7 +202,7 @@ class IdRaster:
         self.dr = dr
         self.ctx = dr.RasterizeCudaContext()
         P = torch.tensor(V, dtype=torch.float32, device='cuda')
-        self.W = torch.stack([P[:, 0], -P[:, 2], P[:, 1]], 1)    # as gt_bench.Render
+        self.W = torch.stack([P[:, 0], -P[:, 2], P[:, 1]], 1)    # the generator frame → the cameras' world
         self.F = torch.tensor(F, dtype=torch.int32, device='cuda')
 
     def tri(self, c2w, fov):
@@ -473,96 +473,7 @@ def main():
 
     tick('part_split merge / split / labels')
     # pictures
-    # REVIEW_PICS=0 (time, 10-15): the review pictures not drawn — the step's data files are written the same
-    def _pictures():
-        from image_to_3d.camera import cameras as C
-        from image_to_3d.camera import gt_bench as G
-        cams = [c for _, c in vlist] + [C.camera(vlist[0][1], 35.0, 20.0, 0.0), C.camera(vlist[0][1], 145.0, 25.0, 0.0)]
 
-        def tile(rgba):
-            a = Image.fromarray(rgba, 'RGBA') if isinstance(rgba, np.ndarray) else rgba.convert('RGBA')
-            b = Image.new('RGBA', a.size, BG + (255,))
-            b.alpha_composite(a)
-            return b.convert('RGB').resize((T, T))
-
-        def mesh_row(col):
-            Rd = G.Render(V.astype(np.float32), F.astype(np.int32), col.astype(np.float32))
-            ims = [tile(Rd.image(c, fov)) for c in cams]
-            del Rd
-            torch.cuda.empty_cache()
-            return ims
-
-        def save(title, rows, name, notes=()):
-            W = 6 * (T + 6) + 10
-            s = Image.new('RGB', (W, 40 + len(rows) * (T + 34) + 22 * len(notes) + 10), (22, 22, 24))
-            d = ImageDraw.Draw(s)
-            d.text((8, 6), title, font=font(21), fill='white')
-            y = 40
-            for lab, ims in rows:
-                d.text((8, y), lab, font=font(), fill='yellow')
-                for k_, im in enumerate(ims):
-                    s.paste(im, (8 + k_ * (T + 6), y + 28))
-                y += T + 34
-            for t_ in notes:
-                d.text((8, y), t_, font=font(15), fill=(220, 220, 220))
-                y += 22
-            s.save(os.path.join(out, name))
-            print('[part_split] picture', name, flush=True)
-
-        inp = ('입력 (열: 정면 / 측면 / 후면 / 톱뷰 / 비스듬히 앞 / 비스듬히 뒤)',
-               [tile(Image.open(os.path.join(views_dir, f_))) for f_, _ in vlist])
-        save(f'{tag} — 1 후보: DINOv3 특징 과잉 분할 {rec["candidates"]["candidates"]}개(정답 아님 — 부품 후보)',
-             [inp, ('후보 (색 = 후보 하나)', mesh_row(colours(vcand0)))], 's1_후보.png',
-             [f'구조 칸 {len(cells)}개, k-means {k} → 26-연결 조각 {rec["candidates"]["candidates"]}개 (분할 후 {n}개)'])
-        # 2 adjacency: candidate centres joined where they touch, drawn over the candidate render
-        cen = np.stack([((cells[cand == i] + 0.5) / 32 - 0.5).mean(0) for i in range(n)])
-        rows2 = []
-        ims = mesh_row(colours(vcand))
-        for k_, (im, c2w) in enumerate(zip(ims, cams)):
-            d = ImageDraw.Draw(im)
-            uv = project(cen, c2w, fov) * (T / R)
-            for (i, j), p in pair_ev.items():
-                same = part_of[i] == part_of[j]
-                d.line([tuple(uv[i]), tuple(uv[j])], fill=(255, 255, 255) if same else (255, 60, 60) if p['apart'] > 0 else (90, 90, 90),
-                       width=2 if same else 1)
-            for i in range(n):
-                d.ellipse([uv[i][0] - 2, uv[i][1] - 2, uv[i][0] + 2, uv[i][1] + 2], fill=(255, 255, 0))
-        rows2.append(('인접 그래프 (선 = 맞닿음 — 흰 선 같은 부품, 빨간 선 따로 증거, 회색 증거 없음)', ims))
-        save(f'{tag} — 2 인접: 후보 {n}개, 맞닿은 쌍 {len(adj)}개', [inp] + rows2, 's2_인접.png',
-             [f'특징 유사도 중앙값 {rec["adjacency"]["alike_median"]}'])
-        # 3 evidence: per drawn view, the candidates we show there with the kept instances' outlines
-        row_c, row_i = [], []
-        for e in ev:
-            cmap = e['cmap']
-            img = np.zeros((R, R, 3), np.float32) + np.array(BG) / 255
-            img[cmap >= 0] = colours(cmap[cmap >= 0])
-            row_c.append(Image.fromarray((img * 255).astype(np.uint8)).resize((T, T)))
-            a = np.asarray(Image.open(os.path.join(views_dir, e['file'])).convert('RGB').resize((R, R))).astype(np.float32) * 0.4
-            for kk, ins in enumerate(e['insts']):
-                edge = ins['mask'] & ~ndimage.binary_erosion(ins['mask'])
-                a[ndimage.binary_dilation(edge)] = PAL[kk % len(PAL)] * 255
-            row_i.append(Image.fromarray(a.clip(0, 255).astype(np.uint8)).resize((T, T)))
-        save(f'{tag} — 3 증거: SAM 3 부품 단어 238개의 개체 (남긴 것 {rec["evidence"]["kept"]}, 뺀 것 {drop})',
-             [inp, ('우리 형상의 후보 (각 시점 정합 카메라, 보이는 면만)', row_c), ('남긴 SAM 3 개체 윤곽 (작아도 한 덩어리면 남김)', row_i)],
-             's3_증거.png', ['뺀 것: whole = 물체 전체를 잡음, spill = 물체 밖으로 번짐, specks = 점처럼 흩어짐(노이즈) — 크기로는 빼지 않음'])
-        save(f'{tag} — 4 병합·분할: 후보 {n}개 → 부품 {npart}개 (나눔 {splits})',
-             [inp, ('부품 (색 = 부품 하나)', mesh_row(colours(vpart)))], 's4_병합분할.png',
-             [f'묶음 병합 {merged}번, 증거 없는 묶음 흡수 {absorbed}번 — 같이 덮은 개체 vs 따로 덮은 개체(점수 × 구체성) + 특징 유사도, 묶음끼리 다시 합산'])
-        ims = mesh_row(colours(vpart))
-        pcen = np.stack([V[vpart == p].mean(0) if (vpart == p).any() else np.zeros(3) for p in range(npart)])
-        for im, c2w in zip(ims, cams):
-            d = ImageDraw.Draw(im)
-            uv = project(pcen, c2w, fov) * (T / R)
-            for p in range(npart):
-                nm = names[p]['name'] or f'#{p}'
-                d.text((uv[p][0] - 20, uv[p][1] - 8), nm, font=font(13), fill='white', stroke_width=2, stroke_fill='black')
-        save(f'{tag} — 5 라벨: 부품 {npart}개, 이름 붙은 것 {sum(1 for x in names if x["name"])}개',
-             [inp, ('부품 라벨 (이름 없음 = #번호)', ims)], 's5_라벨.png',
-             [', '.join(f'#{x["part"]} {x["name"] or "-"}({x["iou"]})' for x in names[i:i + 8]) for i in range(0, len(names), 8)])
-
-    if os.environ.get('REVIEW_PICS', '1') == '1':
-        _pictures()
-    tick('part_split review pictures (5)')
     json.dump(rec, open(os.path.join(out, 'part_split.json'), 'w'), indent=1, ensure_ascii=False, default=float)
     # for stage 3 (relations.py): the structure cells, their candidate and part, every vertex's cell, the part names
     np.savez_compressed(os.path.join(out, 'parts.npz'), cells=cells.astype(np.int16), cand=cand.astype(np.int32),

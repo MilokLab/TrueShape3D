@@ -32,7 +32,6 @@ official settings; only what does not fit this machine is changed, the same way 
 """
 import gc
 import json
-import math
 import os
 import resource
 import sys
@@ -58,11 +57,6 @@ from pixal3d.pipelines import Pixal3DMVImageTo3DPipeline, rembg  # noqa: E402
 import o_voxel  # noqa: E402
 
 
-def mem(tag):
-    """MEM_TRACE=1: PyTorch's memory now and its peak since the last reset, at a named point (measurements, 10-15)."""
-    if os.environ.get('MEM_TRACE') == '1':
-        print(f'[mem] {tag}: {torch.cuda.memory_allocated() / 1e9:.2f} GB now, {torch.cuda.max_memory_allocated() / 1e9:.2f} peak, '
-              f'{torch.cuda.memory_reserved() / 1e9:.2f} reserved', flush=True)
 
 
 def rss_gb():
@@ -325,13 +319,10 @@ def project_single_view_lowmem(self, z_patchtokens_spatial, image_for_naf, camer
     d = C // heads
     step = 64                                                              # value channels per call
     z_hr = torch.empty(b, z_lr.shape[1], C, dtype=z_lr.dtype, device=z_lr.device)
-    mem(f'NAF start (target {self.naf_target_size}, {C} channels, {z_lr.shape[1]} points)')
     with torch.autocast('cuda', dtype=torch.float16):
         x = naf_image_encode(naf.image_encoder, image_for_naf, self.naf_target_size)
-        mem(f'NAF image encoder {tuple(x.shape)}')
         q = naf.query_encoder(x)
         k = naf.key_encoder(x, feats)
-        mem(f'NAF queries {tuple(q.shape)} keys {tuple(k.shape)}')
         del x
         dq = q.shape[1] // heads
         # one head at a time (its own query / key channels, the scale unchanged: fixed at construction), so the
@@ -345,7 +336,6 @@ def project_single_view_lowmem(self, z_patchtokens_spatial, image_for_naf, camer
                     hr = up(qh, kh, feats[:, c0:c1])                           # [b, c1 − c0, H, W]
                     z_hr[:, :, c0:c1] = self.proj_grid(hr.float(), camera_angle_x_v, distance_v, mesh_scale_v, calc_mat_v, BHWC=False).to(z_hr.dtype)
                     del hr
-                mem(f'NAF head {h} done')
         finally:
             up.num_heads = heads
     return torch.cat([z_lr, z_hr], dim=-1)
@@ -374,13 +364,13 @@ class Fusion:
         from PIL import Image
         self.spec = spec
         self.occ_w = float(os.environ.get('FUSE_OCC', '0.05'))
-        # FUSE_VIS=1 (10-25, docs/PLAN_1025.md §3; the ballot, 10-26): "not seen" is not "absent". A voxel a view sees
+        # The ballot (10-25 FUSE_VIS, the rule itself since 10-26; FUSE_VIS=0 the hull's occlusion alone): "not seen" is not "absent". A voxel a view sees
         # unhidden but just outside its outline (within VIS_BAND px of 1024 — the camera's and the drawing's error) while
         # another view sees it unhidden INSIDE its outline is 'unknown' for that view, not absence: that view's weight
         # there is VIS_UNK. Farther outside, a view that alone says absent where another has the place inside is a
         # conflict, also VIS_UNK (lone_ok: only where its axes are bounded by another view too); two views or more saying
         # absent stay absence. Hidden voxels: FUSE_OCC as before
-        self.vis = os.environ.get('FUSE_VIS', '0') == '1'
+        self.vis = os.environ.get('FUSE_VIS', '1') == '1'
         self.vis_band = float(os.environ.get('VIS_BAND', '24'))
         self.vis_unk = float(os.environ.get('VIS_UNK', '0.2'))
         self.anchor = float(os.environ.get('FUSE_ANCHOR', '1'))
@@ -392,15 +382,11 @@ class Fusion:
         # (10-14 cleanup) removed: the agreement-with-the-others weightings — FUSE_PLANE (1:3 plane scores, per view
         # and per place, with the pixel check: under the new stage 0 they turned down the one view that alone draws a
         # part right), FUSE_AXIS (per-axis trust, not adopted 10-11), FUSE_SMOOTH (feature smoothing, dropped 10-12).
-        # Stage 1 = the hull's occlusion weighting (+ FUSE_PARTS in stage 4). History: generator ≤ c2b420b.
-        # FUSE_PARTS=<parts_fuse.npz> (stage 4-1, image_to_3d/parts/stage4_prep.py): our parts from a shape made before, on the 64³
-        # grid, and per part and view the share of that part the view sees (stage 3). Each voxel's weight from a view is
-        # multiplied by that view's share of the voxel's part (^FUSE_PART_G, at least FUSE_PART_MIN): a view that sees a
-        # part poorly — the biplane's top view over its lower wing, hidden by the upper — gives that part's voxels
-        # little, whatever it shows of the part's edge (per-voxel occlusion alone let it in, 10-06)
+        # FUSE_PARTS=<npz>[,<npz>…] (10-06; since 10-26 the integration's fuse.npz for the second pass and the texture):
+        # cells on the 64³ grid in groups, and per group and view a weight — each voxel's weight from a view multiplied by
+        # it (^FUSE_PART_G, at least FUSE_PART_MIN); several files multiply. (Its first use, stage 4's part weights from
+        # stage4_prep.py, went with that path 10-27.)
         self.parts = []
-        # FUSE_PARTS may name several files, comma-separated (10-14: stage 4's part weights and the structure stage's
-        # turned-down places, struct_stage.py) — their factors multiply
         for fp in [x for x in os.environ.get('FUSE_PARTS', '').split(',') if x]:
             pz = np.load(os.path.normpath(os.path.join(CWD, fp)))
             pf = [str(x) for x in pz['files']]
@@ -737,8 +723,6 @@ def shape_cascade(pipe, views, seed, ss_params, shape_params, hr_resolution, max
         if q.shape[0] < cap or res - 128 < floor:
             break
         res -= 128
-    if os.environ.get('HR_WINDOW'):
-        hr_window(pipe, views, hr, shape_params, _cam(views))
     del lr, hr
     torch.cuda.empty_cache()
     print(f'[cascade] structure 32³: {coords.shape[0]} voxels → HR {res}: {q.shape[0]} tokens', flush=True)
@@ -749,33 +733,6 @@ def shape_cascade(pipe, views, seed, ss_params, shape_params, hr_resolution, max
     return slat, res, coords
 
 
-def hr_window(pipe, views, hr, shape_params, cam):
-    """(probe, adaptive resolution 10-20) The HR stage on one box of the object alone, the box zoomed to fill the grid:
-    HR_WINDOW = 'cx,cy,cz,s' (unit cube, the coords' axes), HR_WINDOW_RES (1024) → WINDOW_OUT (a .ply in the generator's
-    unit-cube frame, like raw.pt's mesh). The 512 shape's upsampled voxels inside the box are the tokens; the views are
-    projected at the zoomed points."""
-    import numpy as np
-    import trimesh
-    w = [float(x) for x in os.environ['HR_WINDOW'].split(',')]
-    c, s = np.array(w[:3]), w[3]
-    res = int(os.environ.get('HR_WINDOW_RES', '1024'))
-    g = res // 16
-    u = (hr[:, 1:].float() + 0.5) / 512 - 0.5                                   # unit-cube positions
-    v = (u - torch.tensor(c, device=u.device, dtype=u.dtype)) / s + 0.5
-    ok = ((v >= 0) & (v <= 1)).all(1)
-    q = torch.cat([hr[ok, :1], (v[ok] * (g - 1)).round().int()], 1).unique(dim=0)
-    print(f'[window] box {np.round(c, 3).tolist()} size {s} → HR {res}: {q.shape[0]} tokens', flush=True)
-    cond = pipe.get_proj_cond_shape(pipe.image_cond_model_shape_1024, [views], q, **cam, grid_resolution_override=g,
-                                    zoom=(tuple(c), s))
-    slat = _hr_sample(pipe, cond, q, res, 'window', shape_params)
-    del cond
-    torch.cuda.empty_cache()
-    m = pipe.decode_shape_slat(slat, res)[0][0]
-    V = m.vertices.detach().float().cpu().numpy() * s + c
-    trimesh.Trimesh(V, m.faces.detach().cpu().numpy(), process=False).export(os.environ['WINDOW_OUT'])
-    print(f'[window] {len(V):,} vertices → {os.environ["WINDOW_OUT"]}', flush=True)
-    del slat, m
-    torch.cuda.empty_cache()
 
 
 def shape_direct(pipe, views, seed, ss_params, shape_params, hr_resolution=1024):
@@ -829,16 +786,12 @@ def texture(pipe, views, shape_slat, res, tex_params, seed):
     """Pixal3D's texture stage on a shape latent (the 1024 texture flow, conditioned at res/16) and the decode with
     its colour / metallic / roughness volume → MeshWithVoxel."""
     torch.manual_seed(seed)
-    mem('texture start')
     cond = pipe.get_proj_cond_shape(pipe.image_cond_model_tex_1024, [views], shape_slat.coords, **_cam(views),
                                     grid_resolution_override=res // 16)
-    mem('texture conditioning')
     tex = pipe.sample_tex_slat(cond, pipe.models['tex_slat_flow_model_1024'], shape_slat, tex_params)
     del cond
     torch.cuda.empty_cache()
-    mem('texture sampled')
     m = pipe.decode_latent(shape_slat, tex, res)[0]
-    mem('texture decoded')
     return m
 
 
@@ -888,31 +841,13 @@ def install_seed_pick(pipe, seed):
         iou = [round(float((g & maj).sum() / (g | maj).sum().clamp(min=1)), 4) for g in G_]
         rank = lambda v: {i: r for r, i in enumerate(sorted(range(n), key=lambda k: v[k]))}
         ra, ri = rank(alone), rank(iou)
-        # SEED_SCORE=struct (10-25, docs/PLAN_1025.md §4): the structures the drawings place (structure stage s_fuse.npz:
-        # every band, contact, plate — a wheel counts as much as the body) — each one's share of cells the candidate
-        # fills (one cell of slack); the candidate keeping most of them ranks first, weighed twice against the two ranks
-        sc_ = None
-        sf = [x for x in os.environ.get('FUSE_PARTS', '').split(',') if x.endswith('s_fuse.npz')]
-        if os.environ.get('SEED_SCORE', '') == 'struct' and sf and os.path.exists(os.path.normpath(os.path.join(CWD, sf[0]))):
-            import numpy as np
-            z_ = np.load(os.path.normpath(os.path.join(CWD, sf[0])))
-            c64 = torch.tensor(z_['cells64'].astype(np.int64), device=G_.device) * resolution // 64
-            pid = torch.tensor(z_['part'].astype(np.int64), device=G_.device)
-            Gd = torch.nn.functional.max_pool3d(G_[:, None].float(), 3, 1, 1)[:, 0] > 0
-            sc_ = []
-            for g in Gd:
-                hit = g[c64[:, 0], c64[:, 1], c64[:, 2]].float()
-                cov = torch.zeros(int(pid.max()) + 1, device=G_.device).index_add_(0, pid, hit) / \
-                    torch.bincount(pid, minlength=int(pid.max()) + 1).clamp(min=1)
-                sc_.append(round(float(cov.mean()), 4))
-            rs = rank([-x for x in sc_])
-            best = min(range(n), key=lambda i: (ra[i] + ri[i] + 2 * rs[i], alone[i]))
-        else:
-            best = min(range(n), key=lambda i: (ra[i] + ri[i], alone[i]))
+        # (10-27: SEED_SCORE=struct — the structure stage's structures kept, weighed twice — taken out: it chose the seed
+        # as the pick does, a second judge of the same thing)
+        best = min(range(n), key=lambda i: (ra[i] + ri[i], alone[i]))
         pick = seeds[best]
-        PICK_LOG.update(seeds=seeds, steps=st, cells=[int(g.sum()) for g in G_], alone=alone, iou_to_majority=iou, structure_kept=sc_,
+        PICK_LOG.update(seeds=seeds, steps=st, cells=[int(g.sum()) for g in G_], alone=alone, iou_to_majority=iou,
                         majority=int(maj.sum()), chosen=pick, seconds=round(time.time() - t, 1))
-        print(f'[seed_pick] {n} seeds at {st} steps: cells {PICK_LOG["cells"]}, alone {alone}, IoU to majority {iou}, structures kept {sc_} '
+        print(f'[seed_pick] {n} seeds at {st} steps: cells {PICK_LOG["cells"]}, alone {alone}, IoU to majority {iou} '
               f'→ seed {pick} ({PICK_LOG["seconds"]} s)', flush=True)
         torch.manual_seed(pick)
         return orig(cond, resolution, num_samples, sampler_params)
@@ -948,7 +883,8 @@ def install_keyed_noise(pipe, seed):
 
     def sample(model, noise, *args, **kwargs):
         name = next((k for k, m in pipe.models.items() if m is model), 'shape')
-        z = keyed_normal(noise.coords, noise.feats.shape[1], seed * 1000003 + zlib.crc32(name.encode()))
+        sd = PICK_LOG.get('chosen', seed)                # (the picked seed when the pick ran: the later runs get it as SEED)
+        z = keyed_normal(noise.coords, noise.feats.shape[1], sd * 1000003 + zlib.crc32(name.encode()))
         noise = noise.replace(feats=torch.as_tensor(z, dtype=noise.feats.dtype, device=noise.feats.device))
         return orig(model, noise, *args, **kwargs)
 
@@ -1121,16 +1057,6 @@ def main():
     else:
         shape_slat, grid, c = shape_cascade(pipe, views, seed, ss_p, shape_p, res)
         s64, s32 = None, c[:, 1:].int().cpu()
-    # DEC_COMPARE=1 (measurements): the shape latent saved first (<SAVE_RAW>.latent.pt), then decoded the official way and
-    # in pieces (decoder_chunks.compare) — coordinates, vertices, memory peaks
-    if os.environ.get('DEC_COMPARE') == '1':
-        from image_to_3d.generation import decoder_chunks
-        if save:
-            torch.save({'shape_slat_feats': shape_slat.feats.detach().float().cpu(), 'shape_slat_coords': shape_slat.coords.detach().int().cpu(),
-                        'shape_res': grid, 'structure32': s32, **({'structure64': s64} if s64 is not None else {})}, save + '.latent.pt')
-        print('[dec_compare] ' + json.dumps(decoder_chunks.compare(pipe, shape_slat, grid)), flush=True)
-        if os.environ.get('DEC_CHUNK', '0') != '1':
-            decoder_chunks.restore()
     mesh = texture(pipe, views, shape_slat, grid, tex_p, seed) if tex_on else pipe.decode_shape_slat(shape_slat, grid)[0][0]
     gen_s = round(time.time() - t0)
     # SAVE_RAW=<file.pt>: the decoded mesh, the structure the stages read (structure32; structure64 for quality high),

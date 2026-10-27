@@ -139,7 +139,6 @@ def _depths(rs, im):
     import subprocess
     import tempfile
     # DEPTH_CACHE=<dir>: each view's depth kept by its pixels (make_asset reads the sheet again after the page did;
-    # DEPTH_DEFER=1 only writes the views asked for — <key>_req.npz — for one batch run, as the evaluation does)
     cache = os.environ.get('DEPTH_CACHE')
     todo = []
     for r in rs:
@@ -150,9 +149,6 @@ def _depths(rs, im):
         f = os.path.join(cache, r['_dkey'] + '.npy') if cache else None
         if f and os.path.exists(f):
             r['_depth'] = np.load(f)
-        elif cache and os.environ.get('DEPTH_DEFER') == '1':
-            np.savez(os.path.join(cache, r['_dkey'] + '_req.npz'), v_rgb=rgb, v_m=m)
-            r['_depth'] = None
         else:
             todo.append(r)
     if not todo:
@@ -494,21 +490,6 @@ def main(src, out, prev):
     look = {(id(a), id(b)): mirror_look(a, b, im) for a, b in pairs}
     order = lambda r: (round(r['box'][0] / (0.1 * W)), r['box'][1])
     _LIVE[:] = live                                   # (the depth only when a side's look is unsure: nose_score)
-    if os.environ.get('PANELS_DEBUG') and len(live) >= 2:
-        # (the role rules' inputs, for tuning them without the models: every pair's outline / look likeness and every
-        # side × front × rear nose score)
-        ix = {id(r): k for k, r in enumerate(live)}
-        dbg = dict(boxes=[r['box'] for r in live], lr=[r['lr'] for r in live], tb=[r['tb'] for r in live],
-                   sil={f'{ix[id(a)]},{ix[id(b)]}': sil[(id(a), id(b))] for a, b in pairs},
-                   look={f'{ix[id(a)]},{ix[id(b)]}': look[(id(a), id(b))] for a, b in pairs}, nose={})
-        for sd in live:
-            for fr_ in live:
-                if fr_ is sd:
-                    continue
-                for rr_ in [None] + [x for x in live if x is not sd and x is not fr_]:
-                    v_ = nose_score(sd, im, fr_, rr_)
-                    dbg['nose'][f'{ix[id(sd)]},{ix[id(fr_)]},{"-" if rr_ is None else ix[id(rr_)]}'] = v_
-        json.dump(dbg, open(os.environ['PANELS_DEBUG'], 'w'))
     best = max((v for v in look.values() if v is not None), default=-1)
     # (10-19, tuned on the rendered turnarounds' tuning half) only the views of the
     # height most share (ELEV_H): the elevations; then mirror pairs — outline likeness once flipped ≥ PAIR_SIL

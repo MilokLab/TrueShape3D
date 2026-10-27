@@ -1,6 +1,9 @@
 """
-Stage 6 — relations, symmetry as a small correction, primitives; each step re-measured against the original sheet
-(zoom_check.score) and kept only when it does not drop (user's acceptance rule). The four techniques the user chose
+Stage 5–6 shape steps — relations, symmetry as a small correction, primitives, the face-on cut; each step measured
+against the original sheet (zoom_check.score) and recorded — kept on its own evidence (10-26: the comparison is a tool,
+not the judge), a move only when it does not shear the surface (ST_SHEAR). make_asset runs it twice: stage 5 (the
+detail: primitives, face-on cut — ST_SKIP=pair,centre) and stage 6 (the check and alignment: pairs, centre parts —
+ST_SKIP=primitive,face-on). The four techniques the user chose
 (10-14, with another AI's review) in the places decided for them — their valid parts for their purpose, not the
 methods whole, implemented here (no library or model installed):
 
@@ -12,19 +15,16 @@ methods whole, implemented here (no library or model installed):
                            closed by ST_PULL × e — symmetry as a small correction, not a copy (user 10-15) — split by
                            the original's support: the part the sheet holds better moves less
   b centre parts           a centre part's centre drawn toward the body line by ST_PULL × e × (1 − its support)
-  c structure heights      a part lying in a drawn structure (struct_stage.py, consistent 1:3) drawn toward that
-                           structure's height by ST_PULL × (1 − its support)
-  moves fade out over ST_FADE near the part's border (no tear); a, b, c each re-measured
+  moves fade out over ST_FADE near the part's border (no tear); a and b each measured
 3 primitives (Light-SQ's idea, our code: a part re-made as one simple shape where that reads better)
                            planar patches with holes (filled cells < ST_FILL of the outline's) or of low support are
                            re-made from their outline by one superellipse per piece (whole, or a quarter from the inner-
                            rear corner; turn and exponent searched on a grid — round to boxy), at their own thickness;
                            what the new plate adds must be held by a view (fill_evidence, 1:3: seen alone — inside the
                            drawing; seen over our shape — our undrawn lines there go away) and contradicted by none, and
-                           the score must not drop (low support alone: must rise)
+                           the comparison's score is recorded
 4 residual (ResFit's idea) the drawn thin members our shape lacks are the post-process's lines.py (a tube each, at the
                            drawing's width); holes in plates are filled by 3
-ST_MIRROR=1: the old whole mirror (half copied) as a candidate — off by default (user 10-15: not the main tool)
 
 No learned component.
 (runtime/envs/main/bin/python)
@@ -52,9 +52,8 @@ ST_FADE_K = float(os.environ.get('ST_FADE_K', '5'))       # (10-26) and over at 
 ST_SHEAR = float(os.environ.get('ST_SHEAR', '0.3'))       # (10-26) a move may shear a face's edges at most this much
 ST_FILL = float(os.environ.get('ST_FILL', '0.85'))        # a plate whose cells fill less of its outline has holes
 ST_TOL = float(os.environ.get('ST_TOL', '0.005'))         # the mirrored shape may lose this much mean IoU at most
-ST_EPS = float(os.environ.get('ST_EPS', '0.004'))         # the kept half reaches this far over the plane
 ST_T = float(os.environ.get('ST_T', '0.012'))             # primitive plate thickness
-ST_SKIP = [k for k in os.environ.get('ST_SKIP', '').split(',') if k]   # (tests) steps whose name starts so: not tried
+ST_SKIP = [k for k in os.environ.get('ST_SKIP', '').split(',') if k]   # steps whose name starts so: not tried (stage 5 / 6)
 ST_CELL = 0.004
 
 
@@ -147,30 +146,6 @@ def plate_from_polys(polys, h, thick):
             b0, b1 = base + 2 + n + i, base + 2 + n + j
             faces += [(base, t0, t1), (base + 1, b1, b0), (t0, b0, b1), (t0, b1, t1)]
     return np.array(verts, float), np.array(faces, int)
-
-
-def mirrored(V, F, P, q, nrm, side):
-    """The half of (V, F, P) on `side` of the plane (point q, normal nrm) kept — reaching ST_EPS over it — and its
-    mirror image added."""
-    s = (V - q) @ nrm * side
-    keep = s >= -ST_EPS
-    fk = keep[F].all(1)
-    remap = -np.ones(len(V), int)
-    remap[keep] = np.arange(keep.sum())
-    Vk, Fk, Pk = V[keep], remap[F[fk]], P[keep]
-    Vm = Vk - 2 * ((Vk - q) @ nrm)[:, None] * nrm
-    return np.concatenate([Vk, Vm]), np.concatenate([Fk, Fk[:, ::-1] + len(Vk)]), np.concatenate([Pk, Pk])
-
-
-def outline_iou(V, F, vl, fov, alpha):
-    ras = RL.Raster(V, F)
-    out = {}
-    for f, c2w in vl:
-        m = ras.view(c2w, fov)[0] >= 0
-        out[f] = float((m & alpha[f]).sum() / max((m | alpha[f]).sum(), 1))
-    del ras
-    torch.cuda.empty_cache()
-    return out
 
 
 def support_of(V, F, P, views_dir, sheets):
@@ -315,9 +290,9 @@ def main():
     def measure():
         state['sup'], state['score'] = support_of(V, F, P, views_dir, sheets)
 
-    def step(name, fn, strict=False):
-        """One candidate change on (V, F, P), re-measured; kept only when the score does not drop. Judged one change at
-        a time (10-15: judged in a batch, one bad move reverted the good ones)."""
+    def step(name, fn):
+        """One candidate change on (V, F, P), measured and recorded; kept on its own evidence, a move only when it does
+        not shear the surface. One change at a time (10-15: judged in a batch, one bad move reverted the good ones)."""
         nonlocal V, F, P, SRC
         if any(name.startswith(k) for k in ST_SKIP):
             print(f'[stage6] {name}: skipped (ST_SKIP)', flush=True)
@@ -334,29 +309,25 @@ def main():
             assert len(V2) == len(V), f'{name}: rows changed without their sources'
             src2 = SRC
         sup2, after = support_of(V2, F2, P2, views_dir, sheets)
-        # relations: not worse; a primitive replaces a part — only when better (the decided rule: 'replaced only where
-        # the comparison reads better')
-        ok = after['total'] > state['score']['total'] + 0.001 if strict else after['total'] >= state['score']['total'] - 0.001
-        if os.environ.get('ZC_ACCEPT') == 'evidence':
-            # (10-26, docs/DESIGN_PLAN_1026.md §4) the close-up comparison is a tool, not the judge: a step its own evidence
-            # proposed is kept; the score is recorded only — except a move that would shear the surface (the car's and
-            # the shuttle's staircase, 10-26: a part moved along its blocky border)
-            ok = True
-            if len(V2) == len(V):
-                # a move is made when it bends the surface without shearing it: per face, how far its corners move
-                # apart against its longest edge (99.9th percentile) at most ST_SHEAR — the smooth fade above keeps
-                # ordinary moves well under it; a piece standing on its own moves whole (no shear at all)
-                dv = V2 - V
-                if np.abs(dv).max() > 1e-7:
-                    fd = dv[F]
-                    spread = np.maximum.reduce([np.linalg.norm(fd[:, a] - fd[:, b], axis=1) for a, b in ((0, 1), (1, 2), (2, 0))])
-                    fv = V[F]
-                    edge = np.maximum.reduce([np.linalg.norm(fv[:, a] - fv[:, b], axis=1) for a, b in ((0, 1), (1, 2), (2, 0))])
-                    shear = float(np.percentile(spread / np.maximum(edge, 1e-9), 99.9))
-                    info['shear'] = round(shear, 3)
-                    if shear > ST_SHEAR:
-                        ok = False
-                        info['not_made'] = f'would shear the surface ({shear:.2f} > {ST_SHEAR})'
+        # (10-26) the close-up comparison is a tool, not the judge: a step its own evidence proposed is kept; the score
+        # is recorded only (until 10-26: not worse, a primitive only when better) — except a move that would shear the
+        # surface (the car's and the shuttle's staircase, 10-26: a part moved along its blocky border)
+        ok = True
+        if len(V2) == len(V):
+            # a move is made when it bends the surface without shearing it: per face, how far its corners move
+            # apart against its longest edge (99.9th percentile) at most ST_SHEAR — the smooth fade above keeps
+            # ordinary moves well under it; a piece standing on its own moves whole (no shear at all)
+            dv = V2 - V
+            if np.abs(dv).max() > 1e-7:
+                fd = dv[F]
+                spread = np.maximum.reduce([np.linalg.norm(fd[:, a] - fd[:, b], axis=1) for a, b in ((0, 1), (1, 2), (2, 0))])
+                fv = V[F]
+                edge = np.maximum.reduce([np.linalg.norm(fv[:, a] - fv[:, b], axis=1) for a, b in ((0, 1), (1, 2), (2, 0))])
+                shear = float(np.percentile(spread / np.maximum(edge, 1e-9), 99.9))
+                info['shear'] = round(shear, 3)
+                if shear > ST_SHEAR:
+                    ok = False
+                    info['not_made'] = f'would shear the surface ({shear:.2f} > {ST_SHEAR})'
         rec['steps'].append(dict(step=name, accepted=bool(ok), score_before=state['score']['total'], score_after=after['total'], **info))
         print(f'[stage6] {name}: {info.get("summary", "")} — score {state["score"]["total"]} → {after["total"]} → {"kept" if ok else "reverted"}', flush=True)
         if ok:
@@ -410,35 +381,6 @@ def main():
                 return None
             return moved_V(p, np.array([ST_PULL * e * (1 - s_) * dw, 0.0, 0.0])), F, P, dict(summary=f'{labels[p]["name"]} toward the body line (dw {dw:.3f})')
         step(f'centre {lab["name"]}', centre_move)
-
-    # 2c plate parts filling a drawn structure (a wing): toward that structure's height, the less held more. Off by
-    # default (10-20 user: a shuttle's wing came out rippled — the move lifts one part of a continuous wing, ~0.7 m on
-    # the 37.5 m shuttle, and the surface tears or creases where it meets the rest; smoother weights did not remove it,
-    # leaving the move out did). ST_HEIGHT=1: on
-    ss = (rel.get('structures_s') or []) if os.environ.get('ST_HEIGHT', '0') == '1' else []
-    for p, lab in labels.items():
-        st = lab.get('structure')
-        if not st or lab['shape'] != 'plate' or not (P == p).any():
-            continue
-        k = int(st['name'][1:3])
-        if k >= len(ss) or ss[k].get('odd_view') or ss[k]['kind'] not in ('band', 'line'):
-            continue
-        Q = V[P == p]
-        span = max(ss[k]['x1'] - ss[k]['x0'], 1e-6)
-        if (np.percentile(Q[:, 0], 95) - np.percentile(Q[:, 0], 5)) < 0.3 * span:
-            continue                                          # a strut or a joint inside the band, not the band itself
-
-        def height_move(sup, p=p, k=k):
-            h = float(np.median(V[P == p][:, 1]))
-            dh = ss[k]['y'] - h
-            s_ = np.nan_to_num(sup[p], nan=0.5)
-            if abs(dh) < 0.004:
-                return None
-            V2 = V.copy()
-            dy_ = float(np.clip(ST_PULL * (1 - s_) * dh, -ST_CAP, ST_CAP))
-            V2[:, 1] += fade_weights(V, P, p, ST_FADE_K * abs(dy_)) * dy_
-            return V2, F, P, dict(summary=f'{labels[p]["name"]} toward S{k:02d} height (dh {dh:.3f})')
-        step(f'height {lab["name"]}', height_move)
 
     # 3 primitives (Light-SQ's idea — split into simple pieces, each re-made as one shape): the planar patches inside
     # every part below 15 % of the shape (10-15: a tail box is one 'block' part of several plates — judged as plates it
@@ -546,7 +488,7 @@ def main():
                                     fits=fits, thickness=round(thick, 4), added_views=fv, _src=np.concatenate([SRC[used], pv]))
         # a plate with holes is re-made to fill them (the user's defect: the tail plate partly gone) — kept when not
         # worse; one picked for low support alone must read better
-        step(f'primitive {labels[x["p"]]["name"]}', prim, strict=not x['fill'] < ST_FILL)
+        step(f'primitive {labels[x["p"]]["name"]}', prim)
 
     # 4 the big shape against the original sheet, roughly (user 10-15: the relations only, the big shape — not the detail)
     from image_to_3d.repair import zoom_check as ZC
@@ -634,79 +576,6 @@ def main():
     if os.environ.get('ST_FACECUT', '1') == '1':       # (10-18: 0 to leave it out — the owl's gaps traced)
         step('face-on cut', face_on_cut)
 
-    # 4b hidden copies: a horizontal plate covered from above by another of ours (≥ 90 % of its cells) whose picture in
-    # all views but one (1:3) is already covered by the rest of our shape (≥ 60 % of its pixels) adds nothing a drawing asks
-    # for — a copy (10-15: the front band, the head wing and the tail plate overlapping, generated once more under the
-    # lower wing); removed, kept out only when the score does not drop
-    tri = V[F]
-    n = np.cross(tri[:, 1] - tri[:, 0], tri[:, 2] - tri[:, 0])
-    n /= np.maximum(np.linalg.norm(n, axis=1, keepdims=True), 1e-12)
-    c = tri.mean(1)
-    hz = np.abs(n[:, 1]) > 0.85
-    # (10-27 optimisation: the candidates took ~14 s on the shuttle even with the step skipped — the evidence flow skips it)
-    hz &= os.environ.get('ST_HIDDEN', '1') == '1' and not any('hidden plate'.startswith(k) for k in ST_SKIP)
-    G = 0.01
-    cell = np.floor(c[:, [0, 2]] / G).astype(int)
-    slab = np.floor(c[:, 1] / G).astype(int)
-    occ_above = {}
-    for (i, k), y_ in zip(map(tuple, cell[hz]), slab[hz]):
-        occ_above.setdefault((i, k), []).append(y_)
-    occ_above = {k_: max(v_) for k_, v_ in occ_above.items()}
-    cand = []
-    for y_ in np.unique(slab[hz]):
-        sel = np.nonzero(hz & (slab == y_))[0]
-        if len(sel) < 100:
-            continue
-        cc_ = cell[sel] - cell[sel].min(0)
-        grid = np.zeros(tuple(cc_.max(0) + 1), bool)
-        grid[cc_[:, 0], cc_[:, 1]] = True
-        lab, nl = ndimage.label(grid)
-        fl = lab[cc_[:, 0], cc_[:, 1]]
-        for q in range(1, nl + 1):
-            fs = sel[fl == q]
-            cells_q = {tuple(x) for x in cell[fs]}
-            if len(cells_q) < 100:
-                continue
-            covered = sum(1 for k_ in cells_q if occ_above.get(k_, -10**9) >= y_ + 2) / len(cells_q)
-            if covered < 0.9:
-                continue
-            lo = c[fs].min(0) - [0.0, 0.006, 0.0]
-            hi = c[fs].max(0) + [0.0, 0.006, 0.0]
-            box = np.all((c >= lo) & (c <= hi), 1) & np.isin(np.floor(c[:, 1] / G).astype(int), [y_ - 1, y_, y_ + 1])
-            box &= np.array([tuple(x) in cells_q for x in cell]) if box.sum() else box
-            cand.append((int(y_), c[np.nonzero(box)[0]]))
-    for y_, cen_q in (cand if os.environ.get('ST_HIDDEN', '1') == '1' else []):    # (10-18: 0 to leave them out)
-        def hidden(sup, cen_q=cen_q, y_=y_):
-            from scipy.spatial import cKDTree
-            d_, idx = cKDTree(V[F].mean(1)).query(cen_q)        # (earlier steps may have changed the mesh)
-            fs = np.unique(idx[d_ < 1e-6])
-            fs = fs[sheet(fs)]                                    # a copy is a thin plate; a volume's wall stays (10-18)
-            if len(fs) < 100:
-                return None
-            rest = np.ones(len(F), bool)
-            rest[fs] = False
-            cov = {}
-            for f_, c2w_ in vl:
-                mine = ZC.render(V, F[fs], c2w_, fov, 1024)[0] >= 0
-                if mine.sum() < 50:
-                    continue
-                other = ZC.render(V, F[rest], c2w_, fov, 1024)[0] >= 0
-                cov[f_] = round(float((mine & ndimage.binary_dilation(other, iterations=2)).sum() / mine.sum()), 3)
-            # 1:3 — all views but at most one find its picture covered already (the odd view's word does not stand)
-            if len(cov) < 3 or sum(v_ >= 0.6 for v_ in cov.values()) < len(cov) - 1:
-                rec.setdefault('hidden_plate_not_copy', []).append(dict(height=round(y_ * G, 3), faces=int(len(fs)), covered=cov))
-                return None
-            drop = ~rest
-            return without(drop, dict(summary=f'hidden plate at height {y_ * G:+.2f} ({len(fs)} faces) — covered from above, its picture covered by the rest {cov}'))
-        step(f'hidden plate {y_ * G:+.2f}', hidden)
-
-    # (optional) the old whole mirror as a candidate
-    if os.environ.get('ST_MIRROR', '0') == '1' and e > 0:
-        def whole(sup):
-            Vm, Fm, Pm = mirrored(V, F, P, p0, rt, 1)
-            keep = (V - p0) @ rt >= -ST_EPS                       # mirrored()'s kept half; each copy takes its twin's colour
-            return Vm, Fm, Pm, dict(summary='whole mirror (half copied)', _src=np.concatenate([SRC[keep], SRC[keep]]))
-        step('whole mirror', whole)
     torch.save(dict(vertices=torch.tensor(V, dtype=torch.float32), faces=torch.tensor(F, dtype=torch.int32),
                     source=torch.tensor(SRC, dtype=torch.float32)), os.path.join(out, 'shape.pt'))
     np.savez_compressed(os.path.join(out, 'shape_parts.npz'), vpart=P.astype(np.int32), plate_id=plate_id)
