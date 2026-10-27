@@ -266,6 +266,8 @@ def command(j):
         cmd.append('--lod2')
     if j.get('seed') is not None:
         cmd += ['--seed', str(int(j['seed']))]
+    # (10-27) the plan view's turn asked only where the judgment is unsure — not again once chosen or left to it
+    cmd += ['--ask-plan', '0' if (j.get('top_rot') is not None or j.get('plan_auto')) else '1']
     if j.get('resume_from'):
         cmd += ['--from', j['resume_from']]        # (이어서 실행: the step it stopped at, the earlier results kept)
     elif j.get('part') == 'texture':
@@ -290,6 +292,11 @@ def finish(j, rc, jd):
     j['ended'] = time.time()
     j.pop('resume_from', None)
     if j['status'] == 'cancelled':
+        return
+    if rc == 3 and os.path.exists(os.path.join(jd, 'plan_ask.json')):
+        # the plan view's turn unsure: back to the check, the choice shown (make_asset --ask-plan)
+        j['status'], j['top_ask'] = 'check', True
+        j['ask_info'] = json.load(open(os.path.join(jd, 'plan_ask.json')))
         return
     if rc != 0:
         j['status'] = 'failed'
@@ -665,12 +672,13 @@ class H(BaseHTTPRequestHandler):
             boxes['side_flip'] = bool(req.get('flip'))
             if 'top' in boxes and req.get('top_rot') in (0, 90, 180, 270):
                 boxes['top_rot'] = int(req['top_rot'])         # (10-27: chosen in the page — make_asset turns the plan)
+            plan_auto = req.get('top_rot') == 'auto'          # (asked, and left to the judgment)
             json.dump(boxes, open(os.path.join(JOBS, jid, 'boxes.json'), 'w'), indent=1)
             label = (req.get('label') or j['label']).strip()
             sw = {k: bool(req.get('switches', {}).get(k, v[0])) for k, v in SWITCHES.items()}
             j.update(views=[dict(views[v['index']], role=v.get('role'), on=bool(v.get('on'))) for v in req.get('views', [])
                             if v['index'] in views],
-                     flip=bool(req.get('flip')), top_rot=boxes.get('top_rot'), nose_ok=True, label=label, safe=re.sub(r'[^\w가-힣-]+', '_', label).strip('_')[:40] or 'asset',
+                     flip=bool(req.get('flip')), top_rot=boxes.get('top_rot'), plan_auto=plan_auto, nose_ok=True, label=label, safe=re.sub(r'[^\w가-힣-]+', '_', label).strip('_')[:40] or 'asset',
                      length=float(req['length']), quality=req.get('quality', 'low'), part='shape',
                      seed=int(req['seed']) if req.get('seed') not in (None, '') else None, switches=sw,
                      outdir=(req.get('outdir') or '').strip(), status='queued', error='', copied_to='', gpu=chosen_gpu(st),
@@ -751,7 +759,8 @@ const STATUS={check:'시점 확인 대기',queued:'대기',running:'실행 중',
 const PART={shape:'형상',texture:'텍스처'};
 const stLabel=j=>(PART[j.part]&&['queued','running','done','failed','cancelled'].includes(j.status)?PART[j.part]+' ':'')+(STATUS[j.status]||j.status);
 const canGo=j=>['check','failed','cancelled','done'].includes(j.status),canTex=j=>j.shape_ok&&!['queued','running'].includes(j.status);
-function buttons(j){$('#go').disabled=!!j.imported||!canGo(j)||askNose(j);$('#tex').disabled=!!j.imported||!canTex(j);}
+const askTop=j=>!!j.top_ask&&topRot===null;
+function buttons(j){$('#go').disabled=!!j.imported||!canGo(j)||askNose(j)||askTop(j);$('#tex').disabled=!!j.imported||!canTex(j);}
 const ROLE={front:'정면',side:'측면',rear:'후면',side_mirror:'대칭 측면',top:'평면도',off:'(없음)'};
 const SW={lines:['가는 선 복원','와이어·지지대를 실제 굵기로'],
  mirror:['좌우 대칭','6단계가 없을 때 상자 대칭'],rails:['곧은 난간','선박용'],lod2:['LOD2 만들기','8 %, 1024 텍스처'],
@@ -833,14 +842,14 @@ function ask(j){const a=$('#ask');a.className='';a.innerHTML='';const miss=[];
  else if(sure&&sideView()){if(!miss.length)a.className='ask done';
   a.insertAdjacentHTML('beforeend',`${miss.length?'<br>':''}<span class="st">측면 방향 확정: ${$('#flip').checked?'좌우 뒤집기':'그린 그대로'} · </span><a href="#" id="reask">다시 고르기</a>`);
   $('#reask').onclick=e=>{e.preventDefault();sure=false;ask(j)}}
- // the plan view's turn (10-27 user: a bear's top photo taken upside down, the 1:3 judgment unsure): optional — left
- // at 자동 the judgment decides; a picture chosen is turned so and its camera kept at the rig. The rig's top camera
- // sees the front at the bottom of the picture
+ // the plan view's turn (10-27 user: a bear's top photo taken upside down): asked only when the run found the 1:3
+ // judgment unsure (j.top_ask, make_asset --ask-plan) — like the side's direction; a picture chosen is turned so and its
+ // camera kept at the rig, 판정대로 leaves it to the judgment. The rig's top camera sees the front at the bottom
  const tv=views.find(v=>v.on&&v.role==='top');
- if(tv&&!j.imported){a.insertAdjacentHTML('beforeend',`<div class="toprot"><span class="st">톱뷰 방향(선택): 앞(정면도에 보이는 쪽)이 <b>아래</b>에 오는 그림을 누르세요. 애매할 때만 — 그대로 두면 자동 판정.</span><div class="opts"></div></div>`);
+ if(tv&&!j.imported&&j.top_ask){a.className='ask';a.insertAdjacentHTML('beforeend',`<div class="toprot"><b>판별 보류 — 톱뷰(평면도) 방향을 정하지 못했습니다.</b> <span class="st">앞(정면도에 보이는 쪽)이 <b>아래</b>에 오는 그림을 누르세요 (판정 여유 ${(j.ask_info||{}).margin??''}).</span><div class="opts"></div></div>`);
   const o=a.querySelector('.toprot .opts');
-  [[null,'자동'],[0,'그대로'],[90,'왼쪽 90°'],[180,'180°'],[270,'오른쪽 90°']].forEach(([k,t])=>{const b=document.createElement('button'),f=document.createElement('figure');
-   if(k!==null)f.append(cropRot(tv.box,k));f.insertAdjacentHTML('beforeend',`<figcaption>${t}</figcaption>`);b.append(f);if(topRot===k)b.className='on';
+  [['auto','판정대로'],[0,'그대로'],[90,'왼쪽 90°'],[180,'180°'],[270,'오른쪽 90°']].forEach(([k,t])=>{const b=document.createElement('button'),f=document.createElement('figure');
+   if(k!=='auto')f.append(cropRot(tv.box,k));f.insertAdjacentHTML('beforeend',`<figcaption>${t}</figcaption>`);b.append(f);if(topRot===k)b.className='on';
    b.onclick=()=>{topRot=k;ask(j)};o.append(b)})}
  buttons(j)}
 // the box turned counter-clockwise by k degrees (prepare_views' ,rot<k>)

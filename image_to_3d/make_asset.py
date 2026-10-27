@@ -305,6 +305,8 @@ def main():
     ap.add_argument('--until', default=None, help='stop after this step')
     ap.add_argument('--quality', default='low', choices=['low', 'high'])
     ap.add_argument('--seed', type=int, default=None)
+    ap.add_argument('--ask-plan', dest='ask_plan', type=int, default=0,
+                    help='1 (the web page): stop after the cameras step, exit 3, when the plan view\'s turn is unsure')
     a = ap.parse_args()
     o = os.path.abspath(a.out)
     os.makedirs(o, exist_ok=True)
@@ -400,6 +402,17 @@ def main():
         run([PY, *M('cameras'), 'coherent', P('views'), P('views_fit')], log, env=env)
         rec['camera_fit'] = json.load(open(P('views_fit/camera_fit.json')))
         rec['views_dir'] = 'views_fit'
+        # (10-27 user) the plan view's quarter turn asked of the person only where its 1:3 judgment is unsure (its
+        # margin under the tie — a bear's top photo, 0.014): plan_ask.json, exit 3; the web page then shows the
+        # choice and starts again with it (top_rot) — like the side's direction
+        pt = rec['camera_fit'].get('plan_turn') or {}
+        m_top = (pt.get('margins') or {}).get('톱뷰')
+        if a.ask_plan and 'top_rot' not in json.load(open(P('panels.json'))) and pt and m_top is not None and m_top < pt.get('tie', 0.02):
+            json.dump(dict(margin=m_top, tie=pt.get('tie', 0.02), judged=(pt.get('chosen') or {}).get('톱뷰')),
+                      open(P('plan_ask.json'), 'w'), indent=1)
+            json.dump(rec, open(rec_path, 'w'), indent=1, ensure_ascii=False)
+            print(f'[make_asset] the plan view\'s turn is unsure (margin {m_top} < {pt.get("tie", 0.02)}) — asked of the person', flush=True)
+            raise SystemExit(3)
         # the object's size in frame chosen before generating (user 10-15: decided ahead, not retried on "out of
         # memory"): the generator's memory grows with the surface, the visual hull's share of the cube says how much
         # the object fills. Over FILL_HULL (0.07) the views are framed at (FILL_HULL / share)^(1/3), at most down to

@@ -281,4 +281,14 @@ def project(tex, uv, verts_glb, faces, normals_glb, views_dir, base_used):
     flat[idx[got]] = c_ * proj + (1 - c_) * flat[idx[got]]
     share = float(conf.sum() / max(len(conf), 1))
     print(f'[texture] project: {share:.1%} of the used texels\' colour from the views (weighted), the rest the generator\'s', flush=True)
-    return (out * 255).round().byte().cpu().numpy(), share
+    res = (out * 255).round().byte().cpu().numpy()
+    # (10-27, the car's dark triangles and chart outlines) the texels no triangle covers — the gutters between the
+    # charts and the triangles too small in UV to hold a texel centre — still held the generator's colours to_glb's
+    # inpaint put there before this recolouring (a black car's: dark), and a face samples them; each now takes the
+    # colour of the nearest covered texel (23 % of the car's gutter texels were > 40 levels darker than their chart)
+    from scipy import ndimage
+    covn = cov.cpu().numpy()
+    if (~covn).any() and covn.any():
+        _, (iy, ix) = ndimage.distance_transform_edt(~covn, return_indices=True)
+        res[~covn] = res[iy[~covn], ix[~covn]]
+    return res, share

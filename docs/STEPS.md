@@ -8,7 +8,7 @@
 |---|---|---|
 | panels | `views/panels.py` (+ `views/mask.py`, `views/view_depth.py`(envs/mono)) | 시트에서 시점 그림 찾기(`--boxes`로 손 지정 가능), 역할·측면 방향 판별 |
 | views | `views/prepare_views.py` (+ `views/thin.py`) | 배경 제거·바닥 그림자 제거·리그(`camera/rig_4views.json`)에 맞춰 배치 |
-| cameras | `camera/cameras.py`, `camera/view_pitch.py` | 0단계: 그림 자체 기울기, 1:3 평면도·후면 90° 돌림(근거가 약하면 리그 유지, 웹 화면에서 평면도 방향을 고르면 그 방향 — `top_rot`, `CAM_FIXED`), 내려본 각도(`CAM_PITCH`) |
+| cameras | `camera/cameras.py`, `camera/view_pitch.py` | 0단계: 그림 자체 기울기, 1:3 평면도·후면 90° 돌림(근거가 약하면 리그 유지, 평면도 돌림의 판정 여유가 0.02 미만이면 웹 화면이 멈추고 방향을 물음 — `--ask-plan`, 고르면 `top_rot`·`CAM_FIXED`), 내려본 각도(`CAM_PITCH`) |
 | witness | `camera/geo_cameras.py`, `camera/geo_witness.py`(envs/geo, envs/mono) | 깊이 증인 넷(VGGT 시점별·MapAnything·DA3·MoGe-2) — 깊이만 쓰고 카메라 추정은 쓰지 않음. RAM이 `WITNESS_OVERLAP_GB`(32) 이상이면 VGGT(CPU)를 GPU 증인과 동시에 |
 | struct | `structure/struct_stage.py` (+ `structure/structure_map.py`) | S단계: 시점별 구조 대응·공유 치수(기본 경로에서는 기록·검사용) |
 | generate | `generation/generate_mv.py` (+ `generation/diag.py`, `generation/decoder_chunks.py`) | 투표함 + 1차 생성: Pixal3D 다중 시점 생성, 복셀마다 시점별 특징을 가시성 3상태(보임·가려짐·모름, `FUSE_VIS`)로 섞음(`ballot.png`), 형상만 — low 32³→512→1536, high 64³→1536(둘 다 토큰 상한에 맞춰 128씩 낮춤, high는 최저 1024). 형상 잠재의 시작 노이즈는 칸 좌표로 정해짐(`KEYED_NOISE`). 시드: 후보(`SEED_PICK`, 웹 화면 「시드 후보 수」, 기본 5)의 32³ 뼈대만 12스텝으로 뽑아 하나를 고르고(약 75초), 고른 시드를 `make_asset.json`의 `seed_used`에 기록해 4단계 재생성·텍스처까지 같은 시드로. `--seed`로 고정하면 고르기 없음 |
