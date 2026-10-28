@@ -19,7 +19,7 @@
 | OS | Linux x86_64, 또는 Windows 10/11의 WSL2 (검증: WSL2 Ubuntu 22.04) |
 | GPU | NVIDIA RTX 30 시리즈 이상, VRAM 8 GB 이상 (검증: RTX 3060 Ti 8 GB). FlashAttention 2 때문에 20 시리즈 이하는 안 됩니다 |
 | RAM | 16 GB 이상 (32 GB 권장). 작업 중 최대 약 11 GB를 씁니다 |
-| 디스크 | 설치 후 약 59 GB, 설치 중 최대 약 65 GB(10-26 이전 실측 55·61 GB + TripoSplat 3.6 GB), 작업 하나에 1 GB 안팎 |
+| 디스크 | 설치 후 약 34 GB(`runtime/` 18 GB + `~/.cache`의 모델 캐시 16 GB, 10-29 실측), 설치 중 최대 약 40 GB, 작업 하나에 1 GB 안팎(끝나면 중간 파일을 지움) |
 | 프로그램 | git, gcc/g++ 11~13, Python 3.10(venv 포함), [Blender](https://www.blender.org/download/) (5.0에서 검증) |
 | 계정 | Hugging Face 계정. 승인이 필요한 모델 세 개를 받는 데 씁니다(아래 2번) |
 
@@ -46,7 +46,7 @@ cd TrueShape3D
 그다음 [Access Tokens](https://huggingface.co/settings/tokens)에서 **Read** 권한 토큰을 만들어 둡니다. 설치할 때
 환경변수로 넘기거나(`HF_TOKEN=hf_...`), 설치 뒤 `runtime/envs/main/bin/hf auth login`으로 로그인합니다.
 
-**3. 설치 스크립트** — 실행 환경 세 개, 외부 소스, CUDA 확장 빌드, 가중치 약 34 GB를 `runtime/`에 받습니다.
+**3. 설치 스크립트** — 실행 환경 세 개(PyTorch 등 세 환경이 같은 버전으로 쓰는 패키지는 `envs/shared`에 한 번만), 외부 소스, CUDA 확장 빌드, 가중치를 `runtime/`과 모델 캐시에 받습니다(합계 약 34 GB).
 네트워크와 CPU에 따라 1~2시간 걸립니다. 중간에 실패하면 다시 실행하세요. 끝난 단계는 건너뜁니다.
 
 ```bash
@@ -137,7 +137,7 @@ one TripoSplat 3DGS per view, of which only the patch facing that view is kept �
 decides in one place only (a view that did not see a spot never says it is absent). Then detail fixes and alignment
 against the drawing. The web page is in Korean.
 
-**Requirements:** Linux x86_64 or WSL2, NVIDIA RTX 30 series or newer with 8 GB+ VRAM, 16 GB+ RAM, about 59 GB of disk,
+**Requirements:** Linux x86_64 or WSL2, NVIDIA RTX 30 series or newer with 8 GB+ VRAM, 16 GB+ RAM, about 34 GB of disk (40 GB during the install),
 git, gcc/g++ 11–13, Python 3.10 with venv, Blender (tested with 5.0), and a Hugging Face account with access to
 `facebook/sam3`, `facebook/VGGT-1B-Commercial` and `facebook/dinov3-vitl16-pretrain-lvd1689m`.
 

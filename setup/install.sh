@@ -2,8 +2,9 @@
 # One-time install of everything the 3D asset maker runs on, into runtime/ (or $I3D_HOME): three Python environments,
 # the outside sources at the tested commits, the CUDA extensions built for this GPU, and the model weights.
 #
-#   setup/install.sh                 everything (about 39 GB when done — 10-29: PyTorch and the packages pinned alike shared by
-#                                    the three environments — plus the Hugging Face cache; 1–2 h depending on the network)
+#   setup/install.sh                 everything (about 34 GB when done: 18 GB under runtime/ — PyTorch and the packages the
+#                                    three environments pin alike installed once, 10-29 — and 16 GB of model caches in
+#                                    ~/.cache; 1–2 h depending on the network)
 #   setup/install.sh --no-weights    environments only (setup/download_weights.py later)
 #
 # Needs: Linux x86_64 or WSL2, an NVIDIA GPU of the RTX 30 series or newer (8 GB), git, gcc/g++ (11–13), Python 3.10
@@ -43,7 +44,7 @@ BASE_PY=${I3D_BASE_PY:-$(command -v python3.10 || true)}
   || die "$BASE_PY is not a Python 3.10 with venv (sudo apt install python3.10-venv)"
 FREE=$(df -BG --output=avail "$H" | tail -1 | tr -dc 0-9)
 echo "free space at $H: ${FREE} GB"
-[ "$FREE" -ge 65 ] || echo "!! less than 65 GB free — about 55 GB stays, and the install peaks near 61 GB"
+[ "$FREE" -ge 45 ] || echo "!! less than 45 GB free — about 34 GB stays, and the install peaks near 40 GB (the CUDA toolkit for the build)"
 
 # --------------------------------------------------------------------------------------------- outside sources (pinned)
 clone() {  # url dir commit
