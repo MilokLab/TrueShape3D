@@ -277,6 +277,47 @@ def blender(args, log):
     run([paths.blender(), '-b', '--factory-startup', '-t', '4', '--python', winpath(os.path.join(HERE, 'blender', 'blender_fix.py')), '--'] + args, log, nice=False)
 
 
+# (10-29 user) once the run has made the asset, the intermediates go: a job kept 1.8 GB of which the delivered files
+# were 0.4. What stays: the delivered files, the records and pictures, the views (the web page shows them), and what a
+# texture made again reads — raw.pt (the latent, the colour volume), final.ply, smooth.ply (the normal map's source),
+# s6's shape and parts (the colour follows stage 6; the shape analysis reads the parts), integrate/ (the texture is fused
+# with its weights), the thin lines and railings.
+# A run started again from an earlier step makes them anew. POST_CLEAN=0: all kept
+CLEAN_DIRS = ['s0', 's1', 's3', 'g2', 'g2s3', 's5', 's5d', 's5x', 'splat', 'witness', 'mask_cache', 'qem_probes',
+              'gen_generate', 'gen_tex', 'views_geo']
+CLEAN_FILES = ['dense.ply', 'dense_nr.ply', 'qem.ply', 'hull.ply', 'final_gen.ply', 'final.blend', 'lod1.blend', 'lod2.blend',
+               'lod1.ply', 'lod2.ply', 'proxy.ply', 'proxy_cull.ply', 'proxy_nr.ply', 'proxy_nr_removed.ply', 'post_mesh.json']
+S6_KEEP = {'shape.pt', 'shape_parts.npz', 'shape.json'}
+
+
+def clean_intermediate(o):
+    """The job folder's intermediates removed (CLEAN_*) → MB freed."""
+    freed = 0
+    def size(p):
+        if os.path.isdir(p):
+            return sum(os.path.getsize(os.path.join(r, f)) for r, _, fs in os.walk(p) for f in fs)
+        return os.path.getsize(p) if os.path.exists(p) else 0
+    for d in CLEAN_DIRS:
+        p = os.path.join(o, d)
+        if os.path.isdir(p):
+            freed += size(p)
+            shutil.rmtree(p, ignore_errors=True)
+    for f in CLEAN_FILES:
+        p = os.path.join(o, f)
+        if os.path.exists(p):
+            freed += size(p)
+            os.remove(p)
+    s6 = os.path.join(o, 's6')
+    if os.path.isdir(s6):
+        for f in os.listdir(s6):
+            if f not in S6_KEEP:
+                p = os.path.join(s6, f)
+                freed += size(p)
+                shutil.rmtree(p, ignore_errors=True) if os.path.isdir(p) else os.remove(p)
+    print(f'[make_asset] intermediates removed: {freed / 2 ** 20:.0f} MB (POST_CLEAN=0 keeps them)', flush=True)
+    return round(freed / 2 ** 20)
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('sheet')
@@ -835,6 +876,8 @@ def main():
             print(f'[make_asset] stopped after {name} (--until)', flush=True)
             return
     drop_caches(log)
+    if os.environ.get('POST_CLEAN', '1') == '1':
+        rec['cleaned_mb'] = clean_intermediate(o)
     rec['total'] = round(sum(rec['steps'].values()), 1)
     json.dump(rec, open(rec_path, 'w'), indent=1, ensure_ascii=False)
     print(f'[make_asset] done in {rec["total"]} s → {o}', flush=True)

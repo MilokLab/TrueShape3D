@@ -2,7 +2,8 @@
 # One-time install of everything the 3D asset maker runs on, into runtime/ (or $I3D_HOME): three Python environments,
 # the outside sources at the tested commits, the CUDA extensions built for this GPU, and the model weights.
 #
-#   setup/install.sh                 everything (about 55 GB when done, 1–2 h depending on the network)
+#   setup/install.sh                 everything (about 39 GB when done — 10-29: PyTorch and the packages pinned alike shared by
+#                                    the three environments — plus the Hugging Face cache; 1–2 h depending on the network)
 #   setup/install.sh --no-weights    environments only (setup/download_weights.py later)
 #
 # Needs: Linux x86_64 or WSL2, an NVIDIA GPU of the RTX 30 series or newer (8 GB), git, gcc/g++ (11–13), Python 3.10
@@ -86,14 +87,36 @@ echo "CUDA toolkit: $CUDA"
 export CUDA_HOME=$CUDA PATH=$CUDA/bin:$PATH TORCH_CUDA_ARCH_LIST=$CAP MAX_JOBS=$JOBS
 
 # ------------------------------------------------------------------------------------------------------- environments
+# (10-29 user) the packages the three lists pin alike — PyTorch 2.6.0+cu124 and its CUDA libraries among them, 4.2 GB an
+# environment — installed once into envs/shared; each environment reads them through a .pth after its own
+# site-packages (its own versions win). The CUDA extensions are built against that one PyTorch.
+SHARED=$H/envs/shared
+python3 - "$REQ" "$H/tmp/shared.txt" <<'PY'
+import sys
+req, out = sys.argv[1], sys.argv[2]
+lists = [[l.strip() for l in open(f'{req}/requirements-{n}.txt') if l.strip() and not l.startswith('#')] for n in ('main', 'geo', 'mono')]
+common = [l for l in lists[0] if not l.startswith('-') and 'git+' not in l and all(l in x for x in lists[1:])]
+opts = [l for l in lists[0] if l.startswith('--')]
+open(out, 'w').write('\n'.join(opts + common) + '\n')
+print(f'shared: {len(common)} packages')
+PY
+if ! done_ env_shared; then
+  say "envs/shared (the packages all three environments pin alike)"
+  [ -x "$SHARED/bin/python" ] || "$BASE_PY" -m venv "$SHARED"
+  "$SHARED/bin/pip" install -q "pip==26.2.1"
+  "$SHARED/bin/pip" install -q --no-deps -r "$H/tmp/shared.txt"
+  mark env_shared
+fi
+SHARED_SITE=$("$SHARED/bin/python" -c "import sysconfig; print(sysconfig.get_paths()['purelib'])")
 venv() {  # name requirements-file setuptools-version
   local E=$H/envs/$1
   [ -x "$E/bin/python" ] || "$BASE_PY" -m venv "$E"
+  echo "$SHARED_SITE" > "$("$E/bin/python" -c "import sysconfig; print(sysconfig.get_paths()['purelib'])")/_i3d_shared.pth"
   "$E/bin/pip" install -q "pip==26.2.1" "setuptools==$3" "wheel==0.48.0"
   # the wheels first (torch among them), then the packages built from source: FlexGEMM compiles against that torch
   # (--no-build-isolation), the pure-Python ones get their own build tools as pip does by default (Depth Anything 3:
   # hatchling, which the environment itself does not need)
-  grep -v 'git+' "$REQ/$2" > "$H/tmp/$1.wheels.txt"
+  grep -v 'git+' "$REQ/$2" | grep -vxF -f <(grep -v '^--' "$H/tmp/shared.txt") > "$H/tmp/$1.wheels.txt"
   { grep '^--' "$REQ/$2"; grep 'git+' "$REQ/$2" | grep -v FlexGEMM || true; } > "$H/tmp/$1.src.txt"
   { grep '^--' "$REQ/$2"; grep 'git+' "$REQ/$2" | grep FlexGEMM || true; } > "$H/tmp/$1.cuda.txt"
   "$E/bin/pip" install -q --no-deps -r "$H/tmp/$1.wheels.txt"
