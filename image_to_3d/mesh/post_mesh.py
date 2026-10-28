@@ -9,13 +9,15 @@ usage: post_mesh.py <dense.ply> <out dir> <voxel>
   2 even     CuMesh's GPU reduction (edge-length and skinny-triangle terms): even, well-shaped triangles, as many as
              give edges of about POST_EDGE (2.8) voxels over the surface's area (the shuttle: about 1 M — the remesher
              takes 2.5 min there; at 2 voxels, 1.9 M, it took 10)
-  3 smooth   rolling guidance normal filtering over POST_SIGMA (3) voxels, vertices held to 3 voxels
+  3 smooth   rolling guidance normal filtering over POST_SIGMA (2.5) voxels, vertices held to 3 voxels (10-29 user:
+             at 3 a car's roof and rear window creases, a few degrees, faded)
              (surface_denoise.py): the generator's stair and wobble eased, folds kept
   4 repair   duplicate and degenerate faces out, non-manifold edges repaired, small holes filled, one orientation —
              the remesher needs a manifold
   5 adapt    adaptive remeshing (pmp-library, MIT: Botsch & Kobbelt 2004 with Dunyach et al. 2013's curvature-adaptive
              edge length, folds over 30° kept as feature lines; runtime/bin/pmp_remesh, built by setup/install.sh):
-             dense where the surface bends, large where it is flat, even within one region. Without the program the
+             dense where the surface bends, large where it is flat, even within one region; curvature error 0.1 voxel
+             (at 0.25 a car's windscreen, roof and rear window ran into one shell). Without the program the
              step is skipped (said in the record)
 The stair and the wobble come from the generator (its grid, its stage 4–6 shape); none of these steps makes them.
 """
@@ -34,7 +36,7 @@ from image_to_3d.mesh import surface_denoise as SD
 
 FS = float(os.environ.get('POST_FS', '0.5'))
 EDGE = float(os.environ.get('POST_EDGE', '2.8'))
-SIGMA = float(os.environ.get('POST_SIGMA', '3'))
+SIGMA = float(os.environ.get('POST_SIGMA', '2.5'))
 PMP = os.environ.get('PMP_REMESH', os.path.join(paths.HOME, 'bin', 'pmp_remesh'))
 
 
@@ -45,8 +47,10 @@ def remesh(V, F, voxel, out_dir):
         f.write(np.array([len(V), len(F)], np.int64).tobytes())
         f.write(np.ascontiguousarray(V, np.float64).tobytes())
         f.write(np.ascontiguousarray(F, np.int32).tobytes())
-    # min edge 0.5 voxel, max 23 voxels, curvature error 0.25 voxel, folds over 30°, 5 rounds (the shuttle, 10-28)
-    r = subprocess.run([PMP, a, b, str(0.5 * voxel), str(23 * voxel), str(0.25 * voxel), '30', '5'],
+    # min edge 0.5 voxel, max 23 voxels, curvature error 0.1 voxel, folds over 30°, 5 rounds (10-29 user: at 0.25 a car's
+    # windscreen, roof and rear window ran into one smooth shell — those creases fold a few degrees, no fold line keeps
+    # them; at 0.1 the remesher keeps triangles there: the car 254 k → 534 k faces)
+    r = subprocess.run([PMP, a, b, str(0.5 * voxel), str(23 * voxel), str(0.1 * voxel), '30', '5'],
                        capture_output=True, text=True)
     print(r.stderr.strip(), flush=True)
     if r.returncode or not os.path.exists(b):

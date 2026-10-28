@@ -21,7 +21,7 @@
 | shape | `repair/stage6_shape.py` | 6단계 검사·정렬: 짝 부품·중심선·높이 정렬을 부드러운 감쇠로 옮기고(`ST_FADE`), 면 찢어짐·계단이 없을 때만(`ST_SHEAR`) 채택 → `s6/` |
 | solidify | `mesh/solidify.py` | 이중 껍질 → 닫힌 단일 면. 표면은 듀얼 컨투어링으로 뽑음(`SOLID_EXTRACT=dc`, 기본) — 칸마다 꼭짓점을 생성기 평면(두께만큼 띄움)이 만나는 곳에 두어 곧은 모서리와 꼭짓점을 지킴(마칭 큐브는 `SOLID_EXTRACT=mc`) |
 | rails | `mesh/simplify.py`, `mesh/cull_hidden.py`, `mesh/rails.py`, `mesh/cut_near.py` | GPU QEM 대리 메시에서 난간 검출·직선 경로, 원 메시에서 잘라냄 |
-| qem | `mesh/post_mesh.py` | 닫힌 표면 → 납품 메시, 단계마다 역할 하나: fast-simplification으로 절반 한 번 자르기 → CuMesh GPU로 고른 삼각형(변 약 2.8칸이 되는 면 수, `POST_EDGE`) → 3칸 다듬기(Rolling Guidance, 이동 상한 3칸, `POST_SIGMA`) → 위상 정리(중복·퇴화 면, 비다양체, 작은 구멍, 면 방향) → 적응형 리메싱(pmp-library, `runtime/bin/pmp_remesh` — 곡면·모서리는 촘촘, 평평한 곳은 크게, 30° 꺾임은 특징선으로 유지). `smooth.ply`(다듬은 면)가 노멀 맵 원본, `hull.ply`가 결과 |
+| qem | `mesh/post_mesh.py` | 닫힌 표면 → 납품 메시, 단계마다 역할 하나: fast-simplification으로 절반 한 번 자르기 → CuMesh GPU로 고른 삼각형(변 약 2.8칸이 되는 면 수, `POST_EDGE`) → 2.5칸 다듬기(Rolling Guidance, 이동 상한 3칸, `POST_SIGMA`) → 위상 정리(중복·퇴화 면, 비다양체, 작은 구멍, 면 방향) → 적응형 리메싱(pmp-library, `runtime/bin/pmp_remesh` — 곡면·모서리는 촘촘, 평평한 곳은 크게, 30° 꺾임은 특징선으로 유지, 곡률 오차 0.1칸). `smooth.ply`(다듬은 면)가 노멀 맵 원본, `hull.ply`가 결과 |
 | tubes | `blender/blender_fix.py`(Blender) | 최종 메시 만들기: 가까운 꼭짓점 합치기·대칭·법선 정리, 직선 난간을 실제 굵기 관으로 |
 | lines | `mesh/lines.py` (+ `camera/geo_cameras.py`) | 가는 선·빠진 부재를 시점이 동의하는 곳만 실제 굵기로(1:3) |
 | sheet | `camera/cameras.py`(check), `camera/verify.py`, `output/review_stages.py` (+ `output/review_render.py`) | 시점별 IoU 기록, `verify.json` = 구조물 보존율·구조물 재투영·접지/대칭/조각 수(실루엣은 보조, 보고만), `summary.png` = 입력 시점·1차 형상(투표함)·4단계·5단계·6단계·최종을 맞춘 카메라 + 비스듬히 두 각도로 |
