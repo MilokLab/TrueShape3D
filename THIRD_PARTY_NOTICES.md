@@ -47,7 +47,8 @@ released weights is legally unsettled. The pipeline never downloads or reads tha
 | flash-attn | BSD-3-Clause | |
 | NATTEN | MIT | |
 | trimesh, einops, utils3d, CoACD | MIT | CoACD wheel: libgomp (GCC runtime exception), CDT (MPL-2.0) |
-| fast-simplification (Fast-Quadric-Mesh-Simplification, Sven Forstmann) | MIT | the face reduction (QEM); its wheel bundles libgomp (GCC runtime exception) |
+| fast-simplification (Fast-Quadric-Mesh-Simplification, Sven Forstmann) | MIT | the first cut of the closed surface; its wheel bundles libgomp (GCC runtime exception) |
+| pmp-library 3.0.0 (with its bundled Eigen 3.4, MPL-2.0) | MIT | the adaptive remesher, built on your machine into runtime/bin/pmp_remesh (setup/install.sh; CMake from pip, BSD-3-Clause, for the build only) |
 | easydict | LGPL-3.0 | used unmodified, dynamically |
 | Blender | GPL | run as a separate program; its license does not cover your output |
 | NVIDIA CUDA runtime / toolkit | NVIDIA EULA | |

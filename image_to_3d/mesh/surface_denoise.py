@@ -67,17 +67,14 @@ def vertex_update(V, F, n, V0, cap):
     return V
 
 
-def main():
-    src, out, voxel = sys.argv[1], sys.argv[2], float(sys.argv[3])
-    t0 = time.time()
-    msh = trimesh.load(src, force='mesh', process=False)
-    V = torch.tensor(np.asarray(msh.vertices), dtype=torch.float32, device='cuda')
-    F = torch.tensor(np.asarray(msh.faces), dtype=torch.long, device='cuda')
+def denoise(V, F, voxel, sigma_s=SS, k=K, max_voxels=MAXV):
+    """V [n, 3] float32 cuda, F [m, 3] long cuda → V moved (rolling guidance, then the vertex update), and the record."""
+    global SS
+    SS = sigma_s
     V0 = V.clone()
-    cap = MAXV * voxel
-    rec = dict(sigma_s=SS, sigma_r=SR, iters=IT, k=K, max_voxels=MAXV)
+    cap = max_voxels * voxel
     n0, A, c = face_geo(V, F)
-    _, nbn = cKDTree(c.cpu().numpy()).query(c.cpu().numpy(), k=K, workers=-1)
+    _, nbn = cKDTree(c.cpu().numpy()).query(c.cpu().numpy(), k=k, workers=-1)
     nb = torch.tensor(nbn.astype(np.int32), device='cuda').long()
     ws = torch.empty(nb.shape, device='cuda')
     for s0 in range(0, len(nb), 1 << 19):
@@ -91,13 +88,22 @@ def main():
         g[s0:s0 + (1 << 19)] = q / q.norm(dim=1, keepdim=True).clamp(min=1e-20)
     for _ in range(IT):
         g = joint(n0, g, A, nb, ws)
-    n = g
-    V = vertex_update(V, F, n, V0, cap)
-    trimesh.Trimesh(V.cpu().numpy(), np.asarray(msh.faces), process=False).export(out)
+    V = vertex_update(V, F, g, V0, cap)
     mv = (V - V0).norm(dim=1) / voxel
-    rec.update(moved_voxels={'median': round(float(mv.median()), 3), 'p99': round(float(torch.quantile(mv[torch.randperm(len(mv), device='cuda')[:1000000]], 0.99)), 3)},
-               faces=int(len(F)), seconds=round(time.time() - t0, 1))
-    json.dump(rec, open(os.path.splitext(out)[0] + '_denoise.json', 'w'), indent=1)
+    return V, dict(sigma_s=sigma_s, sigma_r=SR, iters=IT, k=k, max_voxels=max_voxels,
+                   moved_voxels={'median': round(float(mv.median()), 3),
+                                 'p99': round(float(torch.quantile(mv[torch.randperm(len(mv), device='cuda')[:1000000]], 0.99)), 3)})
+
+
+def main():
+    src, out, voxel = sys.argv[1], sys.argv[2], float(sys.argv[3])
+    t0 = time.time()
+    msh = trimesh.load(src, force='mesh', process=False)
+    V = torch.tensor(np.asarray(msh.vertices), dtype=torch.float32, device='cuda')
+    F = torch.tensor(np.asarray(msh.faces), dtype=torch.long, device='cuda')
+    V, rec = denoise(V, F, voxel)
+    trimesh.Trimesh(V.cpu().numpy(), np.asarray(msh.faces), process=False).export(out)
+    rec.update(faces=int(len(F)), seconds=round(time.time() - t0, 1))
     print(f'[surface_denoise] {json.dumps(rec)}', flush=True)
 
 

@@ -122,6 +122,17 @@ if ! done_ env_mono; then
   mark env_mono
 fi
 
+# ----------------------------------------------------------------- the adaptive remesher (pmp-library, MIT) → bin/pmp_remesh
+if ! done_ pmp; then
+  say "pmp_remesh (adaptive remeshing; pmp-library 3.0.0, built with cmake from pip)"
+  clone https://github.com/pmp-library/pmp-library.git pmp-library 3.0.0
+  "$H/envs/main/bin/pip" install -q cmake
+  "$H/envs/main/bin/cmake" -S "$REQ/pmp_remesh" -B "$H/tmp/pmp_build" -DPMP_DIR="$SRC/pmp-library" >/dev/null
+  "$H/envs/main/bin/cmake" --build "$H/tmp/pmp_build" -j "$JOBS" >/dev/null
+  mkdir -p "$H/bin" && cp "$H/tmp/pmp_build/pmp_remesh" "$H/bin/" && rm -rf "$H/tmp/pmp_build"
+  mark pmp
+fi
+
 # -------------------------------------------------------------- OpenGL libraries, without root (when the system has none)
 if ! ldconfig -p | grep -q 'libOpenGL.so.0' && [ ! -d "$H/syslib/root" ]; then
   say "OpenGL libraries → $H/syslib (the system has none)"

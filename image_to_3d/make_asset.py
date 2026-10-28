@@ -32,9 +32,9 @@ The flow (docs/OVERVIEW.md, docs/STEPS.md): evidence gathered, decided in one pl
             removed); the second pass on that structure when it changed anything (same seed, voxel-keyed noise)
   parts · relations · repair · shape   parts and relations of the kept shape; stage 5 detail (repairs, plates
             re-made, face-on cut on two views); stage 6 check and alignment
-  solidify · rails · qem · tubes · lines   one closed surface; railings (--rails); the face reduction
-            (fast-simplification, the count from the error it leaves — qem_search.py); Blender's finish (merge, mirror,
-            normals, railing tubes); thin lines at their real width
+  solidify · rails · qem · tubes · lines   one closed surface (dual contouring); railings (--rails); the mesh
+            (post_mesh.py: cut once, even triangles, smoothed, repaired, remeshed adaptively); Blender's finish (merge,
+            mirror, normals, railing tubes); thin lines at their real width
   sheet · analysis   summary.png and the shape analysis
   texture · bake · lod   Pixal3D's texture on the kept shape, baked to lod0.glb; LOD1 (35 %, --lod2 8 %) by Blender
 
@@ -721,38 +721,20 @@ def main():
         run([PY, *M('cut_near'), P('dense.ply'), P('proxy_nr_removed.ply'), P('dense_nr.ply'), str(0.04 / mpu())], log)
 
     def qem():
-        """The face reduction (10-27 user): the count from the error it leaves — fast-simplification on dense_nr.ply, the
-        smallest count whose surface stays within qem_search.py's tolerances (p99 0.25, local 0.5 voxel of the solidify
-        grid) — and that cut is qem.ply. The faces no outside view sees are kept (10-18: removing them opened holes in
+        """The closed surface made the delivered mesh (post_mesh.py, 10-29 user — one role per step): cut once, reduced to
+        even triangles (CuMesh), smoothed over 3 voxels (rolling guidance), repaired, remeshed adaptively (pmp) → hull.ply;
+        smooth.ply the normal map's source. The faces no outside view sees are kept (10-18: removing them opened holes in
         concave places once solidify.py made one closed skin)."""
-        voxel = 1.0 / solid_grid()
-        run([PY, *M('qem_search'), 'search', P('dense_nr.ply'), P('qem_search.json'), str(voxel)], log,
-            env={'QEM_DIR': P('qem_probes')})
-        sr = json.load(open(P('qem_search.json')))
-        shutil.copy2(sr['mesh'], P('qem.ply'))
-        chk = sr['chosen']
-        rec['qem'] = {'target': int(sr['target']), 'met': sr['met'], 'probe': sr.get('probe', 'fs'), 'probes': len(sr['probes']),
-                      'non_monotonic': sr['non_monotonic'], 'voxel': voxel, 'tolerance': sr['tolerance'],
-                      'result': {k: chk[k] for k in ('faces', 'p95', 'p99', 'p999', 'local', 'local_regions_over', 'pass')}}
-        # (10-28 user) the generator's voxel-scale stair along the edges taken out, the larger shape and the folds kept:
-        # rolling guidance normal filtering (surface_denoise.py) — hull.ply is then the surface the normal map is baked
-        # from as well (the dense one would bring the stair back in the shading). POST_DENOISE=0: as cut
-        if os.environ.get('POST_DENOISE', '1') == '1':
-            run([PY, *M('surface_denoise'), P('qem.ply'), P('hull.ply'), str(voxel)], log)
-        else:
-            shutil.copy2(P('qem.ply'), P('hull.ply'))
+        run([PY, *M('post_mesh'), P('dense_nr.ply'), o, str(1.0 / solid_grid())], log)
+        rec['qem'] = json.load(open(P('post_mesh.json')))
 
     def tubes():
         # a new final.ply is made here: the lines step's copy of the mesh before it (final_gen.ply, kept for a restart
         # AT the lines step) is stale now (10-15: a restart from an earlier step put the first run's mesh back)
         if os.path.exists(P('final_gen.ply')):
             os.remove(P('final_gen.ply'))
-        # (10-28 user) the faces of one plane within 1° dissolved into one and re-triangulated (Blender's planar
-        # decimate) — fewer faces at the face reduction's tolerances; at 3° the curved panels showed their facets in the
-        # textured asset
         blender([winpath(P('hull.ply')), winpath(P('final.ply')), winpath(P('final.blend')), '99999999', 'holes=0',
-                 'rails=' + winpath(P('rails.json')), f'mpu={mpu()}', f'sym={mirror()}',
-                 f"planar={os.environ.get('POST_PLANAR', '1')}"], log)
+                 'rails=' + winpath(P('rails.json')), f'mpu={mpu()}', f'sym={mirror()}'], log)
 
     def lines():
         """The thin lines rebuilt at their real width where the views agree (lines.py); --lines 0 skips it."""
@@ -770,7 +752,7 @@ def main():
     def bake():
         rails_ply = P('final_rails.ply') if os.path.exists(P('final_rails.ply')) else 'none'
         run([PY, *M('bake'), P('raw.pt'), P('final.ply'), P('lod0.glb'), str(a.tex), rails_ply, '0'], log,
-            env=dict({'MIRROR': str(mirror()), 'MPU': str(mpu()), 'NORMAL_HIGH': P('hull.ply')},
+            env=dict({'MIRROR': str(mirror()), 'MPU': str(mpu()), 'NORMAL_HIGH': P('smooth.ply')},
                      **lines_env(), **tex_env(), **shape_env()))
 
     def shape_env():
@@ -793,7 +775,7 @@ def main():
             blender([winpath(P('final.ply')), winpath(P(f'lod{i}.ply')), winpath(P(f'lod{i}.blend')), str(int(n * r)), 'holes=0', f'sym={mirror()}'], log)
             run([PY, *M('bake'), P('raw.pt'), P(f'lod{i}.ply'), P(f'lod{i}.glb'), str(tx), rl, '0'], log,
                 env=dict({'MIRROR': str(mirror()), 'MPU': str(mpu()),
-                          'NORMAL_HIGH': P('hull.ply')}, **lines_env(), **tex_env(), **shape_env()))
+                          'NORMAL_HIGH': P('smooth.ply')}, **lines_env(), **tex_env(), **shape_env()))
 
     def sheet():
         # the shape against every view drawn on the sheet (the dropped ones too): IoU per view
