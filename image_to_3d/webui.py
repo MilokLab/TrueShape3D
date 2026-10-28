@@ -259,7 +259,7 @@ def command(j):
         # the shape analysis tab: the geometry metadata of the final mesh (shape_analysis.py)
         return ([PY, *M('shape_analysis'), jd, '--density', str(float(j.get('density') or 1000))]), gpu_env(j.get('gpu'))
     cmd = [PY, *M('make_asset'), j['sheet'], jd, '--length', str(j['length']), '--quality', j['quality'],
-           '--boxes', os.path.join(jd, 'boxes.json'), '--stages', '1', '--lines', str(int(sw.get('lines', True))),
+           '--boxes', os.path.join(jd, 'boxes.json'), '--lines', str(int(sw.get('lines', True))),
            '--top', '1', '--mirror', str(int(sw.get('mirror', True))), '--rails', str(int(sw.get('rails', False))),
            '--fuse', 'hull']
     if sw.get('lod2'):

@@ -982,6 +982,25 @@ def fit_coherent(vdir, odir, ids=None):
         for i in (ids if CAM_PRELEVEL else ids[1:]):
             ang[i] = (0.0, 0.0, turn[i] + pre[i])
             cams[i] = camera(c2w0[i], *ang[i])
+        # (10-28 user) a drawing's own tilt kept only where the other views agree with it — 1:3, not one picture's number:
+        # with the views at their turns, the tilt must not lower the coherence of the hull they make together. The
+        # side's tilt is its outline's long axis, which a lopsided outline leans (10-28 crane: the raised boom leaned
+        # a level side 8.8°, the shape was generated 6.8° nose-down and the review sheet, drawn through that camera,
+        # showed it level). Two views have no 1:3: their tilts stay as drawn (above)
+        if CAM_PRELEVEL:
+            for k, i in enumerate(ids):
+                if not pre[i]:
+                    continue
+                alt = dict(cams)
+                alt[i] = camera(c2w0[i], 0.0, 0.0, turn[i])
+                c_with, c_without = H.coherence(cams, ids)[0], H.coherence(alt, ids)[0]
+                f = views[i]['frame']['file_path']
+                prelevel_rec[f].update(coherence_with=round(c_with, 4), coherence_without=round(c_without, 4),
+                                       kept=c_with >= c_without)
+                if c_with < c_without:
+                    ang[i], cams[i] = (0.0, 0.0, turn[i]), alt[i]
+                    print(f'[cameras] {f}: its drawn tilt {pre[i]:+.1f}° lowers the views\' coherence '
+                          f'({c_without:.4f} → {c_with:.4f}) — not applied', flush=True)
     # no small-angle silhouette fit (structure first, user 10-14; the CAM_FIT=1 fit taken out 10-27) — the drawings'
     # disagreements are not absorbed into camera turns (they tilted the side 12° past its own drawn axis and split the generated body); each
     # view keeps its own drawn tilt (prelevel) and its 1:3 quarter turn, the structure stage (struct_stage.py) reads

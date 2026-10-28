@@ -146,6 +146,18 @@ def estimate(vdir, cams=None):
         out[e] = r
     if len(ends) == 2 and not any(out[e]['abstained'] for e in ends):
         out['agreement_deg'] = round(abs(out[ends[0]]['pitch'] - out[ends[1]]['pitch']), 1)
+        # (10-28 user) the front and the rear are seen from above by one sheet's eye: where their pitches part by more
+        # than the two estimates' own uncertainty, the difference is the object pitched about its width — which the
+        # side, the gauge, says it is not — and the generator (its front snapped level) made the shape that way (10-28
+        # crane, the side level: front +8°, rear −2° → 6° nose-down). Both abstain, the rig kept
+        tol = sum(out[e]['sensitivity_deg'] for e in ends)
+        if out['agreement_deg'] > tol:
+            for e in ends:
+                r = out[e]
+                r['abstained'] = (f'the front and the rear part by {out["agreement_deg"]}° (> {tol:.2f}°, their '
+                                  f'uncertainty) — an object pitch the side does not show, not the eye\'s')
+                r.update(found=dict(pitch=r['pitch'], scale=r['scale'], shift=r['shift']), pitch=0.0)
+                r.pop('scale'), r.pop('shift')
     for e in ends:
         r = out[e]
         print(f'[pitch] {e}: ' + (f'pitch {r["pitch"]:+.1f}°, scale {r["scale"]:.3f}, shift {r["shift"]:+.1f} px (aspect {r["aspect"]}, '
