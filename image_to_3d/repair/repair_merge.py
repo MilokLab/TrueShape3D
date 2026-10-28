@@ -17,11 +17,15 @@ merge   the duplicates candidates.py confirmed (geometry + the drawings' votes, 
                   from below
           the group's plate surface (sheet-like points in plate-shaped chunks) removed, its rods kept, one plate of
           thickness RM_T put in on the carved plan at that height
+views   one condition for cutting and for keeping (10-28 user), in pieces, members and the stretches of a member: each
+        view seeing a piece gives one word — present, absent or none (view_verdict) — and a piece is cut only when two
+        views say absent and none says present (1:3); short of that nothing is done, and the piece stays
 pieces  mesh-connected pieces below RM_PIECE of the faces, judged by the close-up comparison with the original sheet
-        (zoom_check — the index the user made it for, 10-15): line-like dashes dropped (lines.py rebuilds the drawn
-        line), supported in two views kept, the rest dropped
-members places (64³) whose lines the original holds in no view and two views call unheld (1:3) — small groups cut
-        out (the strut rising between the body and the tail)
+        (zoom_check — the index the user made it for, 10-15) by the views; specks (below RM_SPECK of the object's
+        size, no view saying present) by their size — too small for a view to judge; line-like dashes on the drawing
+        are left for lines.py, which rebuilds the drawn line
+members places (64³) whose lines the original holds in no view, member-like groups, judged by the views — small
+        groups cut out (the strut rising between the body and the tail)
 Each of pieces and members is re-measured against the original sheet and kept only when the score does not drop.
 
 No learned component.
@@ -271,6 +275,25 @@ def merge_group(g, V, F, vpart, byname, seen, cand, rel, views_dir, vl, fov):
     return plate_idx, gi[rod], (back(vo[:, 0], vo[:, 1], vo[:, 2]), fo), rec
 
 
+def view_verdict(off):
+    """One view's word on a piece of our shape — the same in every view and every operation (10-28 user: cutting and
+    keeping under one condition; the thresholds tuned one case at a time — 0.3 / 0.4 / 0.2 / 0.6 — gone).
+      off   the share of the piece's pixels, seen on its own (against the background of the rest of our shape), where
+            the drawing has nothing; None = the view does not see it on its own (over the rest of our shape, which may
+            be what the drawing has there — or too few pixels): the one case a view cannot tell → None
+    A view seeing the piece on its own says 'absent' when most of those pixels are off the drawing, else 'present'. The
+    lines are not asked (10-28: a landing-gear wheel 98 % inside the front's drawing lost the front's word on lines
+    0.47 — lines that do not match are no evidence either way)."""
+    if off is None:
+        return None
+    return 'absent' if off >= 0.5 else 'present'
+
+
+def cut_by_views(words):
+    """1:3 — two views say absent and none present."""
+    return sum(w == 'absent' for w in words) >= 2 and 'present' not in words
+
+
 def components(F, nV):
     """Mesh-connected pieces (faces sharing vertices): label per face, size per label."""
     from scipy.sparse import coo_matrix
@@ -284,25 +307,38 @@ def components(F, nV):
 def op_pieces(V, F, fi, cmp=None, views_dir=None, sheets=None):
     """Drop (A1 connectivity, user 10-15: the generator leaves 2,400–3,200 loose specks; the 128³ check never saw them):
     every mesh piece below RM_PIECE of the faces, judged by the close-up comparison with the original sheet —
-      line-like (longest spread ≥ 4 × the second): off a view's drawing and held by none → dropped (a broken rising
-        strut; a long piece by member_core — what lies off its axis or inside a drawing seen alone stays); on the drawing (a drawn member broken into dashes) → left here, the post-process drops them once
+      the views (view_verdict, cut_by_views): two views absent, none present → dropped (the specks floating over the
+        upper wing); a long line-like piece (longest spread ≥ 4 × the second) by member_core — its stretches a view
+        says present stay. A view judges a piece only where it sees it on its own — against the background of the
+        rest of our shape (the bodies, drawn once): a speck over the wing in the front is the wing's to the front
+      a speck — under RM_SPECK of the object's size, no view saying present: too small for a view to judge → dropped
+      line-like on the drawing (a drawn member broken into dashes) → left here, the post-process drops them once
         lines.py has rebuilt that line whole
-      supported (≥ 0.6 of its line pixels on drawing lines) in a view: a real small detail → kept
-      off the drawn object in a view (≥ half its pixels where that drawing has nothing) and held by none → dropped
-        (the specks floating over the upper wing)
-      otherwise on the drawing everywhere (wire specks along a drawn line) → left for the post-process with the dashes
+      otherwise kept
     → faces to drop, record"""
     from image_to_3d.repair import zoom_check as ZC
     flab, size = components(F, len(V))
     big = size >= RM_PIECE * len(F)
     cen = V[F].mean(1)
     ext = float((V.max(0) - V.min(0)).max())
-    rest_bg = None
     keep = np.ones(len(F), bool)
-    rec = dict(pieces=int(len(size)), small=int((~big).sum()), dropped_line=0, dropped_unheld=0, kept_supported=0)
+    rec = dict(pieces=int(len(size)), small=int((~big).sum()), dropped_line=0, dropped_unheld=0, kept_present=0)
     small_labels = np.nonzero(~big)[0]
     if not len(small_labels):
         return keep, rec
+    # the bodies drawn once: where they are not, a piece is seen on its own; per face and view, its pixels so seen and
+    # those of them off the drawing
+    rest_bg = [ndimage.binary_erosion(r['tri'] < 0, iterations=2)
+               for r in ZC.compare(V, F[big[flab]], views_dir, sheets=sheets)]
+    nv = len(cmp)
+    seen, alone, alone_off = (np.zeros((len(F), nv), np.int32) for _ in range(3))
+    for k, v in enumerate(cmp):
+        t = v['tri']
+        ok = t >= 0
+        np.add.at(seen[:, k], t[ok], 1)
+        m = ok & rest_bg[k]
+        np.add.at(alone[:, k], t[m], 1)
+        np.add.at(alone_off[:, k], t[m & v['off']], 1)
     order = np.argsort(flab)
     starts = np.searchsorted(flab[order], small_labels)
     ends = np.searchsorted(flab[order], small_labels, side='right')
@@ -315,46 +351,33 @@ def op_pieces(V, F, fi, cmp=None, views_dir=None, sheets=None):
         if len(P) >= 6:
             ev = np.sort(np.linalg.eigvalsh(np.cov((P - P.mean(0)).T)))[::-1]
             line_like = ev[0] >= 16 * max(ev[1], 1e-12)
-        ln, un = fi['line'][fs].sum(0), fi['uns'][fs].sum(0)
-        judged = ln >= 4
-        supp = np.where(judged, 1 - un / np.maximum(ln, 1), 0)
-        vis, off = fi['vis'][fs].sum(0), fi['off'][fs].sum(0)
-        off_share = np.where(vis >= 3, off / np.maximum(vis, 1), 0)
-        if line_like and (off_share >= 0.5).any() and not (supp >= 0.6).any():
-            # a dash where a view's drawing has nothing (a broken rising strut) — a long one loses only what is the
-            # member off the drawing (10-15: the strut's piece ran on below the boom into a drawn frame member)
-            if len(fs) >= 100 and cmp is not None:
-                if rest_bg is None:
-                    rest_bg = [ndimage.binary_erosion(r['tri'] < 0, iterations=2)
-                               for r in ZC.compare(V, F[big[flab]], views_dir, sheets=sheets)]
+        sn, al, ao = seen[fs].sum(0), alone[fs].sum(0), alone_off[fs].sum(0)
+        # seen on its own as members are (op_members): ≥ 12 px, and at least half its pixels against the background
+        words = [view_verdict(float(ao[k] / al[k]) if al[k] >= 12 and al[k] >= 0.5 * sn[k] else None) for k in range(nv)]
+        if cut_by_views(words):
+            if line_like and len(fs) >= 100:
+                # a long piece loses only what is the member off the drawing (10-15: the strut's piece ran on below
+                # the boom into a drawn frame member)
                 fs_cut, n_kept = member_core(cen, fs, cmp, rest_bg)
                 keep[fs_cut] = False
                 if len(fs_cut) < len(fs):
                     rec['line_pieces_partly_kept'] = rec.get('line_pieces_partly_kept', 0) + 1
                     rec['line_faces_kept'] = rec.get('line_faces_kept', 0) + int(len(fs) - len(fs_cut))
+                rec['dropped_line_offdrawing'] = rec.get('dropped_line_offdrawing', 0) + 1
             else:
                 keep[fs] = False
-            rec['dropped_line_offdrawing'] = rec.get('dropped_line_offdrawing', 0) + 1
-        elif line_like and not (supp >= 0.6).any():
-            # (10-26) a rod no view's drawn line holds: lines.py rebuilds only what a drawing draws, so it stayed for good
-            # (the shuttle's and the car's rods after stage 4)
+                rec['dropped_unheld'] += 1
+        elif 'present' not in words and float(np.linalg.norm(P.max(0) - P.min(0))) < RM_SPECK * ext:
+            # (10-26) a speck — under RM_SPECK of the object's size, no view saying present: nothing later takes it
             keep[fs] = False
-            rec['dropped_line_unheld'] = rec.get('dropped_line_unheld', 0) + 1
+            rec['dropped_speck'] = rec.get('dropped_speck', 0) + 1
         elif line_like:
             rec['dropped_line'] += 1                     # on the drawing: left for the post-process (lines.py rebuilds it)
             rec['line_like_faces'] = rec.get('line_like_faces', 0) + int(len(fs))
-        elif (supp >= 0.6).sum() >= 1:
-            rec['kept_supported'] += 1
+        elif 'present' in words:
+            rec['kept_present'] += 1
         else:
-            if (off_share >= 0.5).any():
-                keep[fs] = False                         # where a view's drawing has nothing at all, held by none
-                rec['dropped_unheld'] += 1
-            elif float(np.linalg.norm(P.max(0) - P.min(0))) < RM_SPECK * ext:
-                # (10-26) a speck — under RM_SPECK of the object's size, held by no drawn line: nothing later takes it
-                keep[fs] = False
-                rec['dropped_speck'] = rec.get('dropped_speck', 0) + 1
-            else:
-                rec['inside_drawing_left'] = rec.get('inside_drawing_left', 0) + 1   # on the drawing: wire specks, post-process
+            rec['kept_undecided'] = rec.get('kept_undecided', 0) + 1
     return keep, rec
 
 
@@ -364,12 +387,12 @@ def op_members(V, F, fi, cmp=None, views_dir=None, sheets=None):
       candidates  places where a view judges (≥ 6 line px) ≥ 0.85 of our lines there unsupported, joined 26-connected;
                   member-like groups (spread along one direction) below RM_MEMBER of the faces — a plate-like group is
                   left to stage 6 (Light-SQ)
-      1:3         a view's verdict stands where no other view contradicts it. A view judges the group only where it
+      1:3         cut_by_views (10-28 user: one view alone, the side, cut a landing-gear wheel the other three did not
+                  judge — the rule since 10-14 was one view). A view judges the group only where it
                   sees the group on its own — against the background, not over the rest of our shape (the front sees
                   the rising strut over the cockpit and its drawn struts: it abstains; the side sees it against the sky).
-                  There the drawing either has the group or not. Cut when a judging view says not — ≥ half of the group's
-                  own pixels where that drawing has nothing (lines that merely do not match are not enough) — and no
-                  judging view holds it (≥ 0.3 of its lines supported) or sees it inside its drawing (off ≤ 0.2).
+                  There the drawing either has the group or not (view_verdict: lines that merely do not match are not
+                  enough — the pixels off the drawing decide absent).
       what goes   the member itself only (member_core): faces far from its axis are other members passing the same
                   cells, and a stretch along it that a view sees alone inside its drawing stays; faces continuing a plate
                   beyond the group stay (sheet_faces).
@@ -432,16 +455,8 @@ def op_members(V, F, fi, cmp=None, views_dir=None, sheets=None):
             off = float((alone & v['off']).sum() / alone.sum())
             Lg = v['L'] & alone
             sup = float((Lg & v['sup']).sum() / max(int(Lg.sum()), 1)) if Lg.sum() >= 6 else None
-            verdict.append(dict(off=round(off, 3), support=None if sup is None else round(sup, 3)))
-        vals = [x for x in verdict if x is not None]
-        # the clear evidence only: against the background, that drawing has nothing there (lines alone that do not match
-        # are not enough — a landing-gear leg drawn otherwise stays); a view holding its lines (≥ 0.4) vetoes
-        unheld = [x for x in vals if x['off'] >= 0.5 and (x['support'] is None or x['support'] < 0.4)]
-        held = [x for x in vals if x['support'] is not None and x['support'] >= 0.3]   # (10-15: 0.4 let a tail fin go — the rear held it 0.38)
-        # a judging view that sees the group inside its drawing holds it too (10-15: the front said 'nothing there' of a
-        # tail-plate place the top view saw drawn — 1:1, no verdict; the cut left a hole in the plate)
-        inside = [x for x in vals if x['off'] <= 0.2]
-        if unheld and not held and not inside:
+            verdict.append(dict(off=round(off, 3), support=None if sup is None else round(sup, 3), word=view_verdict(off)))
+        if cut_by_views([x and x['word'] for x in verdict]):
             n0 = len(fs)
             fs, kept_seg = member_core(cen, fs, cmp, rest_bg)
             fs = fs[~sheet_faces(V, F, fs, fn_all, keep_mask=in_c)]
@@ -458,11 +473,9 @@ def member_core(cen, fs, cmp, rest_bg):
                    distance) cut into stretches of max(0.02, length / 8), and the rest (off the axis) in spatial clusters
       a cluster    touching faces outside the group (within 0.008) off the axis: another member passing — kept
       stays        when a view across it (not along the axis: a view looking down a member sees a dot, no length) sees
-                   it on its own (≥ 12 px, ≥ half its pixels against the background) inside its drawing (≤ 0.2 of those
-                   pixels off) with its lines held (≥ 0.3 — inside a drawn wing the shape is not a member's: 10-15, a
-                   strut's top over the upper wing's drawn trailing tip); the rest is cut
-      attached     a kept cluster must touch something outside the group, directly or through neighbouring kept
-                   stretches — else it is a floating stub and goes too
+                   it on its own (≥ 12 px, ≥ half its pixels against the background) and says present (view_verdict —
+                   a view against the cut: nothing is done there, 10-28); the rest is cut. (A kept stretch touching
+                   nothing outside used to go as a stub whatever the views said — 10-28: taken out, the views decide.)
     → (faces to cut, number of clusters kept)"""
     from scipy.spatial import cKDTree
     from scipy.sparse.csgraph import connected_components
@@ -508,32 +521,14 @@ def member_core(cen, fs, cmp, rest_bg):
             if alone.sum() < 12 or alone.sum() < 0.5 * max(int(mine.sum()), 1):
                 continue
             Lg = v['L'] & alone
-            sup = float((Lg & v['sup']).sum() / Lg.sum()) if Lg.sum() >= 6 else 0.0
+            sup = float((Lg & v['sup']).sum() / Lg.sum()) if Lg.sum() >= 6 else None
             off = float((alone & v['off']).sum() / alone.sum())
-            if off <= 0.2 and sup >= 0.3:
+            if view_verdict(off) == 'present':
                 held = True
                 break
         if held:
             keep_f |= m
             n_kept += 1
-    # a kept stretch must stay attached to something outside the group, directly or through other kept stretches (a
-    # held stretch left floating — 10-15: where the strut crossed the drawn boom — is a stub, not a structure)
-    if keep_f.any():
-        kq = np.unique(lab[keep_f])
-        att = {q for q in kq if touch[lab == q].any()}
-        changed = True
-        while changed:
-            changed = False
-            for q in kq:
-                if q in att:
-                    continue
-                if any(abs(q - a) == 1 and core[lab == q][0] and core[lab == a][0] for a in att):
-                    att.add(q)
-                    changed = True
-        for q in kq:
-            if q not in att:
-                keep_f[lab == q] = False
-                n_kept -= 1
     return fs[~keep_f], n_kept
 
 
