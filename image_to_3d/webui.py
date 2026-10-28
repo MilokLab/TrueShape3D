@@ -719,6 +719,7 @@ button:disabled{opacity:.45;cursor:default}.w{width:100%}.row{display:flex;gap:6
 #stage.multi{display:flex;flex-wrap:wrap;gap:40px 12px;padding-top:34px}#stage .pic{position:relative;max-width:calc(50% - 6px)}
 #stage .pic img{display:block}#stage .pic .fn{font-size:11px;color:var(--dim);margin-top:2px}model-viewer{width:100%;height:62vh;background:#0f1115;border-radius:8px}
 .card{border:1px solid var(--line);border-radius:8px;padding:8px;margin-bottom:8px;cursor:pointer}.card.sel{border-color:var(--acc)}
+.card.need{border:2px solid #f59e0b;background:rgba(245,158,11,.08)}.card.need .st.check{color:#f59e0b;font-weight:bold}
 .bar{height:6px;background:#2a2e37;border-radius:3px;overflow:hidden;margin:6px 0}.bar i{display:block;height:100%;background:var(--acc)}
 .st{font-size:12px;color:var(--dim)}.done{color:var(--ok)}.failed,.cancelled{color:var(--bad)}pre{white-space:pre-wrap;font-size:11px;margin:0}
 label.sw{display:flex;gap:8px;align-items:flex-start;padding:5px 0;border-bottom:1px solid #262a32}label.sw small{color:var(--dim);display:block}
@@ -757,7 +758,9 @@ const KO={analysis:'형상 분석',panels:'판별',views:'입력 준비',cameras
  texture:'텍스처',repair:'5단계',shape:'6단계',solidify:'닫힌 표면',rails:'난간',qem:'면 줄이기',tubes:'관',lines:'가는 선',bake:'굽기',lod:'LOD',sheet:'요약'};
 const STATUS={check:'시점 확인 대기',queued:'대기',running:'실행 중',done:'완료',failed:'실패',cancelled:'취소'};
 const PART={shape:'형상',texture:'텍스처'};
-const stLabel=j=>(PART[j.part]&&['queued','running','done','failed','cancelled'].includes(j.status)?PART[j.part]+' ':'')+(STATUS[j.status]||j.status);
+// the plan view's turn asked in the middle of a run (exit 3): the job back at the check, waiting on the person
+const topWait=j=>j.status==='check'&&!!j.top_ask&&!j.imported;
+const stLabel=j=>topWait(j)?'톱뷰 방향 선택 필요':(PART[j.part]&&['queued','running','done','failed','cancelled'].includes(j.status)?PART[j.part]+' ':'')+(STATUS[j.status]||j.status);
 const canGo=j=>['check','failed','cancelled','done'].includes(j.status),canTex=j=>j.shape_ok&&!['queued','running'].includes(j.status);
 const askTop=j=>!!j.top_ask&&topRot===null;
 function buttons(j){$('#go').disabled=!!j.imported||!canGo(j)||askNose(j)||askTop(j);$('#tex').disabled=!!j.imported||!canTex(j);}
@@ -767,7 +770,7 @@ const SW={lines:['가는 선 복원','와이어·지지대를 실제 굵기로']
  vggt_gpu:['VGGT GPU','약 150초 빠름 — 6단계 판이 두꺼워진 사례 있음'],
  sam3_batch:['SAM 3 묶음 질의','2개씩 (끄면 1개씩, 조금 느림)'],hf_online:['모델 내려받기 허용','새 PC 첫 실행'],
  };
-let J=[],sel=null,q='low',sw={},views=[],edited=null,shown='',sure=false,topRot=null;
+let J=[],waitTop=new Set(),sel=null,q='low',sw={},views=[],edited=null,shown='',sure=false,topRot=null;
 const od=$('#outdir');
 try{od.value=localStorage.getItem('outdir')||'';sw=JSON.parse(localStorage.getItem('switches')||'{}')}catch(e){}
 od.onchange=()=>{try{localStorage.setItem('outdir',od.value)}catch(e){}};
@@ -887,7 +890,7 @@ function drawSettings(d){const p=$('#p_settings');p.innerHTML='<h3>선택 스위
  sp.querySelector('input').onchange=e=>{try{localStorage.setItem('seed_pick',e.target.value)}catch(x){}};p.appendChild(sp);
  const b=document.createElement('button');b.textContent='기본값으로';b.style.marginTop='8px';b.onclick=()=>{sw={...d};try{localStorage.removeItem('switches')}catch(x){};drawSettings(d)};p.appendChild(b);}
 function drawJobs(){$('#p_jobs').innerHTML=J.map(j=>{const pct=j.status==='done'?100:Math.round(100*j.done/j.total);
- return `<div class="card ${j.id===sel?'sel':''}" onclick="pick('${j.id}')"><b>${j.label||j.name}</b> <span class="st ${j.status}">${stLabel(j)}</span>
+ return `<div class="card ${j.id===sel?'sel':''} ${topWait(j)?'need':''}" onclick="pick('${j.id}')"><b>${j.label||j.name}</b> <span class="st ${j.status}">${stLabel(j)}</span>
  ${j.status==='running'?`<div class="st">${KO[j.step]||j.step||''} · ${j.done}/${j.total} 단계${j.eta!=null?' · 남은 시간 약 '+mmss(j.eta):''}</div><div class="bar"><i style="width:${pct}%"></i></div>`:''}
  ${j.status==='done'?`<div class="st">${j.seconds} s · VRAM 최대 ${j.vram} MiB ${j.copied_to?'· 저장: '+j.copied_to:''}</div>`:''}
  ${j.error?`<div class="st failed">${j.error.slice(-160).replace(/</g,'&lt;')}</div>`:''}
@@ -959,7 +962,11 @@ async function analysis(j){const box=$('#ana');
  <div class="row" style="margin:8px 0"><a href="/api/job/${j.id}/analysis/${it[2]}" download><button>${it[2]}</button></a><a href="/api/job/${j.id}/analysis/analysis.json" download><button>analysis.json</button></a></div>`;}
 async function log(){if(!sel)return;const r=await fetch('/api/job/'+sel+'/log');$('#log').textContent=await r.text();}
 async function refresh(){const r=await fetch('/api/jobs');const d=await r.json();J=d.jobs;if(!od.value&&d.outdir)od.value=d.outdir;
- if(!$('#p_settings').children.length)drawSettings(d.switches);drawGpu(d.gpus||[],d.gpu);drawJobs();const j=J.find(x=>x.id===sel);
+ if(!$('#p_settings').children.length)drawSettings(d.switches);drawGpu(d.gpus||[],d.gpu);drawJobs();
+ // (10-28 user: the plan view's question came up only on a click of the job card — half an hour taken for a run) the
+ // selected job's question drawn as it arrives, as that click would, on the view tab; the tab's title marks any waiting
+ const now=new Set(J.filter(topWait).map(x=>x.id));document.title=(now.size?'⚠ 선택 필요 · ':'')+'2D → 3D 에셋 생성기';
+ if(sel&&now.has(sel)&&!waitTop.has(sel)){pick(sel);show('ctabs','views')}waitTop=now;const j=J.find(x=>x.id===sel);
  if(j){buttons(j);if(j.shape_ok&&!['queued','running'].includes(j.status)&&shown!==shownKey(j))result(j);
   if($('#p_analysis').classList.contains('sel'))analysis(j);}
  if($('#p_log').classList.contains('sel'))log();}
