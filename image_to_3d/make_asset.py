@@ -546,7 +546,7 @@ def main():
         if todo_:
             # each view on its own (as before), the model loaded once for all of them
             cmd = [GEO_PY, *M('geo_cameras'), 'vggt', VD(), '--each', os.path.join(w, 'single')] + todo_
-            genv = {'DEVICE': os.environ.get('GEO_DEVICE', 'cpu')}
+            genv = {'DEVICE': os.environ.get('GEO_DEVICE', 'cpu')}   # (10-28: CPU fixed, the GPU 13 s faster only; env for development)
             import psutil
             # (10-27 optimisation) VGGT on the CPU beside the GPU witnesses — only with WITNESS_OVERLAP_GB (32) of RAM
             # or more (VGGT ~5 GB beside a GPU model's process; a 16 GB machine runs them one after another as before)

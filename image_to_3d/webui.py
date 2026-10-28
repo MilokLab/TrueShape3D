@@ -47,10 +47,11 @@ ROLES = ('front', 'side', 'rear', 'side_mirror', 'top')
 # the optional switches (settings tab): name → (default, what it sets). (10-27 user: what the pipeline always does is no
 # switch — stages 2–6, the plan view (its box on or off is the choice), the hull fusion, the pitch, the structure stage's
 # camera, the material map, the memory clean-up and the time lines always on; the GPU pre-reduction, the
-# visibility three-state (the ballot's rule), the structure seed score and the structure turn-down weight gone)
+# visibility three-state (the ballot's rule), the structure seed score and the structure turn-down weight gone;
+# 10-28 user: VGGT on the GPU gone — the witness step 123.6 → 110.7 s on the shuttle sheet, VRAM peak 5.87 GB, CPU kept)
 SWITCHES = {
     'lines': (True, 'arg --lines'), 'mirror': (True, 'arg --mirror'), 'rails': (False, 'arg --rails'), 'lod2': (False, 'flag --lod2'),
-    'vggt_gpu': (False, 'env GEO_DEVICE=cuda'), 'sam3_batch': (True, 'env SAM3_BATCH=2 (off: 1)'),
+    'sam3_batch': (True, 'env SAM3_BATCH=2 (off: 1)'),
     'hf_online': (False, 'env HF_ONLINE'),
 }
 
@@ -276,8 +277,6 @@ def command(j):
         cmd += ['--until', 'analysis']
     # the texture's colours: make_asset's one texture line (projection registered + blended, then matched) — no choice (10-18)
     env = {'TIME_DETAIL': '1', 'SAM3_BATCH': '2' if sw.get('sam3_batch', True) else '1'}
-    if sw.get('vggt_gpu'):
-        env['GEO_DEVICE'] = 'cuda'
     if sw.get('hf_online'):
         env['HF_ONLINE'] = '1'
     if j.get('mat_rough') is not None:
@@ -767,7 +766,6 @@ function buttons(j){$('#go').disabled=!!j.imported||!canGo(j)||askNose(j)||askTo
 const ROLE={front:'정면',side:'측면',rear:'후면',side_mirror:'대칭 측면',top:'평면도',off:'(없음)'};
 const SW={lines:['가는 선 복원','와이어·지지대를 실제 굵기로'],
  mirror:['좌우 대칭','6단계가 없을 때 상자 대칭'],rails:['곧은 난간','선박용'],lod2:['LOD2 만들기','8 %, 1024 텍스처'],
- vggt_gpu:['VGGT GPU','약 150초 빠름 — 6단계 판이 두꺼워진 사례 있음'],
  sam3_batch:['SAM 3 묶음 질의','2개씩 (끄면 1개씩, 조금 느림)'],hf_online:['모델 내려받기 허용','새 PC 첫 실행'],
  };
 let J=[],waitTop=new Set(),sel=null,q='low',sw={},views=[],edited=null,shown='',sure=false,topRot=null;
