@@ -734,19 +734,25 @@ def main():
         rec['qem'] = {'target': int(sr['target']), 'met': sr['met'], 'probe': sr.get('probe', 'fs'), 'probes': len(sr['probes']),
                       'non_monotonic': sr['non_monotonic'], 'voxel': voxel, 'tolerance': sr['tolerance'],
                       'result': {k: chk[k] for k in ('faces', 'p95', 'p99', 'p999', 'local', 'local_regions_over', 'pass')}}
-        shutil.copy2(P('qem.ply'), P('hull.ply'))
+        # (10-28 user) the generator's voxel-scale stair along the edges taken out, the larger shape and the folds kept:
+        # rolling guidance normal filtering (surface_denoise.py) — hull.ply is then the surface the normal map is baked
+        # from as well (the dense one would bring the stair back in the shading). POST_DENOISE=0: as cut
+        if os.environ.get('POST_DENOISE', '1') == '1':
+            run([PY, *M('surface_denoise'), P('qem.ply'), P('hull.ply'), str(voxel)], log)
+        else:
+            shutil.copy2(P('qem.ply'), P('hull.ply'))
 
     def tubes():
         # a new final.ply is made here: the lines step's copy of the mesh before it (final_gen.ply, kept for a restart
         # AT the lines step) is stale now (10-15: a restart from an earlier step put the first run's mesh back)
         if os.path.exists(P('final_gen.ply')):
             os.remove(P('final_gen.ply'))
-        # (10-28 user) the faces of one plane within 3° dissolved into one and re-triangulated (Blender's planar
-        # decimate): the shuttle 1,91 M → 0,93 M faces, still within the face reduction's tolerances against the dense
-        # surface (p99 0.22, local 0.49 voxel) and no difference on screen — the normal map carries the dense surface
+        # (10-28 user) the faces of one plane within 1° dissolved into one and re-triangulated (Blender's planar
+        # decimate) — fewer faces at the face reduction's tolerances; at 3° the curved panels showed their facets in the
+        # textured asset
         blender([winpath(P('hull.ply')), winpath(P('final.ply')), winpath(P('final.blend')), '99999999', 'holes=0',
                  'rails=' + winpath(P('rails.json')), f'mpu={mpu()}', f'sym={mirror()}',
-                 f"planar={os.environ.get('POST_PLANAR', '3')}"], log)
+                 f"planar={os.environ.get('POST_PLANAR', '1')}"], log)
 
     def lines():
         """The thin lines rebuilt at their real width where the views agree (lines.py); --lines 0 skips it."""
@@ -764,7 +770,7 @@ def main():
     def bake():
         rails_ply = P('final_rails.ply') if os.path.exists(P('final_rails.ply')) else 'none'
         run([PY, *M('bake'), P('raw.pt'), P('final.ply'), P('lod0.glb'), str(a.tex), rails_ply, '0'], log,
-            env=dict({'MIRROR': str(mirror()), 'MPU': str(mpu()), 'NORMAL_HIGH': P('dense_nr.ply')},
+            env=dict({'MIRROR': str(mirror()), 'MPU': str(mpu()), 'NORMAL_HIGH': P('hull.ply')},
                      **lines_env(), **tex_env(), **shape_env()))
 
     def shape_env():
@@ -787,7 +793,7 @@ def main():
             blender([winpath(P('final.ply')), winpath(P(f'lod{i}.ply')), winpath(P(f'lod{i}.blend')), str(int(n * r)), 'holes=0', f'sym={mirror()}'], log)
             run([PY, *M('bake'), P('raw.pt'), P(f'lod{i}.ply'), P(f'lod{i}.glb'), str(tx), rl, '0'], log,
                 env=dict({'MIRROR': str(mirror()), 'MPU': str(mpu()),
-                          'NORMAL_HIGH': P('dense_nr.ply')}, **lines_env(), **tex_env(), **shape_env()))
+                          'NORMAL_HIGH': P('hull.ply')}, **lines_env(), **tex_env(), **shape_env()))
 
     def sheet():
         # the shape against every view drawn on the sheet (the dropped ones too): IoU per view

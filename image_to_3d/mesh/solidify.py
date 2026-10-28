@@ -11,7 +11,11 @@ shading) and wipe thin parts as noise. So the mesh is turned into a solid first:
     voxels of the surface is solid: every sheet becomes a slab at least one voxel thick, the two skins one slab
   2 enclosed cavities filled (binary fill holes): a closed hull becomes solid; and (SOLID_FILL=close, default) the
     slab's own gaps closed by SOLID_CLOSE voxels first, so a hollow body whose skin has small gaps is filled too
-  3 the zero level of (distance − thickness), cavities counted as inside, contoured once (marching cubes): the level
+  3 (SOLID_EXTRACT=dc, default since 10-28) dual contouring (dual_contour): the topology from the slab SOLID_LEVEL
+    voxels thick, each cell's vertex where the generator's own planes, offset by the thickness, meet — its straight
+    edges and corners kept (10-28 user: marching cubes cut each of them across, the generator's fine stair grew to a
+    coarse one; the shuttle's closed surface 0.56 → 0.375 voxel from the generator's, p99 1.65 → 0.72)
+  3' (SOLID_EXTRACT=mc) the zero level of (distance − thickness), cavities counted as inside, contoured once (marching cubes): the level
     falls between grid points where the offset surface really is — one watertight surface without stair steps.
     Contoured at SOLID_LEVEL voxels (default 1.25; 0 = at the thickness, as before 10-21) and moved back in to the
     thickness along the distance's gradient: under one voxel off the surface the unsigned distance's fold is inside the
@@ -31,6 +35,114 @@ from scipy import ndimage
 from skimage import measure
 
 
+def dual_contour(inside, dist, lo, h, th, bvh, lv=None):
+    """The solid's boundary by dual contouring (Ju et al. 2002; 10-28 user: marching cubes cut every edge of the
+    generator's corners — its fine stair became a coarse one — where the generator's own dual grid kept them):
+      edges      every grid edge whose two ends differ inside / outside crosses the surface once: where the unsigned
+                 distance reaches the slab's half-thickness along it (linear between the ends; the middle where
+                 the skin's gaps were bridged), its normal the way from the generator's nearest surface point to it
+      vertices   one per cell the surface crosses, at the point nearest every crossing's plane (the QEF of its edges'
+                 crossings and normals, held a little toward their mean so a flat cell stays put), kept inside its
+                 cell — a straight edge or a corner of the generator lands on it, not cut across
+      faces      per crossing edge, the quad of the four cells around it, split along its shorter diagonal, turned to
+                 face outward
+    inside bool [nx, ny, nz] at the grid points, dist their unsigned distance → trimesh (the generator's frame)."""
+    lam = float(os.environ.get('SOLID_DC_LAMBDA', '0.05'))
+    dims = np.array(inside.shape)
+    cells = dims - 1
+    cid = lambda i, j, k: (i * cells[1] + j) * cells[2] + k
+    P, N, C = [], [], []                        # crossings, normals, their four cells; and the quads
+    quads, flip = [], []
+    for ax in range(3):
+        a = [slice(None)] * 3
+        b = [slice(None)] * 3
+        a[ax], b[ax] = slice(0, -1), slice(1, None)
+        ch = inside[tuple(a)] != inside[tuple(b)]
+        idx = np.argwhere(ch)                   # the lower end's grid index
+        # the four cells around the edge: the edge's own index along ax, the two others less 0 / 1
+        o1, o2 = [d for d in range(3) if d != ax]
+        ok = (idx[:, o1] >= 1) & (idx[:, o2] >= 1) & (idx[:, o1] < cells[o1]) & (idx[:, o2] < cells[o2])
+        idx = idx[ok]
+        hi = idx.copy()
+        hi[:, ax] += 1
+        d0 = dist[idx[:, 0], idx[:, 1], idx[:, 2]].astype(np.float64)
+        d1 = dist[hi[:, 0], hi[:, 1], hi[:, 2]].astype(np.float64)
+        in0 = inside[idx[:, 0], idx[:, 1], idx[:, 2]]
+        din, dout = np.where(in0, d0, d1), np.where(in0, d1, d0)
+        t = np.where(dout > din + 1e-12, ((lv or th) * h - din) / np.maximum(dout - din, 1e-12), 0.5)
+        t = np.clip(t, 0.0, 1.0)
+        t = np.where(in0, t, 1.0 - t)           # from the lower end
+        p = lo + (idx + t[:, None] * np.eye(3)[ax]) * h
+        P.append(p)
+        cs = []
+        for s1, s2 in ((1, 1), (0, 1), (0, 0), (1, 0)):
+            c = idx.copy()
+            c[:, o1] -= s1
+            c[:, o2] -= s2
+            cs.append(cid(c[:, 0], c[:, 1], c[:, 2]))
+        C.append(np.stack(cs, 1))
+        out_dir = np.zeros((len(idx), 3))
+        out_dir[:, ax] = np.where(in0, 1.0, -1.0)  # outward: from the inside end to the outside one
+        flip.append(out_dir)
+    P, C, odir = np.concatenate(P), np.concatenate(C), np.concatenate(flip)
+    # the normals: from the generator's nearest surface point to the crossing
+    Pt = torch.tensor(P, dtype=torch.float32, device='cuda')
+    Q = torch.empty_like(Pt)
+    for s0 in range(0, len(P), 1 << 20):
+        _, fi, uvw = bvh.unsigned_distance(Pt[s0:s0 + (1 << 20)].contiguous(), return_uvw=True)
+        tri = BVH_V[BVH_F[fi.long()].long()]
+        Q[s0:s0 + (1 << 20)] = (uvw[..., None] * tri).sum(1)
+    Nv = Pt - Q
+    Nn = Nv.norm(dim=1, keepdim=True)
+    Nv = torch.where(Nn > 1e-9, Nv / Nn.clamp(min=1e-12), torch.zeros_like(Nv))
+    Nv = Nv.double()
+    # the plane through the slab's own surface, th from the generator's: Q + th·n (the crossing interpolated on the
+    # grid lies off it by the linear guess — a stair of its own); where no normal, the interpolated crossing
+    Pd = torch.tensor(P, dtype=torch.float64, device='cuda')
+    Pd = torch.where((Nn[:, 0] > 1e-9)[:, None], Q.double() + th * h * Nv, Pd)
+    # the QEF per cell: A = Σ n nᵀ, b = Σ n (n · p), m = Σ p
+    ucell, inv = torch.unique(torch.tensor(C.reshape(-1), device='cuda'), return_inverse=True)
+    inv = inv.reshape(-1, 4)
+    nc = len(ucell)
+    A = torch.zeros(nc, 3, 3, dtype=torch.float64, device='cuda')
+    bq = torch.zeros(nc, 3, dtype=torch.float64, device='cuda')
+    ms = torch.zeros(nc, 3, dtype=torch.float64, device='cuda')
+    cnt = torch.zeros(nc, dtype=torch.float64, device='cuda')
+    nnT = (Nv[:, :, None] * Nv[:, None, :]).reshape(-1, 9)
+    nb = Nv * (Nv * Pd).sum(1, keepdim=True)
+    for k in range(4):
+        A.view(nc, 9).index_add_(0, inv[:, k], nnT)
+        bq.index_add_(0, inv[:, k], nb)
+        ms.index_add_(0, inv[:, k], Pd)
+        cnt.index_add_(0, inv[:, k], torch.ones(len(Pd), dtype=torch.float64, device='cuda'))
+    mass = ms / cnt[:, None]
+    lamc = (lam * cnt)[:, None, None] * torch.eye(3, dtype=torch.float64, device='cuda')
+    x = torch.linalg.solve(A + lamc, bq + (lam * cnt)[:, None] * mass)
+    # kept inside the cell
+    uc = ucell.long()
+    ci = torch.stack([uc // (cells[1] * cells[2]), (uc // cells[2]) % cells[1], uc % cells[2]], 1).double()
+    clo = torch.tensor(lo, dtype=torch.float64, device='cuda') + ci * h
+    mg = float(os.environ.get('SOLID_DC_MARGIN', '1.5')) * h
+    x = torch.minimum(torch.maximum(x, clo - mg), clo + h + mg)
+    Xv = x.cpu().numpy()
+    q = inv.cpu().numpy()                        # [edges, 4] vertex ids, the quad's order
+    # split along the shorter diagonal, outward
+    d02 = np.linalg.norm(Xv[q[:, 0]] - Xv[q[:, 2]], axis=1)
+    d13 = np.linalg.norm(Xv[q[:, 1]] - Xv[q[:, 3]], axis=1)
+    use02 = d02 <= d13
+    t1 = np.where(use02[:, None], q[:, [0, 1, 2]], q[:, [0, 1, 3]])
+    t2 = np.where(use02[:, None], q[:, [0, 2, 3]], q[:, [1, 2, 3]])
+    F = np.concatenate([t1, t2])
+    od = np.concatenate([odir, odir])
+    tn = np.cross(Xv[F[:, 1]] - Xv[F[:, 0]], Xv[F[:, 2]] - Xv[F[:, 0]])
+    F = np.where(((tn * od).sum(1) < 0)[:, None], F[:, ::-1], F)
+    F = F[(F[:, 0] != F[:, 1]) & (F[:, 1] != F[:, 2]) & (F[:, 0] != F[:, 2])]
+    m = trimesh.Trimesh(Xv, F, process=False)
+    if m.volume < 0:
+        m.invert()
+    return m
+
+
 def main():
     src, out = sys.argv[1], sys.argv[2]
     R = int(sys.argv[3]) if len(sys.argv) > 3 else 1024
@@ -46,8 +158,10 @@ def main():
     vlo, vhi = V.min(0), V.max(0)
     lo = vlo - 3 * h
     n = np.ceil((vhi + 3 * h - lo) / h).astype(int)
-    bvh = cumesh.cuBVH(torch.tensor(V, dtype=torch.float32, device='cuda'),
-                       torch.tensor(np.asarray(m.faces), dtype=torch.int32, device='cuda'))
+    global BVH_V, BVH_F
+    BVH_V = torch.tensor(V, dtype=torch.float32, device='cuda')
+    BVH_F = torch.tensor(np.asarray(m.faces), dtype=torch.int32, device='cuda')
+    bvh = cumesh.cuBVH(BVH_V, BVH_F)
     dist = np.zeros(n, np.float32)
     xs = torch.arange(n[1], device='cuda', dtype=torch.float32)
     zs = torch.arange(n[2], device='cuda', dtype=torch.float32)
@@ -80,6 +194,17 @@ def main():
     # the level contoured at least SOLID_LEVEL voxels off the surface, then the vertices moved back in to `th` (10-21,
     # a car's bonnet in bands like contour lines): the unsigned distance folds at the surface, and a level under one
     # voxel off it has grid edges whose inner end lies past the fold — the crossing shifts with where the grid falls
+    if os.environ.get('SOLID_EXTRACT', 'dc') == 'dc':
+        # the topology from the slab SOLID_LEVEL voxels thick (as marching cubes contours it): at the half-thickness
+        # (0.375 voxel) a sheet oblique to the grid lies between its points — a crossing on the wrong side, two planes
+        # of one cell facing apart, the vertex pulled onto the sheet; the planes stay at the half-thickness
+        lv = max(th, float(os.environ.get('SOLID_LEVEL', '1.25')))
+        out_m = dual_contour(filled | (dist < lv * h), dist, lo, h, th, bvh, lv)
+        out_m.export(out)
+        print(f'[solidify] grid {n.tolist()} (voxel {h:.5f}), solid {solid.sum():,} → filled {filled.sum():,} voxels '
+              f'({t1 - t0:.0f} s distance); dual contouring {len(out_m.faces):,} faces, watertight {out_m.is_watertight} '
+              f'({time.time() - t0:.0f} s) → {out}', flush=True)
+        return
     lv = max(th, float(os.environ.get('SOLID_LEVEL', '1.25')))
     field = np.where(filled & ~solid, -h, dist - lv * h).astype(np.float32)
     verts, faces, _, _ = measure.marching_cubes(field, 0.0)
