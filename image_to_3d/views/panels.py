@@ -576,6 +576,10 @@ def main(src, out, prev):
     res['side_flip'] = bool(side is not None and side.get('bow_right', False))   # the 90° view wants the nose LEFT
     res['side_nose'] = None if side is None else side.get('nose_by')
     missing = [k for k in ('front', 'side') if k not in pick]
+    # (10-29 user: one picture must make an asset too) a sheet of one object is the front alone — a run of its own
+    # (make_asset, 10-16); with more objects on it a missing side is a panel the detection lost and stops the run
+    if missing == ['side'] and len(regions) == 1:
+        missing = []
     if missing:
         res['problem'] = f'no {" and no ".join(missing)} view found — check the sheet or give the boxes by hand'
     json.dump(res, open(out, 'w'), indent=1, ensure_ascii=False)

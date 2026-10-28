@@ -834,7 +834,7 @@ function crop(box,mirror,h=120){const img=$('#sheet'),[x0,y0,x1,y1]=box,c=docume
  c.height=h;c.width=Math.max(8,Math.round((x1-x0)/(y1-y0)*h));const g=c.getContext('2d');
  if(mirror){g.translate(c.width,0);g.scale(-1,1)}g.drawImage(img,x0,y0,x1-x0,y1-y0,0,0,c.width,c.height);return c}
 function ask(j){const a=$('#ask');a.className='';a.innerHTML='';const miss=[];
- if(j.side_nose!==undefined){if(!frontView())miss.push('정면');if(!sideView())miss.push('측면')}
+ if(j.side_nose!==undefined){if(!frontView())miss.push('정면');if(!sideView()&&views.length>1)miss.push('측면')}   // (one picture: the front alone, 10-29)
  if(miss.length){a.className='ask';a.innerHTML=`<b>판별 보류 — ${miss.join('·')}을(를) 찾지 못했습니다.</b> 아래 상자에서 그 시점의 역할을 골라 주세요.`}
  if(askNose(j)){const sv=sideView(),fv=frontView();a.className='ask';
   a.insertAdjacentHTML('beforeend',`${miss.length?'<br>':''}<b>판별 보류 — 측면도의 앞뒤를 정하지 못했습니다.</b> 앞(정면도에 보이는 쪽)이 <b>왼쪽</b>에 오는 그림을 눌러 주세요.<div class="opts"></div>`);
