@@ -1,9 +1,9 @@
 """
-Stage 5–6 shape steps — relations, symmetry as a small correction, primitives, the face-on cut; each step measured
+Stage 5–6 shape steps — relations, symmetry as a small correction, the face-on cut; each step measured
 against the original sheet (zoom_check.score) and recorded — kept on its own evidence (10-26: the comparison is a tool,
 not the judge), a move only when it does not shear the surface (ST_SHEAR). make_asset runs it twice: stage 5 (the
-detail: primitives, face-on cut — ST_SKIP=pair,centre) and stage 6 (the check and alignment: pairs, centre parts —
-ST_SKIP=primitive,face-on). The four techniques the user chose
+detail: face-on cut — ST_SKIP=pair,centre) and stage 6 (the check and alignment: pairs, centre parts —
+ST_SKIP=face-on). The four techniques the user chose
 (10-14, with another AI's review) in the places decided for them — their valid parts for their purpose, not the
 methods whole, implemented here (no library or model installed):
 
@@ -16,13 +16,7 @@ methods whole, implemented here (no library or model installed):
                            the original's support: the part the sheet holds better moves less
   b centre parts           a centre part's centre drawn toward the body line by ST_PULL × e × (1 − its support)
   moves fade out over ST_FADE near the part's border (no tear); a and b each measured
-3 primitives (Light-SQ's idea, our code: a part re-made as one simple shape where that reads better)
-                           planar patches with holes (filled cells < ST_FILL of the outline's) or of low support are
-                           re-made from their outline by one superellipse per piece (whole, or a quarter from the inner-
-                           rear corner; turn and exponent searched on a grid — round to boxy), at their own thickness;
-                           what the new plate adds must be held by a view (fill_evidence, 1:3: seen alone — inside the
-                           drawing; seen over our shape — our undrawn lines there go away) and contradicted by none, and
-                           the comparison's score is recorded
+3 primitives               taken out 10-29 (thick discs where no plate was) — image_to_3d/dev/primitives.py
 4 residual (ResFit's idea) the drawn thin members our shape lacks are the post-process's lines.py (a tube each, at the
                            drawing's width); holes in plates are filled by 3
 
@@ -50,102 +44,8 @@ ST_FADE = float(os.environ.get('ST_FADE', '0.06'))        # a part's move fades 
 #                                                            10-26: twice the 32³ part cells, whose staircase border showed through at 0.02)
 ST_FADE_K = float(os.environ.get('ST_FADE_K', '5'))       # (10-26) and over at least this many times the move itself
 ST_SHEAR = float(os.environ.get('ST_SHEAR', '0.3'))       # (10-26) a move may shear a face's edges at most this much
-ST_FILL = float(os.environ.get('ST_FILL', '0.85'))        # a plate whose cells fill less of its outline has holes
 ST_TOL = float(os.environ.get('ST_TOL', '0.005'))         # the mirrored shape may lose this much mean IoU at most
-ST_T = float(os.environ.get('ST_T', '0.012'))             # primitive plate thickness
 ST_SKIP = [k for k in os.environ.get('ST_SKIP', '').split(',') if k]   # steps whose name starts so: not tried (stage 5 / 6)
-ST_CELL = 0.004
-
-
-def fit_superellipse(pts, cell, axis_w=0.0):
-    """The cells of one plan piece by one primitive — a superellipse |u/a|^n + |v/b|^n ≤ 1 (whole: centre, axes, turn)
-    or its quarter from the piece's inner-rear corner (straight rear and inner edges, a round outer front) — the better
-    by IoU of the cells. → (kind, params, iou, boundary polygon in (w, l))"""
-    from scipy.optimize import minimize
-    g = np.round(pts / cell).astype(int)
-    lo = g.min(0) - 3
-    hi = g.max(0) + 4
-    W_, L_ = np.meshgrid(np.arange(lo[0], hi[0]) * cell, np.arange(lo[1], hi[1]) * cell, indexing='ij')
-    occ = np.zeros(W_.shape, bool)
-    occ[g[:, 0] - lo[0], g[:, 1] - lo[1]] = True
-
-    def iou(m):
-        return (m & occ).sum() / max((m | occ).sum(), 1)
-    outward = 1.0 if pts[:, 0].mean() >= axis_w else -1.0
-    x_in = pts[:, 0].min() if outward > 0 else pts[:, 0].max()
-    y_bk = pts[:, 1].min()
-
-    def quarter(p):
-        x0, y0, a, b, n = p
-        u = (W_ - x0) * outward / max(a, 1e-4)
-        v = (L_ - y0) / max(b, 1e-4)
-        return (u >= 0) & (v >= 0) & (np.abs(u) ** n + np.abs(v) ** n <= 1)
-
-    def whole(p):
-        cx, cy, a, b, n, t = p
-        x, y = W_ - cx, L_ - cy
-        u = (x * np.cos(t) + y * np.sin(t)) / max(a, 1e-4)
-        v = (-x * np.sin(t) + y * np.cos(t)) / max(b, 1e-4)
-        return np.abs(u) ** n + np.abs(v) ** n <= 1
-    ext = np.ptp(pts, 0)
-    best = None
-    # a coarse search first (10-15: Nelder–Mead on the stepwise IoU stayed by its start n = 2.5 — rectangular tail
-    # plates came back as ovals): turns every 5°, exponents from round (2) to boxy (20), axes from the turned extents
-    # with a little slack; the best start then refined
-    ns = (2.0, 3.0, 4.0, 6.0, 10.0, 20.0)
-    starts = {'whole': [], 'quarter': []}
-    for t in np.radians(np.arange(0, 180, 5)):
-        ct, st = np.cos(t), np.sin(t)
-        u = pts[:, 0] * ct + pts[:, 1] * st
-        v = -pts[:, 0] * st + pts[:, 1] * ct
-        cu, cv = (u.max() + u.min()) / 2, (v.max() + v.min()) / 2
-        a0, b0 = (np.ptp(u) + cell) / 2, (np.ptp(v) + cell) / 2
-        cx, cy = cu * ct - cv * st, cu * st + cv * ct
-        for n in ns:
-            for k in (1.0, 1.06):
-                prm = [cx, cy, a0 * k, b0 * k, n, t]
-                starts['whole'].append((iou(whole(prm)), prm))
-    for n in ns:
-        for k in (1.0, 1.06):
-            prm = [x_in, y_bk, ext[0] * k + cell / 2, ext[1] * k + cell / 2, n]
-            starts['quarter'].append((iou(quarter(prm)), prm))
-    for kind, f in (('quarter', quarter), ('whole', whole)):
-        s0, p0_ = max(starts[kind], key=lambda x: x[0])
-        r = minimize(lambda p: -iou(f(p)) + (0 if 1.2 <= p[4] <= 40 else 1), p0_, method='Nelder-Mead',
-                     options=dict(maxiter=600, xatol=1e-4, fatol=1e-4))
-        sc_, p_ = (-r.fun, r.x) if -r.fun > s0 else (s0, np.array(p0_))
-        if best is None or sc_ > best[2]:
-            best = (kind, p_, sc_)
-    kind, p, sc = best
-    t = np.linspace(0, np.pi / 2, 48)
-    if kind == 'quarter':
-        x0, y0, a, b, n = p
-        cu, sv = np.cos(t) ** (2 / n), np.sin(t) ** (2 / n)
-        poly = [(x0, y0)] + [(x0 + outward * a * u_, y0 + b * v_) for u_, v_ in zip(cu, sv)]
-    else:
-        cx, cy, a, b, n, th = p
-        tt = np.linspace(0, 2 * np.pi, 160, endpoint=False)
-        u_ = np.sign(np.cos(tt)) * np.abs(np.cos(tt)) ** (2 / n) * a
-        v_ = np.sign(np.sin(tt)) * np.abs(np.sin(tt)) ** (2 / n) * b
-        poly = [(cx + uu * np.cos(th) - vv * np.sin(th), cy + uu * np.sin(th) + vv * np.cos(th)) for uu, vv in zip(u_, v_)]
-    return kind, [float(x) for x in p], float(sc), np.array(poly)
-
-
-def plate_from_polys(polys, h, thick):
-    """Plan polygons (w, l) at offset h → a thin closed plate each (fan top and bottom, side walls), plate frame."""
-    verts, faces = [], []
-    for poly in polys:
-        c = poly.mean(0)
-        n = len(poly)
-        base = len(verts)
-        verts += [(c[0], h + thick / 2, c[1]), (c[0], h - thick / 2, c[1])]
-        verts += [(w_, h + thick / 2, l_) for w_, l_ in poly] + [(w_, h - thick / 2, l_) for w_, l_ in poly]
-        for i in range(n):
-            j = (i + 1) % n
-            t0, t1 = base + 2 + i, base + 2 + j
-            b0, b1 = base + 2 + n + i, base + 2 + n + j
-            faces += [(base, t0, t1), (base + 1, b1, b0), (t0, b0, b1), (t0, b1, t1)]
-    return np.array(verts, float), np.array(faces, int)
 
 
 def support_of(V, F, P, views_dir, sheets):
@@ -161,55 +61,6 @@ def support_of(V, F, P, views_dir, sheets):
     np.add.at(un, fp, fi['uns'].sum(1))
     sup = np.where(ln >= 20, 1 - un / np.maximum(ln, 1), np.nan)
     return sup, ZC.score(cmp)
-
-
-def fill_evidence(V, F, keep, pv, fo, V2, F2, views_dir, sheets):
-    """1:3 for what a primitive adds (10-15: a coplanar patch between landing-gear struts was filled into a disc; the
-    score as a whole hardly moved): the pixels the new plate covers that the old patch did not, judged per view —
-      alone     where the view sees them on their own (against the background of the rest of our shape, 2 px in):
-                the drawing either has something there or not — held ≥ 0.7 inside the drawing, contradicted < 0.4
-      over      where they lie over the rest of our shape (a box tail's top plate over its bottom plate): the lines —
-                our unsupported lines in that window before and after (a hole's rim not drawn goes away: held at
-                ≤ 0.7 of before; a filled gap draws a rim the drawing lacks: contradicted at ≥ 1.3)
-    Kept when nothing visible is added, or a view holds it and none contradicts; no view able to judge → not added (no
-    evidence, the generated shape stays). → (ok, per-view verdicts)"""
-    from image_to_3d.repair import zoom_check as ZC
-    vlist, fov = PS.views_of(views_dir)
-    old = F[~keep]
-    Vr, Fr = V, F[keep]
-    verdict, visible, need_lines = {}, False, {}
-    for fname, c2w in vlist:
-        if fname not in sheets:
-            sheets[fname] = ZC.sheet_lines(views_dir, fname, ZC.ZC_RES)
-        alpha = sheets[fname][2]
-        new_px = ZC.render(pv, fo, c2w, fov, ZC.ZC_RES)[0] >= 0
-        old_px = ZC.render(V, old, c2w, fov, ZC.ZC_RES)[0] >= 0 if len(old) else np.zeros_like(new_px)
-        added = new_px & ~ndimage.binary_dilation(old_px, iterations=2)
-        if added.sum() < 12:
-            verdict[fname] = None
-            continue
-        visible = True
-        bg = ndimage.binary_erosion(ZC.render(Vr, Fr, c2w, fov, ZC.ZC_RES)[0] < 0, iterations=2)
-        alone = added & bg
-        if alone.sum() >= 12 and alone.sum() >= 0.5 * added.sum():
-            c = float((alone & alpha).sum() / alone.sum())
-            verdict[fname] = dict(by='alone', inside=round(c, 3), held=c >= 0.7, contra=c < 0.4)
-        else:
-            need_lines[fname] = ndimage.binary_dilation(added, iterations=4)
-    if need_lines:
-        before = {v['file']: v for v in ZC.compare(V, F, views_dir, sheets=sheets) if v['file'] in need_lines}
-        after = {v['file']: v for v in ZC.compare(V2, F2, views_dir, sheets=sheets) if v['file'] in need_lines}
-        for fname, W in need_lines.items():
-            ub = int((before[fname]['L'] & ~before[fname]['sup'] & W).sum())
-            ua = int((after[fname]['L'] & ~after[fname]['sup'] & W).sum())
-            if max(ub, ua) < 12:
-                verdict[fname] = None
-                continue
-            verdict[fname] = dict(by='lines', unsupported_before=ub, unsupported_after=ua, held=ua <= 0.7 * ub, contra=ua >= 1.3 * ub + 6)
-    if not visible:
-        return True, verdict
-    vals = [x for x in verdict.values() if x is not None]
-    return (any(x['held'] for x in vals) and not any(x['contra'] for x in vals)), verdict
 
 
 def fade_weights(V, P, part, width=None):
@@ -382,113 +233,9 @@ def main():
             return moved_V(p, np.array([ST_PULL * e * (1 - s_) * dw, 0.0, 0.0])), F, P, dict(summary=f'{labels[p]["name"]} toward the body line (dw {dw:.3f})')
         step(f'centre {lab["name"]}', centre_move)
 
-    # 3 primitives (Light-SQ's idea — split into simple pieces, each re-made as one shape): the planar patches inside
-    # every part below 15 % of the shape (10-15: a tail box is one 'block' part of several plates — judged as plates it
-    # never qualified): faces of one orientation (normals within 18°, both skins of a plate together) at one offset
-    # (gaps under 0.01), ≥ 300 faces, thin (offsets spread < 0.02); a patch with holes (filled cells < ST_FILL of its
-    # outline's) or of a part the sheet holds poorly is re-made from its outline
-    if 'sup' not in state:
-        measure()
-    sup0 = state['sup']
-    med_sup = float(np.nanmedian(sup0)) if np.isfinite(sup0).any() else 0.5
-    tri = V[F]
-    fn = np.cross(tri[:, 1] - tri[:, 0], tri[:, 2] - tri[:, 0])
-    fn /= np.maximum(np.linalg.norm(fn, axis=1, keepdims=True), 1e-12)
-    big_ax = np.argmax(np.abs(fn), 1)
-    fn = fn * np.sign(fn[np.arange(len(fn)), big_ax])[:, None]       # one orientation for both skins
-    fc = tri.mean(1)
-    fpart = P[F[:, 0]]
-    cand = []
-    for p, lab in labels.items():
-        fs_all = np.nonzero(fpart == p)[0]
-        if len(fs_all) < 300 or (P == p).sum() > 0.15 * len(V):
-            continue
-        left = fs_all.copy()
-        for _ in range(6):                                    # up to six orientations per part
-            if len(left) < 300:
-                break
-            q = np.round(fn[left] * 4) / 4
-            keys, inv_, cnt = np.unique(q, axis=0, return_inverse=True, return_counts=True)
-            d0 = keys[np.argmax(cnt)]
-            d0 = d0 / max(np.linalg.norm(d0), 1e-9)
-            on = left[fn[left] @ d0 > np.cos(np.radians(18))]
-            if len(on) < 300:
-                break
-            n_ = fn[on].mean(0)
-            n_ /= np.linalg.norm(n_)
-            off = fc[on] @ n_
-            order = np.argsort(off)
-            cuts = np.nonzero(np.diff(off[order]) > 0.01)[0] + 1
-            for grp in np.split(order, cuts):
-                fs = on[grp]
-                if len(fs) < 300 or len(fs) > 0.02 * len(F):
-                    continue                                  # (a wing half is not re-made as one plate)
-                o5, o95 = np.percentile(off[grp], [5, 95])
-                if o95 - o5 > 0.02:
-                    continue
-                c = fc[fs].mean(0)
-                e1 = np.cross(n_, [1.0, 0, 0] if abs(n_[0]) < 0.9 else [0, 1.0, 0])
-                e1 /= np.linalg.norm(e1)
-                e2 = np.cross(n_, e1)
-                uv = np.stack([(fc[fs] - c) @ e1, (fc[fs] - c) @ e2], 1)
-                g = np.unique(np.round(uv / ST_CELL).astype(int), axis=0)
-                lo = g.min(0)
-                grid = np.zeros(tuple(g.max(0) - lo + 3), bool)
-                grid[g[:, 0] - lo[0] + 1, g[:, 1] - lo[1] + 1] = True
-                if np.linalg.norm(uv.max(0) - uv.min(0)) > 0.3:
-                    continue                                  # a wide patch (a wing half, 0.4 across) stays as generated
-                filled = ndimage.binary_fill_holes(ndimage.binary_closing(grid, iterations=2))
-                fill_ratio = grid.sum() / max(filled.sum(), 1)
-                low = bool(np.isfinite(sup0[p]) and sup0[p] < 0.6 * med_sup)
-                if fill_ratio < ST_FILL or low:
-                    cand.append(dict(p=p, faces=fs, c=c, n=n_, e1=e1, e2=e2, filled=filled, lo=lo, fill=float(fill_ratio), low=low,
-                                     th=(o5 - c @ n_, o95 - c @ n_)))
-            left = np.setdiff1d(left, on)
-    rec['primitive_candidates'] = [dict(part=labels[x['p']]['name'], faces=int(len(x['faces'])), fill=round(x['fill'], 3), low_support=x['low']) for x in cand]
-    for x in cand:
-        def prim(sup, x=x):
-            # the patch's faces are found again in the current mesh by their centres (earlier changes may have moved it)
-            cur_c = V[F].mean(1)
-            from scipy.spatial import cKDTree
-            d_, idx = cKDTree(cur_c).query(fc[x['faces']])
-            fs = np.unique(idx[d_ < 0.01])
-            if len(fs) < 200:
-                return None
-            lab_, nl = ndimage.label(x['filled'])
-            polys, fits = [], []
-            for k in range(1, nl + 1):
-                cells = np.argwhere(lab_ == k)
-                if len(cells) < 30:
-                    continue
-                pts = (cells + x['lo'] - 1) * ST_CELL
-                kind, prm, sc, poly = fit_superellipse(pts, ST_CELL, axis_w=float((p0 - x['c']) @ x['e1']))
-                polys.append(poly)
-                fits.append(dict(kind=kind, iou=round(sc, 3)))
-            if not polys:
-                return None
-            thick = float(np.clip(x['th'][1] - x['th'][0], 0.006, 0.02))
-            vo, fo = plate_from_polys(polys, 0.0, thick)
-            pv = x['c'] + np.outer(vo[:, 0], x['e1']) + np.outer(vo[:, 1], x['n']) + np.outer(vo[:, 2], x['e2'])
-            keep = np.ones(len(F), bool)
-            keep[fs] = False
-            used = np.zeros(len(V), bool)
-            used[F[keep].ravel()] = True
-            remap = -np.ones(len(V), int)
-            remap[used] = np.arange(used.sum())
-            V2 = np.concatenate([V[used], pv])
-            F2 = np.concatenate([remap[F[keep]], fo + used.sum()])
-            ok_fill, fv = fill_evidence(V, F, keep, pv, fo, V2, F2, views_dir, sheets)
-            if not ok_fill:
-                rec.setdefault('primitive_refused', []).append(dict(part=labels[x['p']]['name'], faces=int(len(fs)), views=fv))
-                print(f'[stage6] primitive {labels[x["p"]]["name"]} ({len(fs)} faces): what it adds is not drawn where a view '
-                      f'sees it alone {fv} → not made', flush=True)
-                return None
-            P2 = np.concatenate([P[used], np.full(len(pv), x['p'])])
-            return V2, F2, P2, dict(summary=f'{labels[x["p"]]["name"]}: a plate ({len(fs)} faces, filled {x["fill"]:.2f}) re-made as {len(polys)} superellipse(s)',
-                                    fits=fits, thickness=round(thick, 4), added_views=fv, _src=np.concatenate([SRC[used], pv]))
-        # a plate with holes is re-made to fill them (the user's defect: the tail plate partly gone) — kept when not
-        # worse; one picked for low support alone must read better
-        step(f'primitive {labels[x["p"]]["name"]}', prim)
+    # 3 primitives — taken out 10-29 (user): on a car it made a thick disc over the front wing (a curved panel read as
+    # a plate with holes, filled 0.78) and one beside the shuttle's engine (a full plate, low support); the closing
+    # (dual contouring) and the repair now fill a skin's gaps. Kept in image_to_3d/dev/primitives.py
 
     # 4 the big shape against the original sheet, roughly (user 10-15: the relations only, the big shape — not the detail)
     from image_to_3d.repair import zoom_check as ZC

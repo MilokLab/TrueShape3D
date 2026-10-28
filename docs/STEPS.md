@@ -17,7 +17,7 @@
 | regen | `generation/generate_mv.py` (`SS_COORDS`) | 4단계 재생성: 바뀐 칸이 있을 때만 그 구조로 다시 생성(없으면 1차 형상 그대로) |
 | parts | `parts/part_split.py` (+ `parts/parts.py`) | 부품 라벨(DINOv3 과잉 분할 → SAM 3 부품 단어 증거로 병합) |
 | relations | `parts/relations.py` | 증인·관계·제자리 검사, 기준틀·몸통선·구조 이름 |
-| repair | `repair/candidates.py`, `repair/repair_merge.py`, `repair/stage6_shape.py` | 5단계 디테일: 티끌 지우기(크기 기준), 떨어진 조각·가는 부재는 홀로 보이는 두 시점이 그림에 없다고 하고 반대가 없을 때만 지우기, 중복 합침, 판을 기본 도형으로 다시 만들기, 정면으로 보이는 판 면은 그림이 빈 시점이 `ST_FACECUT_VIEWS`(2)개 이상일 때만 자름 → `s5d/` |
+| repair | `repair/candidates.py`, `repair/repair_merge.py`, `repair/stage6_shape.py` | 5단계 디테일: 티끌 지우기(크기 기준), 떨어진 조각·가는 부재는 홀로 보이는 두 시점이 그림에 없다고 하고 반대가 없을 때만 지우기, 중복 합침, 정면으로 보이는 판 면은 그림이 빈 시점이 `ST_FACECUT_VIEWS`(2)개 이상일 때만 자름 → `s5d/` |
 | shape | `repair/stage6_shape.py` | 6단계 검사·정렬: 짝 부품·중심선·높이 정렬을 부드러운 감쇠로 옮기고(`ST_FADE`), 면 찢어짐·계단이 없을 때만(`ST_SHEAR`) 채택 → `s6/` |
 | solidify | `mesh/solidify.py` | 이중 껍질 → 닫힌 단일 면. 표면은 듀얼 컨투어링으로 뽑음(`SOLID_EXTRACT=dc`, 기본) — 칸마다 꼭짓점을 생성기 평면(두께만큼 띄움)이 만나는 곳에 두어 곧은 모서리와 꼭짓점을 지킴(마칭 큐브는 `SOLID_EXTRACT=mc`) |
 | rails | `mesh/simplify.py`, `mesh/cull_hidden.py`, `mesh/rails.py`, `mesh/cut_near.py` | GPU QEM 대리 메시에서 난간 검출·직선 경로, 원 메시에서 잘라냄 |

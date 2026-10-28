@@ -687,9 +687,9 @@ def main():
 
     def repair():
         """Stage 5, the detail: repair candidates (duplicates by geometry + the drawings' votes, loose pieces), the
-        repairs, then the plates re-made."""
-        # stage 5 = the detail (10-26): repairs (doubled plates, loose pieces, members) and plates re-made (stage6_shape's
-        # primitives, face-on cut) — each kept on its own evidence, the close-up comparison a tool only
+        repairs, then the face-on cut."""
+        # stage 5 = the detail (10-26): repairs (doubled plates, loose pieces, members) and the face-on cut
+        # (stage6_shape) — each kept on its own evidence, the close-up comparison a tool only (the primitives: out 10-29)
         use = rec.get('regen_used', 's1')
         s2_, s3_ = (P('g2'), P('g2s3')) if use == 'g2' else (P('s1'), P('s3'))
         run([PY, *M('candidates'), s2_, s3_, VD(), P('s5')], log)
@@ -704,7 +704,7 @@ def main():
         os.makedirs(src, exist_ok=True)
         for a_, b_ in (('s5d/shape.pt', 'merged.pt'), ('s5d/shape_parts.npz', 'merged_parts.npz'), ('s5/relations.json', 'relations.json')):
             shutil.copy2(P(a_), os.path.join(src, b_))
-        run([PY, *M('stage6_shape'), src, VD(), P('s6')], log, env={'ST_SKIP': 'primitive,face-on'})
+        run([PY, *M('stage6_shape'), src, VD(), P('s6')], log, env={'ST_SKIP': 'face-on'})
         rec['stage6'] = json.load(open(P('s6/shape.json')))
         rec['mesh_in'] = 's6/shape.pt'
 
