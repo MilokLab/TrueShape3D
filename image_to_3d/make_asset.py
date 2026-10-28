@@ -741,8 +741,12 @@ def main():
         # AT the lines step) is stale now (10-15: a restart from an earlier step put the first run's mesh back)
         if os.path.exists(P('final_gen.ply')):
             os.remove(P('final_gen.ply'))
+        # (10-28 user) the faces of one plane within 3° dissolved into one and re-triangulated (Blender's planar
+        # decimate): the shuttle 1,91 M → 0,93 M faces, still within the face reduction's tolerances against the dense
+        # surface (p99 0.22, local 0.49 voxel) and no difference on screen — the normal map carries the dense surface
         blender([winpath(P('hull.ply')), winpath(P('final.ply')), winpath(P('final.blend')), '99999999', 'holes=0',
-                 'rails=' + winpath(P('rails.json')), f'mpu={mpu()}', f'sym={mirror()}'], log)
+                 'rails=' + winpath(P('rails.json')), f'mpu={mpu()}', f'sym={mirror()}',
+                 f"planar={os.environ.get('POST_PLANAR', '3')}"], log)
 
     def lines():
         """The thin lines rebuilt at their real width where the views agree (lines.py); --lines 0 skips it."""

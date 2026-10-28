@@ -141,6 +141,13 @@ def main():
         vertices=v.cuda(), faces=f.cuda(), attr_volume=attrs, coords=coords,
         attr_layout=r['layout'], grid_size=g, aabb=[[-0.5, -0.5, -0.5], [0.5, 0.5, 0.5]],
         decimation_target=len(v) * 4, texture_size=size, remesh=False, use_tqdm=False)
+    # the shading normals split at the folds over SHADE_SHARP (30°; 0 = trimesh's own, every face around a vertex
+    # averaged) and weighted toward the large faces (shade_normals.py, 10-28 user) — before the colours and the normal
+    # map, which read them: the corners whose normal stood over 20° off their face 14 % → 3.6 % on the shuttle
+    if float(os.environ.get('SHADE_SHARP', '30')) > 0:
+        from image_to_3d.output import shade_normals as SN
+        glb, st = SN.shade(glb, float(os.environ.get('SHADE_SHARP', '30')), float(os.environ.get('SHADE_POW', '1')))
+        print(f'[bake] shading normals: {st}', flush=True)
     # with VIEWS_DIR: the base colour from the drawn views' pixels, registered and blended with the generator's
     # (texture_color.py project), then the colour distribution matched (match) — the one texture line (user 10-18);
     # without it the generator's colour volume alone

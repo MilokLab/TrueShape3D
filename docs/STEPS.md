@@ -22,12 +22,12 @@
 | solidify | `mesh/solidify.py` | 이중 껍질 → 닫힌 단일 면 |
 | rails | `mesh/simplify.py`, `mesh/cull_hidden.py`, `mesh/rails.py`, `mesh/cut_near.py` | GPU QEM 대리 메시에서 난간 검출·직선 경로, 원 메시에서 잘라냄 |
 | qem | `mesh/qem_search.py` (fast-simplification) | 면 줄이기. 면 수는 형상마다 남는 오차로 정함: 원본(닫힌 표면)을 한 번 읽어 fast-simplification으로 면 수를 좁혀 가며(한 번 3~5초) 양방향 표면 거리 p95·p99·p99.9와 16³ 구역별 p99가 허용 오차(닫힌 표면 격자 칸 단위 0.15·0.25·0.45·0.5칸 — 100 m 물체에서 p99 약 2.5 cm, 국소 약 5 cm) 안인 가장 적은 면 수, 그 결과가 qem.ply. 물체당 30~50초. `QEM_PROBE=blender`면 예전 Blender 탐색, `QEM_FINAL=blender`면 찾은 면 수로 Blender가 한 번 줄임, `QEM_FACES=<면 수>`면 고정 목표. 안 보이는 면은 지우지 않음 |
-| tubes | `blender/blender_fix.py`(Blender) | 최종 메시 만들기: 가까운 꼭짓점 합치기·대칭·법선 정리, 직선 난간을 실제 굵기 관으로(면 수는 줄이지 않음) |
+| tubes | `blender/blender_fix.py`(Blender) | 최종 메시 만들기: 가까운 꼭짓점 합치기·대칭·법선 정리, 3° 안의 같은 평면 면을 합쳐 다시 삼각형으로(`POST_PLANAR`, 원래 표면 대비 오차는 면 줄이기 허용치 안), 직선 난간을 실제 굵기 관으로 |
 | lines | `mesh/lines.py` (+ `camera/geo_cameras.py`) | 가는 선·빠진 부재를 시점이 동의하는 곳만 실제 굵기로(1:3) |
 | sheet | `camera/cameras.py`(check), `camera/verify.py`, `output/review_stages.py` (+ `output/review_render.py`) | 시점별 IoU 기록, `verify.json` = 구조물 보존율·구조물 재투영·접지/대칭/조각 수(실루엣은 보조, 보고만), `summary.png` = 입력 시점·1차 형상(투표함)·4단계·5단계·6단계·최종을 맞춘 카메라 + 비스듬히 두 각도로 |
 | analysis | `output/shape_analysis.py` | 형상 분석: 최종 메시에서 질량 특성(부피·질량·무게중심·관성)과 충돌 경계(볼록 조각과 보이는 면과의 차이) 두 그룹 → `analysis/`. 웹 화면 「형상 분석」 탭은 보여 주기만(밀도 `ANA_DENSITY`, 기본 1000 kg/m³). 실패해도 작업은 계속 |
 | texture | `generation/generate_mv.py` (`TEX_FROM`) | 4단계가 채택한 형상의 잠재 위에 1024 텍스처 흐름 → 색·재질 볼륨 |
-| bake | `output/bake.py` (+ `output/texture_color.py`, `output/normal_bake.py`) | 색 볼륨과 원본 그림 투영으로 텍스처 굽기, 재질 분류, 닫힌 표면(면 줄이기 전)에서 노멀 맵 굽기(glb에 TANGENT 포함) |
+| bake | `output/bake.py` (+ `output/texture_color.py`, `output/normal_bake.py`) | 음영 법선을 30° 넘는 꺾임에서 나누고 큰 면 쪽으로 가중(`output/shade_normals.py`, `SHADE_SHARP`, 꼭짓점 위치는 그대로), 색 볼륨과 원본 그림 투영으로 텍스처 굽기, 재질 분류, 닫힌 표면(면 줄이기 전)에서 노멀 맵 굽기(glb에 TANGENT 포함) |
 | lod | `blender/blender_fix.py`, `output/bake.py` | 최종 메시를 Blender로 35 %(LOD1)·8 %(`--lod2`면 LOD2)로 줄여 각각 굽기 |
 
 웹 화면 `image_to_3d/webui.py`: 작업 파일은 `jobs/<작업>/`(`I3D_JOBS`로 바꿈). 단계 서버 `image_to_3d/serve.py`는
