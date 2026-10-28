@@ -741,8 +741,9 @@ def main():
         # own voxels 0.75 · grid / ref): at 768 with 0.75 of its own voxels the surface stood 0.26 voxel out all round
         ref = max(1024, shape_res())
         g = solid_grid()
+        # (10-29) the holes a drawn view sees through where its picture has the object, patched from its 3DGS
         run([PY, *M('solidify'), P(rec.get('mesh_in', 'raw.pt')), P('dense.ply'), str(g), f'{0.75 * g / ref:.4f}'], log,
-            env={'MIRROR': str(mirror())})
+            env={'MIRROR': str(mirror()), 'SOLID_PATCH_VIEWS': VD(), 'SOLID_PATCH_SPLAT': P('splat')})
 
     def rails():
         if not a.rails:

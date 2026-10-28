@@ -23,6 +23,7 @@ shading) and wipe thin parts as noise. So the mesh is turned into a solid first:
 Axes and scale unchanged.
 (The silhouette edit against the pictures, --silhouette, experimental since 10-01 and off, taken out 10-27.)
 """
+import json
 import os
 import sys
 import time
@@ -31,8 +32,69 @@ import numpy as np
 import torch
 import trimesh
 import cumesh
+from PIL import Image
 from scipy import ndimage
 from skimage import measure
+
+
+def see_through_patches(V, F, views_dir, splat_dir):
+    """(10-29 user: a car's trunk garnish and the shuttle's flanks came out with holes the drawings do not have — steep,
+    reflective places the generator's decoder left open while its 32³ structure held them, so stage 4's per-cell
+    integration never saw them) per drawn view, the pixels its picture calls the object (eroded 3 px) where our shape
+    lets the ray through to the background, of at least SOLID_PATCH_MIN (20) px: the view's 3DGS face patch there
+    (splat.py; its depth fitted to ours by a plane, as integrate.py does) made a small mesh — each 2×2 block of such
+    pixels two triangles — added to the shape before the closing, which then makes it one surface with the rest.
+    → (vertices, faces) to append, record"""
+    from image_to_3d.evidence import integrate as I
+    from image_to_3d.repair import zoom_check as ZC
+    S = I.S
+    meta = json.load(open(os.path.join(views_dir, 'transforms.json')))
+    frames = {f['file_path']: f for f in meta['frames']}
+    fov = float(meta['camera_angle_x'])
+    real = json.load(open(os.path.join(views_dir, 'views.json')))['real']
+    tol = I.EV_TOL * float((V.max(0) - V.min(0)).max())
+    rng = np.random.default_rng(0)
+    min_px = int(os.environ.get('SOLID_PATCH_MIN', '20'))
+    PV, PF, rec, base = [], [], {}, 0
+    for f in real:
+        ev = os.path.join(splat_dir, f[:-4] + '_evidence.npz')
+        if not os.path.exists(ev):
+            continue
+        e = np.load(ev)
+        zg, valid = e['depth'].astype(np.float64), e['valid']
+        al = np.asarray(Image.open(os.path.join(views_dir, f)).convert('RGBA'))[..., 3]
+        pm = np.asarray(Image.fromarray(al).resize((S, S), Image.NEAREST)) > 127
+        c2w = np.array(frames[f]['transform_matrix'])
+        tri, dep, _ = ZC.render(V, F, c2w, fov, S)
+        mv = tri >= 0
+        both = valid & mv & pm
+        if both.sum() < 200:
+            continue
+        by, bx = np.nonzero(both)
+        p, _ = I.fit_plane(dep[both] - zg[both], np.stack([bx / S - 0.5, by / S - 0.5], 1), tol, rng)
+        hole = ndimage.binary_erosion(pm, iterations=3) & ~mv & valid
+        lab, n = ndimage.label(hole)
+        sz = np.bincount(lab.ravel())
+        hole &= sz[lab] >= min_px
+        hole[lab == 0] = False
+        if not hole.any():
+            continue
+        yy, xx = np.mgrid[:S, :S]
+        za = zg + p[0] + p[1] * (xx / S - 0.5) + p[2] * (yy / S - 0.5)
+        # the patch a pixel wider than the hole, to meet the shape's own surface
+        grow = ndimage.binary_dilation(hole, iterations=2) & valid
+        idx = -np.ones((S, S), int)
+        vv, uu = np.nonzero(grow)
+        idx[vv, uu] = np.arange(len(vv)) + base
+        PV.append(I.backproject(uu.astype(float), vv.astype(float), za[vv, uu], c2w, fov))
+        a, b, c, d = idx[:-1, :-1], idx[:-1, 1:], idx[1:, :-1], idx[1:, 1:]
+        q = (a >= 0) & (b >= 0) & (c >= 0) & (d >= 0)
+        PF += [np.stack([a[q], c[q], b[q]], 1), np.stack([b[q], c[q], d[q]], 1)]
+        base += len(vv)
+        rec[f] = dict(holes=int(n), pixels=int(hole.sum()))
+    if not PV:
+        return np.zeros((0, 3)), np.zeros((0, 3), int), rec
+    return np.concatenate(PV), np.concatenate(PF), rec
 
 
 def dual_contour(inside, dist, lo, h, th, bvh, lv=None):
@@ -154,6 +216,14 @@ def main():
     else:
         m = trimesh.load(src, process=False)
     V = np.asarray(m.vertices, np.float64)
+    Fm = np.asarray(m.faces)
+    if os.environ.get('SOLID_PATCH_VIEWS') and os.environ.get('SOLID_PATCH_SPLAT'):
+        pv, pf, prec = see_through_patches(V, Fm, os.environ['SOLID_PATCH_VIEWS'], os.environ['SOLID_PATCH_SPLAT'])
+        if len(pf):
+            Fm = np.concatenate([Fm, pf + len(V)])
+            V = np.concatenate([V, pv])
+            m = trimesh.Trimesh(V, Fm, process=False)
+        print(f'[solidify] see-through holes patched from the views\' 3DGS: {prec}', flush=True)
     h = 1.0 / R
     vlo, vhi = V.min(0), V.max(0)
     lo = vlo - 3 * h
