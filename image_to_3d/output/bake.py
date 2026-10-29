@@ -212,10 +212,15 @@ def main():
         mat.metallicRoughnessTexture = Image.fromarray((mr * 255).astype(np.uint8))
         mat.roughnessFactor, mat.metallicFactor = 1.0, 1.0
         if rough_map is not None:
-            # (TEX_MODE=regions) the roughness the views' disagreement gave; metallic none
-            mr = np.stack([np.ones_like(rough_map), rough_map, np.zeros_like(rough_map)], -1)
+            # (TEX_MODE=regions, T2) the regions' roughness and metallic; the settings' 재질 거칠기 centres the roughness on
+            # it, 금속성 강도 scales the metallic
+            rough_map, metal_map = rough_map
+            if os.environ.get('MAT_ROUGHNESS'):
+                rough_map = np.clip(rough_map - float(rough_map.mean()) + float(os.environ['MAT_ROUGHNESS']), 0.04, 1.0)
+            metal_map = metal_map * float(os.environ.get('MAT_METAL_MAX', '0.8'))
+            mr = np.stack([np.ones_like(rough_map), rough_map, metal_map], -1)
             mat.metallicRoughnessTexture = Image.fromarray((mr * 255).astype(np.uint8))
-            rough, metal = rough_map, mr[..., 2]
+            rough, metal = rough_map, metal_map
         print(f'[bake] material map from the colour: roughness {float(rough.mean()):.2f} (σ {float(rough.std()):.2f}), '
               f'metallic on {float((metal > 0.2).mean()):.1%} of the texels', flush=True)
     elif os.environ.get('MAT_ROUGHNESS'):

@@ -576,12 +576,41 @@ def paint(gen, uv, verts_glb, faces, normals_glb, views_dir):
     rs = np.bincount(regT.cpu().numpy(), weights=spread_t.cpu().numpy(), minlength=nr) / np.maximum(np.bincount(regT.cpu().numpy(), minlength=nr), 1)
     gl = np.clip(gloss * 2 + rs / 30, 0, 1)
     rr = np.clip(0.7 - 0.58 * gl, 0.12, 0.7).astype(np.float32)
+    # T2 (10-29, minimal): metallic per region — a light, grey (low chroma), glossy region is metal (chrome, steel)
+    rcol = np.array([pal[rmain[r]] for r in range(nr)])
+    chroma = np.linalg.norm(rcol[:, 1:], axis=1)
+    rm = ((rcol[:, 0] > 60) & (chroma < 8) & (rr < 0.35)).astype(np.float32)
     rough = np.full((H, W), 0.5, np.float32)
-    rough[cov_np] = rr[regT.cpu().numpy()]
+    metal = np.zeros((H, W), np.float32)
+    rt = regT.cpu().numpy()
+    rough[cov_np] = rr[rt]
+    metal[cov_np] = rm[rt]
+    # T4 (10-29, minimal): UV island borders — texels of two islands at one surface point take their mean colour, so a
+    # seam does not step; then the gutters padded
+    isl, _ = ndimage.label(cov_np)
+    edge = cov_np & ~ndimage.binary_erosion(cov_np)
+    ey, ex = np.nonzero(edge)
+    if len(ey) > 1:
+        from scipy.spatial import cKDTree
+        pos_img = np.zeros((H, W, 3), np.float32)
+        pos_img[cov_np] = pos.cpu().numpy()
+        P_e = pos_img[ey, ex]
+        pairs = cKDTree(P_e).query_pairs(0.6 / max(H, W), output_type='ndarray')
+        if len(pairs):
+            diff = isl[ey[pairs[:, 0]], ex[pairs[:, 0]]] != isl[ey[pairs[:, 1]], ex[pairs[:, 1]]]
+            pairs = pairs[diff]
+            if len(pairs):
+                a_, b_ = pairs[:, 0], pairs[:, 1]
+                m_ = ((out[ey[a_], ex[a_]].astype(np.float32) + out[ey[b_], ex[b_]].astype(np.float32)) / 2).astype(np.uint8)
+                out[ey[a_], ex[a_]] = m_
+                out[ey[b_], ex[b_]] = m_
+                rec['seam_pairs'] = int(len(pairs))
     if (~cov_np).any():
         _, (iy, ix) = ndimage.distance_transform_edt(~cov_np, return_indices=True)
         out[~cov_np] = out[iy[~cov_np], ix[~cov_np]]
         rough[~cov_np] = rough[iy[~cov_np], ix[~cov_np]]
+        metal[~cov_np] = metal[iy[~cov_np], ix[~cov_np]]
+    rec['metal_regions'] = int(rm.sum())
     rec['palette'] = ['#' + ''.join(f'{int(round(v * 255)):02x}' for v in c_) + f' {s_:.1%}' for c_, s_ in zip(rgb_p, share)]
     print(f'[texture] regions: {json.dumps(rec, ensure_ascii=False)}', flush=True)
-    return out, rough, rec
+    return out, (rough, metal), rec

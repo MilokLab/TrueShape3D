@@ -293,6 +293,8 @@ def command(j):
         env['HF_ONLINE'] = '1'
     if j.get('mat_rough') is not None:
         env['MAT_ROUGHNESS'] = str(j['mat_rough'])     # (the settings tab's 재질 거칠기: one value for the surface)
+    if j.get('mat_metal') is not None:
+        env['MAT_METAL_MAX'] = str(j['mat_metal'])     # (10-29: 금속성 강도 — the metallic map's strength)
     if j.get('seed_pick') is not None:
         env['SEED_PICK'] = str(j['seed_pick'])         # (the settings tab's 시드 후보 수; a fixed seed turns the pick off in make_asset)
     env.update(gpu_env(j.get('gpu')))
@@ -373,6 +375,15 @@ def worker():
             if j:
                 finish(j, rc, jd)
                 save(st)
+
+
+def mat_num(req, key):
+    """A settings-tab number (0–1) from a request, None when empty or out of range."""
+    try:
+        v = float(req.get(key))
+    except (TypeError, ValueError):
+        return None
+    return v if 0.0 <= v <= 1.0 else None
 
 
 def mat_rough(req):
@@ -624,7 +635,7 @@ class H(BaseHTTPRequestHandler):
                     return self.send(409, {'error': '형상을 먼저 만들어 주세요'})
                 j.pop('resume_from', None)
                 j.update(part='texture', status='queued', error='', copied_to='', gpu=chosen_gpu(st),
-                         mat_rough=mat_rough(json.loads(body or b'{}')))
+                         mat_rough=mat_rough(json.loads(body or b'{}')), mat_metal=mat_num(json.loads(body or b'{}'), 'mat_metal'))
                 save(st)
                 return self.send(200, j)
             if act == 'analyze':
@@ -693,7 +704,7 @@ class H(BaseHTTPRequestHandler):
                      length=float(req['length']), quality=req.get('quality', 'low'), part='shape',
                      seed=int(req['seed']) if req.get('seed') not in (None, '') else None, switches=sw,
                      outdir=(req.get('outdir') or '').strip(), status='queued', error='', copied_to='', gpu=chosen_gpu(st),
-                     mat_rough=mat_rough(req), seed_pick=seed_pick(req))
+                     mat_rough=mat_rough(req), mat_metal=mat_num(req, 'mat_metal'), seed_pick=seed_pick(req))
             st['outdir'] = j['outdir']
             save(st)
             return self.send(200, j)
@@ -879,11 +890,11 @@ $('#flip').onchange=()=>{sure=true;const j=J.find(x=>x.id===sel);if(j)ask(j)};
 window.onresize=()=>{const j=J.find(x=>x.id===sel);if(j)drawViews(j)};
 $('#go').onclick=async()=>{const j=J.find(x=>x.id===sel);if(!j)return;
  const body={views:views.map(v=>({index:v.index,role:v.role,on:v.on})),flip:$('#flip').checked,top_rot:topRot,label:$('#label').value,length:+$('#length').value,
-  quality:q,seed:$('#seedfix').checked?$('#seed').value:'',outdir:od.value.trim(),switches:sw,mat_rough:($('#matRough')||{}).value||'',seed_pick:($('#seedPick')||{}).value||''};
+  quality:q,seed:$('#seedfix').checked?$('#seed').value:'',outdir:od.value.trim(),switches:sw,mat_rough:($('#matRough')||{}).value||'',mat_metal:($('#matMetal')||{}).value||'',seed_pick:($('#seedPick')||{}).value||''};
  const r=await fetch('/api/job/'+j.id+'/start',{method:'POST',body:JSON.stringify(body)});const o=await r.json();
  $('#msg').textContent=r.ok?'형상 생성을 대기열에 넣었습니다':o.error;refresh();};
 $('#tex').onclick=async()=>{const j=J.find(x=>x.id===sel);if(!j)return;
- const r=await fetch('/api/job/'+j.id+'/texture',{method:'POST',body:JSON.stringify({mat_rough:($('#matRough')||{}).value||''})});const o=await r.json();
+ const r=await fetch('/api/job/'+j.id+'/texture',{method:'POST',body:JSON.stringify({mat_rough:($('#matRough')||{}).value||'',mat_metal:($('#matMetal')||{}).value||''})});const o=await r.json();
  $('#msg').textContent=r.ok?'텍스처 생성을 대기열에 넣었습니다':o.error;refresh();};
 // the compute GPU (10-20 user): this machine's NVIDIA cards; the jobs made from now on run on the one chosen
 function drawGpu(gs,cur){let b=$('#gpusel');if(!b){b=document.createElement('div');b.id='gpusel';b.style.marginBottom='10px';$('#p_settings').prepend(b);}
@@ -898,6 +909,9 @@ function drawSettings(d){const p=$('#p_settings');p.innerHTML='<h3>선택 스위
  const mr=document.createElement('label');mr.className='sw';let mv='';try{mv=localStorage.getItem('mat_rough')||''}catch(x){}
  mr.innerHTML=`<input id="matRough" type="number" min="0" max="1" step="0.05" value="${mv}" style="width:70px"><span>재질 거칠기<small>0(거울)~1(무광). 비우면 생성기 값. 표면 전체에 한 값 — 바꾼 뒤 텍스처 생성을 다시 누르면 적용</small></span>`;
  mr.querySelector('input').onchange=e=>{try{localStorage.setItem('mat_rough',e.target.value)}catch(x){}};p.appendChild(mr);
+ const mm=document.createElement('label');mm.className='sw';let mmv='';try{mmv=localStorage.getItem('mat_metal')||''}catch(x){}
+ mm.innerHTML=`<input id="matMetal" type="number" min="0" max="1" step="0.05" value="${mmv}" style="width:70px"><span>금속성 강도<small>0(비금속)~1. 비우면 기본(0.8). 금속으로 판정된 곳에만 곱함 — 바꾼 뒤 [텍스처 생성]</small></span>`;
+ mm.querySelector('input').onchange=e=>{try{localStorage.setItem('mat_metal',e.target.value)}catch(x){}};p.appendChild(mm);
  const sp=document.createElement('label');sp.className='sw';let sv='';try{sv=localStorage.getItem('seed_pick')||''}catch(x){}
  sp.innerHTML=`<input id="seedPick" type="number" min="1" max="10" step="1" value="${sv}" style="width:70px"><span>시드 후보 수<small>1~10 (기본 5). 1차 생성 전에 시드 후보 n개의 뼈대 구조만 빠르게 뽑아(후보당 약 15초), 혼자만 채운 칸이 적고 다수 구조와 덜 닮은 것을 고름 — 고른 시드로 재생성·텍스처까지 (1 = 고르지 않음). 비우면 생성기 값. 시드 고정을 켜면 적용 안 됨 — 형상 생성부터 적용</small></span>`;
  sp.querySelector('input').onchange=e=>{try{localStorage.setItem('seed_pick',e.target.value)}catch(x){}};p.appendChild(sp);
