@@ -34,6 +34,8 @@ import trimesh
 import cumesh
 from PIL import Image
 from scipy import ndimage
+from scipy.sparse import coo_matrix
+from scipy.sparse.csgraph import connected_components
 from skimage import measure
 
 
@@ -103,21 +105,39 @@ def see_through_patches(V, F, views_dir, splat_dir):
         grow = ndimage.binary_dilation(kept, iterations=2) & valid & within
         idx = -np.ones((S, S), int)
         vv, uu = np.nonzero(grow)
-        idx[vv, uu] = np.arange(len(vv)) + base
-        PV.append(I.backproject(uu.astype(float), vv.astype(float), za[vv, uu], c2w, fov))
+        idx[vv, uu] = np.arange(len(vv))
         a, b, c, d = idx[:-1, :-1], idx[:-1, 1:], idx[1:, :-1], idx[1:, 1:]
         q = (a >= 0) & (b >= 0) & (c >= 0) & (d >= 0)
         # a depth jump is not a surface: a 2×2 block joined only where each of its four sides steps in depth by at most
         # SOLID_PATCH_STEP (3) pixel widths at that depth (a slope up to ~72° to the view)
-        za_, fp = za[:-1, :-1], step * 2 * np.tan(fov / 2) / S * za[:-1, :-1]
-        zb, zc, zd = za[:-1, 1:], za[1:, :-1], za[1:, 1:]
-        smooth = ((np.abs(za_ - zb) <= fp) & (np.abs(za_ - zc) <= fp) & (np.abs(zb - zd) <= fp)
-                  & (np.abs(zc - zd) <= fp))
-        PF += [np.stack([a[q & smooth], c[q & smooth], b[q & smooth]], 1),
-               np.stack([b[q & smooth], c[q & smooth], d[q & smooth]], 1)]
-        base += len(vv)
+        with np.errstate(invalid='ignore'):
+            fpx = step * 2 * np.tan(fov / 2) / S * za
+            za_, fp = za[:-1, :-1], fpx[:-1, :-1]
+            zb, zc, zd = za[:-1, 1:], za[1:, :-1], za[1:, 1:]
+            smooth = ((np.abs(za_ - zb) <= fp) & (np.abs(za_ - zc) <= fp) & (np.abs(zb - zd) <= fp)
+                      & (np.abs(zc - zd) <= fp))
+            # (10-29 user: on the crane, patches between the boom and the body — a rim of both depths — floated free of
+            # either, 47 loose pieces after the closing) a patch is a skin's only where it meets our surface in 3D: a
+            # piece of it kept only when one of its pixels over our shape lies within that same step of our depth
+            touch = grow & mv & (np.abs(za - dep) <= fpx)
+        k = q & smooth
+        Fv = np.concatenate([np.stack([a[k], c[k], b[k]], 1), np.stack([b[k], c[k], d[k]], 1)])
+        nvx = len(vv)
+        g = coo_matrix((np.ones(2 * len(Fv)), (np.r_[Fv[:, 0], Fv[:, 1]], np.r_[Fv[:, 1], Fv[:, 2]])), shape=(nvx, nvx))
+        ncomp, comp = connected_components(g, directed=False)
+        meets = np.zeros(ncomp, bool)
+        meets[comp[touch[vv, uu]]] = True
+        Fv = Fv[meets[comp[Fv[:, 0]]]]
+        used = np.unique(Fv)
+        remap = -np.ones(nvx, int)
+        remap[used] = np.arange(len(used)) + base
+        PV.append(I.backproject(uu[used].astype(float), vv[used].astype(float), za[vv[used], uu[used]], c2w, fov))
+        PF.append(remap[Fv])
+        base += len(used)
+        pieces = np.unique(comp[np.unique(np.concatenate([a[k], b[k], c[k], d[k]]))]) if k.any() else np.zeros(0, int)
         rec[f] = dict(holes=int(n), pixels=int(kept.sum()), off_rim=int((hole & ~within).sum()),
-                      cut_blocks=int((q & ~smooth).sum()))
+                      cut_blocks=int((q & ~smooth).sum()), pieces=int(len(pieces)),
+                      floating_dropped=int((~meets[pieces]).sum()))
     if not PV:
         return np.zeros((0, 3)), np.zeros((0, 3), int), rec
     return np.concatenate(PV), np.concatenate(PF), rec
