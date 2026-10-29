@@ -151,13 +151,20 @@ def main():
     # with VIEWS_DIR: the base colour from the drawn views' pixels, registered and blended with the generator's
     # (texture_color.py project), then the colour distribution matched (match) — the one texture line (user 10-18);
     # without it the generator's colour volume alone
+    rough_map = None
     if os.environ.get('VIEWS_DIR'):
         from image_to_3d.output import texture_color as TC
         rgba = np.asarray(glb.visual.material.baseColorTexture.convert('RGBA'))
         texI = np.ascontiguousarray(rgba[..., :3])
         uvs, Hh, Ww = np.asarray(glb.visual.uv), texI.shape[0], texI.shape[1]
-        texI, share = TC.project(texI, uvs, np.asarray(glb.vertices), np.asarray(glb.faces), np.asarray(glb.vertex_normals),
-                                 os.environ['VIEWS_DIR'], None)
+        if os.environ.get('TEX_MODE', 'project') == 'regions':
+            # (10-29) painted again from the views' material regions (texture_regions.py)
+            from image_to_3d.output import texture_regions as TR
+            texI, rough_map, _ = TR.paint(texI, uvs, np.asarray(glb.vertices), np.asarray(glb.faces),
+                                          np.asarray(glb.vertex_normals), os.environ['VIEWS_DIR'])
+        else:
+            texI, share = TC.project(texI, uvs, np.asarray(glb.vertices), np.asarray(glb.faces), np.asarray(glb.vertex_normals),
+                                     os.environ['VIEWS_DIR'], None)
         # (10-20: no colour match after the projection — texture_color.project calibrates the generator's colours on the
         # texels the views see; the old whole-texture match taken out 10-27)
         glb.visual.material.baseColorTexture = Image.fromarray(np.concatenate([texI, rgba[..., 3:]], -1))
@@ -204,6 +211,11 @@ def main():
         mr = np.stack([np.ones_like(rough), rough, metal], -1)       # glTF: G roughness, B metallic
         mat.metallicRoughnessTexture = Image.fromarray((mr * 255).astype(np.uint8))
         mat.roughnessFactor, mat.metallicFactor = 1.0, 1.0
+        if rough_map is not None:
+            # (TEX_MODE=regions) the roughness the views' disagreement gave; metallic none
+            mr = np.stack([np.ones_like(rough_map), rough_map, np.zeros_like(rough_map)], -1)
+            mat.metallicRoughnessTexture = Image.fromarray((mr * 255).astype(np.uint8))
+            rough, metal = rough_map, mr[..., 2]
         print(f'[bake] material map from the colour: roughness {float(rough.mean()):.2f} (σ {float(rough.std()):.2f}), '
               f'metallic on {float((metal > 0.2).mean()):.1%} of the texels', flush=True)
     elif os.environ.get('MAT_ROUGHNESS'):

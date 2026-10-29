@@ -43,6 +43,26 @@ def tangents(V, F, UV, N):
     return np.concatenate([t, w[:, None]], 1).astype(np.float32)
 
 
+def round_normals(HV, HN, r, k=32):
+    """(10-28 user: Meshy's edges are rounded, ours knife-sharp) the dense surface's normals blended over r (unit
+    cube) — a Gaussian of σ = r/2 over the k nearest vertices within r, a thin plate's far side left out — so a fold
+    shades as a fillet of about that radius; the vertices never move."""
+    from scipy.spatial import cKDTree
+    d, j = cKDTree(HV).query(HV, k=k, distance_upper_bound=r, workers=-1)
+    ok = np.isfinite(d)
+    j = np.where(ok, j, np.arange(len(HV))[:, None])
+    J = torch.tensor(j, device='cuda')
+    Wt = torch.tensor(np.where(ok, np.exp(-d ** 2 / (2 * (r / 2) ** 2)), 0.0), dtype=torch.float32, device='cuda')
+    out = torch.empty_like(HN)
+    for s in range(0, len(HN), 1 << 20):
+        jj, ww = J[s:s + (1 << 20)], Wt[s:s + (1 << 20)]
+        nn = HN[jj]
+        ww = ww * ((nn * HN[s:s + (1 << 20)][:, None, :]).sum(-1) > 0)
+        m = (ww[..., None] * nn).sum(1)
+        out[s:s + (1 << 20)] = torch.nn.functional.normalize(m, dim=1)
+    return out
+
+
 def bake(V, F, UV, N, HV, HF, H, W, chunk=1 << 21):
     """The normal map (uint8 [H, W, 3], rows as the texture image) of the low mesh (V, F, UV, N) from the dense one
     (HV, HF), both in the same frame; and the share of covered texels that took the flat value."""
@@ -62,6 +82,9 @@ def bake(V, F, UV, N, HV, HF, H, W, chunk=1 << 21):
     b = torch.cross(n, t, dim=1) * torch.sign(a[:, 9:10] + 1e-9)
     hm = trimesh.Trimesh(HV, HF, process=False)
     HN = torch.tensor(np.asarray(hm.vertex_normals), dtype=torch.float32, device='cuda')
+    rr = float(__import__('os').environ.get('NORMAL_ROUND', '0'))
+    if rr > 0:
+        HN = round_normals(np.asarray(HV), HN, rr)
     HFt = torch.tensor(np.asarray(HF), dtype=torch.int64, device='cuda')
     bvh = cumesh.cuBVH(torch.tensor(np.asarray(HV), dtype=torch.float32, device='cuda'),
                        torch.tensor(np.asarray(HF), dtype=torch.int32, device='cuda'))

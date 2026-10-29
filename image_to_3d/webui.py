@@ -53,6 +53,9 @@ SWITCHES = {
     'lines': (True, 'arg --lines'), 'mirror': (True, 'arg --mirror'), 'rails': (False, 'arg --rails'), 'lod2': (False, 'flag --lod2'),
     'sam3_batch': (True, 'env SAM3_BATCH=2 (off: 1)'),
     'hf_online': (False, 'env HF_ONLINE'),
+    # (10-29 user: the texture trials, each to be tried in the page — all off: the bake as before)
+    'tex_regions': (False, 'env TEX_MODE=regions'), 'tex_snap': (False, 'env TEX_SNAP=1'), 'tex_gs': (True, 'env TEX_GS=1 (off: 0)'),
+    'tex_repaint': (False, 'env TEX_REPAINT=1'), 'normal_round': (False, 'env NORMAL_ROUND=0.0013'),
 }
 
 
@@ -277,6 +280,15 @@ def command(j):
         cmd += ['--until', 'analysis']
     # the texture's colours: make_asset's one texture line (projection registered + blended, then matched) — no choice (10-18)
     env = {'TIME_DETAIL': '1', 'SAM3_BATCH': '2' if sw.get('sam3_batch', True) else '1'}
+    if sw.get('tex_regions'):
+        env['TEX_MODE'] = 'regions'
+    if sw.get('tex_snap'):
+        env['TEX_SNAP'] = '1'
+    env['TEX_GS'] = '1' if sw.get('tex_gs', True) else '0'
+    if sw.get('tex_repaint'):
+        env['TEX_REPAINT'] = '1'
+    if sw.get('normal_round'):
+        env['NORMAL_ROUND'] = '0.0013'
     if sw.get('hf_online'):
         env['HF_ONLINE'] = '1'
     if j.get('mat_rough') is not None:
@@ -767,6 +779,9 @@ const ROLE={front:'정면',side:'측면',rear:'후면',side_mirror:'대칭 측�
 const SW={lines:['가는 선 복원','와이어·지지대를 실제 굵기로'],
  mirror:['좌우 대칭','6단계가 없을 때 상자 대칭'],rails:['곧은 난간','선박용'],lod2:['LOD2 만들기','8 %, 1024 텍스처'],
  sam3_batch:['SAM 3 묶음 질의','2개씩 (끄면 1개씩, 조금 느림)'],hf_online:['모델 내려받기 허용','새 PC 첫 실행'],
+ tex_regions:['텍스처: 영역 투표 방식','시험 — 영역별 여러 시점 투표로 다시 칠하기 (끄면 기존 붙이기)'],tex_snap:['텍스처: 팔레트 색으로 맞추기','시험 — 영역 투표 방식에서 색을 팔레트로 고정'],
+ tex_gs:['텍스처: 3DGS 보조','영역 투표 방식에서 증거가 한 시점뿐인 영역만 다른 시점 3DGS 참고'],tex_repaint:['텍스처: 팔레트 다시 칠하기(T1·T1b)','시험 — 기존 붙이기 방식 위에 팔레트·패널 다수결'],
+ normal_round:['모서리 음영 마감','노멀 맵에서 모서리를 약 1칸 둥글게'],
  };
 let J=[],waitTop=new Set(),sel=null,q='low',sw={},views=[],edited=null,shown='',sure=false,topRot=null;
 const od=$('#outdir');
