@@ -44,6 +44,8 @@ def see_through_patches(V, F, views_dir, splat_dir):
     lets the ray through to the background, of at least SOLID_PATCH_MIN (20) px: the view's 3DGS face patch there
     (splat.py; its depth fitted to ours by a plane, as integrate.py does) made a small mesh — each 2×2 block of such
     pixels two triangles — added to the shape before the closing, which then makes it one surface with the rest.
+    Two rules keep it a skin's patch (10-29, the crane): a hole's pixels only within its rim's depths ± the tolerance,
+    and no block across a depth jump of over SOLID_PATCH_STEP pixel widths.
     → (vertices, faces) to append, record"""
     from image_to_3d.evidence import integrate as I
     from image_to_3d.repair import zoom_check as ZC
@@ -55,6 +57,7 @@ def see_through_patches(V, F, views_dir, splat_dir):
     tol = I.EV_TOL * float((V.max(0) - V.min(0)).max())
     rng = np.random.default_rng(0)
     min_px = int(os.environ.get('SOLID_PATCH_MIN', '20'))
+    step = float(os.environ.get('SOLID_PATCH_STEP', '3'))
     PV, PF, rec, base = [], [], {}, 0
     for f in real:
         ev = os.path.join(splat_dir, f[:-4] + '_evidence.npz')
@@ -79,19 +82,42 @@ def see_through_patches(V, F, views_dir, splat_dir):
         hole[lab == 0] = False
         if not hole.any():
             continue
+        lab = np.where(hole, lab, 0)
         yy, xx = np.mgrid[:S, :S]
         za = zg + p[0] + p[1] * (xx / S - 0.5) + p[2] * (yy / S - 0.5)
+        # (10-29 user: a crane's boom, wheels and lattice let the 3DGS's background and floaters through — patches hung
+        # as walls along the view's rays, a third of the object long, and the closing made them solid)
+        # a hole in a skin is bridged at the skin's depth: a hole's pixels kept only within its rim's depths (our
+        # shape's, the pixels around it) ± the tolerance; a hole with no rim of ours is not a hole in our skin
+        near = ndimage.grey_dilation(lab, size=5)
+        rim = np.where(mv & ~hole, near, 0)
+        ids = np.arange(n + 1)
+        lo = np.asarray(ndimage.minimum(dep, rim, ids), np.float64)
+        hi = np.asarray(ndimage.maximum(dep, rim, ids), np.float64)
+        has = np.bincount(rim.ravel(), minlength=n + 1) > 0
+        has[0] = False
+        lo, hi = np.where(has, lo - tol, np.inf), np.where(has, hi + tol, -np.inf)
+        within = (za >= lo[near]) & (za <= hi[near])
+        kept = hole & within
         # the patch a pixel wider than the hole, to meet the shape's own surface
-        grow = ndimage.binary_dilation(hole, iterations=2) & valid
+        grow = ndimage.binary_dilation(kept, iterations=2) & valid & within
         idx = -np.ones((S, S), int)
         vv, uu = np.nonzero(grow)
         idx[vv, uu] = np.arange(len(vv)) + base
         PV.append(I.backproject(uu.astype(float), vv.astype(float), za[vv, uu], c2w, fov))
         a, b, c, d = idx[:-1, :-1], idx[:-1, 1:], idx[1:, :-1], idx[1:, 1:]
         q = (a >= 0) & (b >= 0) & (c >= 0) & (d >= 0)
-        PF += [np.stack([a[q], c[q], b[q]], 1), np.stack([b[q], c[q], d[q]], 1)]
+        # a depth jump is not a surface: a 2×2 block joined only where each of its four sides steps in depth by at most
+        # SOLID_PATCH_STEP (3) pixel widths at that depth (a slope up to ~72° to the view)
+        za_, fp = za[:-1, :-1], step * 2 * np.tan(fov / 2) / S * za[:-1, :-1]
+        zb, zc, zd = za[:-1, 1:], za[1:, :-1], za[1:, 1:]
+        smooth = ((np.abs(za_ - zb) <= fp) & (np.abs(za_ - zc) <= fp) & (np.abs(zb - zd) <= fp)
+                  & (np.abs(zc - zd) <= fp))
+        PF += [np.stack([a[q & smooth], c[q & smooth], b[q & smooth]], 1),
+               np.stack([b[q & smooth], c[q & smooth], d[q & smooth]], 1)]
         base += len(vv)
-        rec[f] = dict(holes=int(n), pixels=int(hole.sum()))
+        rec[f] = dict(holes=int(n), pixels=int(kept.sum()), off_rim=int((hole & ~within).sum()),
+                      cut_blocks=int((q & ~smooth).sum()))
     if not PV:
         return np.zeros((0, 3)), np.zeros((0, 3), int), rec
     return np.concatenate(PV), np.concatenate(PF), rec
