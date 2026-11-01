@@ -127,6 +127,58 @@ def line_colour(path, rgba):
     open(path, 'wb').write(out[:8] + struct.pack('<I', len(out)) + out[12:])
 
 
+def crossings(V, F, bvh, faces=None, edges=None):
+    """Self-intersections: each edge cast from one end toward the other, its origin lifted off the surface by 1 % of
+    its length along its two faces' mean normal (on the surface the ray only grazes its own faces), once outward and
+    once inward; a hit short of the edge's length is a crossing when the edge's ends lie on opposite sides of the
+    hit face's plane and the face holds neither end. bvh: cumesh.cuBVH of (V, F); faces (indices): only their edges
+    cast — against every face; edges: (unique edges, each face edge's index into them), when called again on one F.
+    → (the number of edges crossing a face, the set of faces crossing or crossed) — the analysis's count; solidify.py
+    holds the closing's vertices by it (11-01)"""
+    if edges is None:
+        e = np.sort(np.concatenate([F[:, [0, 1]], F[:, [1, 2]], F[:, [2, 0]]]), axis=1)
+        edges = np.unique(e, axis=0, return_inverse=True)
+    ue, inv = edges
+    fn = np.cross(V[F[:, 1]] - V[F[:, 0]], V[F[:, 2]] - V[F[:, 0]])
+    fn /= np.linalg.norm(fn, axis=1, keepdims=True).clip(1e-20)
+    en = np.zeros((len(ue), 3))
+    np.add.at(en, inv.ravel(), np.tile(fn, (3, 1)))
+    en /= np.linalg.norm(en, axis=1, keepdims=True).clip(1e-20)
+    tol = 1e-3 * float(np.median(np.linalg.norm(V[ue[:, 1]] - V[ue[:, 0]], axis=1)))
+    cast = np.arange(len(ue)) if faces is None else np.unique(inv.reshape(3, -1)[:, faces])
+    uc, en = ue[cast], en[cast]
+    Ve = V[uc]
+    Lh = np.linalg.norm(Ve[:, 1] - Ve[:, 0], axis=1)
+    dirs = (Ve[:, 1] - Ve[:, 0]) / Lh.clip(1e-20)[:, None]
+    bad = []
+    for sgn in (1.0, -1.0):
+        o = Ve[:, 0] + en * (sgn * 0.01 * Lh)[:, None]
+        _, fid, dep = bvh.ray_trace(torch.tensor(o, dtype=torch.float32, device='cuda'), torch.tensor(dirs, dtype=torch.float32, device='cuda'))
+        fid, dep = fid.cpu().numpy(), dep.cpu().numpy()
+        ti = np.nonzero((fid >= 0) & (dep < Lh))[0]
+        fi = fid[ti]
+        T = V[F[fi]]
+        nrm = np.cross(T[:, 1] - T[:, 0], T[:, 2] - T[:, 0])
+        nrm /= np.linalg.norm(nrm, axis=1, keepdims=True).clip(1e-20)
+        sa = np.einsum('ij,ij->i', Ve[ti, 0] - T[:, 0], nrm)
+        sb = np.einsum('ij,ij->i', Ve[ti, 1] - T[:, 0], nrm)
+        own = (F[fi] == uc[ti, 0:1]).any(1) | (F[fi] == uc[ti, 1:2]).any(1)
+        cross = ~own & (sa * sb < 0) & (np.minimum(np.abs(sa), np.abs(sb)) > tol)
+        # and the segment's point on that plane inside the triangle (barycentric, strictly)
+        q = Ve[ti, 0] + (sa / np.where(sa - sb == 0, 1, sa - sb))[:, None] * (Ve[ti, 1] - Ve[ti, 0])
+        v0, v1, v2 = T[:, 1] - T[:, 0], T[:, 2] - T[:, 0], q - T[:, 0]
+        d00, d01, d11 = (v0 * v0).sum(1), (v0 * v1).sum(1), (v1 * v1).sum(1)
+        d20, d21 = (v2 * v0).sum(1), (v2 * v1).sum(1)
+        den = np.where(d00 * d11 - d01 * d01 == 0, 1, d00 * d11 - d01 * d01)
+        bv, bw = (d11 * d20 - d01 * d21) / den, (d00 * d21 - d01 * d20) / den
+        cross &= (bv > 1e-6) & (bw > 1e-6) & (bv + bw < 1 - 1e-6)
+        bad += [(int(e_), int(f_)) for e_, f_ in zip(cast[ti[cross]], fi[cross])]
+    bad_e = np.unique([e_ for e_, _ in bad]).astype(np.int64) if bad else np.zeros(0, np.int64)
+    edge_face = np.tile(np.arange(len(F)), 3)                    # (e's rows are the faces' three edges in turn)
+    bad_f = {f_ for _, f_ in bad} | set(edge_face[np.isin(inv.ravel(), bad_e)].tolist())
+    return len({e_ for e_, _ in bad}), bad_f
+
+
 def hull_sd(Q, hulls):
     """Each point's signed distance to the union of the convex pieces: < 0 inside (its depth below the nearest face
     plane of the piece holding it deepest), > 0 outside (the largest face-plane distance of the nearest piece — a
@@ -172,46 +224,8 @@ def main():
     ue, cnt = np.unique(e, axis=0, return_counts=True)
     res['topology'] = dict(edges=int(len(ue)), open_edges=int((cnt == 1).sum()), non_manifold_edges=int((cnt > 2).sum()),
                            watertight=bool((cnt == 2).all()))
-    # self-intersections: each edge cast from one end toward the other, its origin lifted off the surface by 1 % of
-    # its length along its two faces' mean normal (on the surface the ray only grazes its own faces), once outward and
-    # once inward; a hit short of the edge's length is a crossing when the edge's ends lie on opposite sides of the hit
-    # face's plane and the face holds neither end
-    _, inv = np.unique(e, axis=0, return_inverse=True)
-    fn = np.asarray(mesh.face_normals)
-    en = np.zeros((len(ue), 3))
-    np.add.at(en, inv.ravel(), np.tile(fn, (3, 1)))
-    en /= np.linalg.norm(en, axis=1, keepdims=True).clip(1e-20)
-    Ve = V[ue]
-    Lh = np.linalg.norm(Ve[:, 1] - Ve[:, 0], axis=1)
-    dirs = (Ve[:, 1] - Ve[:, 0]) / Lh.clip(1e-20)[:, None]
-    tol = 1e-3 * float(np.median(Lh))
-    bad = []
-    for sgn in (1.0, -1.0):
-        o = Ve[:, 0] + en * (sgn * 0.01 * Lh)[:, None]
-        _, fid, dep = bvh.ray_trace(torch.tensor(o, dtype=torch.float32, device='cuda'), torch.tensor(dirs, dtype=torch.float32, device='cuda'))
-        fid, dep = fid.cpu().numpy(), dep.cpu().numpy()
-        ti = np.nonzero((fid >= 0) & (dep < Lh))[0]
-        fi = fid[ti]
-        T = V[F[fi]]
-        nrm = np.cross(T[:, 1] - T[:, 0], T[:, 2] - T[:, 0])
-        nrm /= np.linalg.norm(nrm, axis=1, keepdims=True).clip(1e-20)
-        sa = np.einsum('ij,ij->i', Ve[ti, 0] - T[:, 0], nrm)
-        sb = np.einsum('ij,ij->i', Ve[ti, 1] - T[:, 0], nrm)
-        own = (F[fi] == ue[ti, 0:1]).any(1) | (F[fi] == ue[ti, 1:2]).any(1)
-        cross = ~own & (sa * sb < 0) & (np.minimum(np.abs(sa), np.abs(sb)) > tol)
-        # and the segment's point on that plane inside the triangle (barycentric, strictly)
-        q = Ve[ti, 0] + (sa / np.where(sa - sb == 0, 1, sa - sb))[:, None] * (Ve[ti, 1] - Ve[ti, 0])
-        v0, v1, v2 = T[:, 1] - T[:, 0], T[:, 2] - T[:, 0], q - T[:, 0]
-        d00, d01, d11 = (v0 * v0).sum(1), (v0 * v1).sum(1), (v1 * v1).sum(1)
-        d20, d21 = (v2 * v0).sum(1), (v2 * v1).sum(1)
-        den = np.where(d00 * d11 - d01 * d01 == 0, 1, d00 * d11 - d01 * d01)
-        bv, bw = (d11 * d20 - d01 * d21) / den, (d00 * d21 - d01 * d20) / den
-        cross &= (bv > 1e-6) & (bw > 1e-6) & (bv + bw < 1 - 1e-6)
-        bad += [(int(e_), int(f_)) for e_, f_ in zip(ti[cross], fi[cross])]
-    bad_e = np.unique([e_ for e_, _ in bad]).astype(np.int64) if bad else np.zeros(0, np.int64)
-    edge_face = np.tile(np.arange(len(F)), 3)                    # (e's rows are the faces' three edges in turn)
-    bad_f = {f_ for _, f_ in bad} | set(edge_face[np.isin(inv.ravel(), bad_e)].tolist())
-    res['topology']['self_intersecting_edges'] = int(len({e_ for e_, _ in bad}))
+    n_bad_e, bad_f = crossings(V, F, bvh)
+    res['topology']['self_intersecting_edges'] = n_bad_e
     res['topology']['self_intersecting_faces'] = int(len(bad_f))
 
     # solid on a voxel grid

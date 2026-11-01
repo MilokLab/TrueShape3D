@@ -2,23 +2,26 @@
 the dense surface's own smoothing and the planar merge taken out). No learned component (runtime/envs/main/bin/python).
 
 usage: post_mesh.py <dense.ply> <out dir> <voxel>
-  → <out>/smooth.ply (step 4: the normal map's source), <out>/hull.ply (step 6: the mesh Blender finishes),
+  → <out>/smooth.ply (step 2: the normal map's source), <out>/hull.ply (step 4: the mesh Blender finishes),
     <out>/post_mesh.json
 
-  1 cut      fast-simplification once to half the faces (POST_FS, 0.5) — only to make the next step light
-  2 even     CuMesh's GPU reduction (edge-length and skinny-triangle terms): even, well-shaped triangles, as many as
+  (11-01 user: no asset passed a mesh check) the closing's surface is a closed 2-manifold; each step below keeps it
+  one — the reductions' flat shells taken out after them, fast-simplification's first cut to half taken out of the
+  order (it made non-manifold edges no step after it repaired; CuMesh takes the dense surface itself in 1 s, 0.6 GB)
+  1 even     CuMesh's GPU reduction (edge-length and skinny-triangle terms): even, well-shaped triangles, as many as
              give edges of about POST_EDGE (2.8) voxels over the surface's area (the shuttle: about 1 M — the remesher
-             takes 2.5 min there; at 2 voxels, 1.9 M, it took 10)
-  3 smooth   rolling guidance normal filtering over POST_SIGMA (2.5) voxels, vertices held to 3 voxels (10-29 user:
+             takes 2.5 min there; at 2 voxels, 1.9 M, it took 10); the flat shells it leaves taken out
+  2 smooth   rolling guidance normal filtering over POST_SIGMA (2.5) voxels, vertices held to 3 voxels (10-29 user:
              at 3 a car's roof and rear window creases, a few degrees, faded)
-             (surface_denoise.py): the generator's stair and wobble eased, folds kept
-  4 repair   duplicate and degenerate faces out, non-manifold edges repaired, small holes filled, one orientation —
+             (surface_denoise.py): the generator's stair and wobble eased, folds kept; a vertex whose move makes
+             its faces cross others put back
+  3 repair   duplicate and degenerate faces out, non-manifold edges repaired, small holes filled, one orientation —
              the remesher needs a manifold
-  5 adapt    adaptive remeshing (pmp-library, MIT: Botsch & Kobbelt 2004 with Dunyach et al. 2013's curvature-adaptive
+  4 adapt    adaptive remeshing (pmp-library, MIT: Botsch & Kobbelt 2004 with Dunyach et al. 2013's curvature-adaptive
              edge length, folds over 30° kept as feature lines; runtime/bin/pmp_remesh, built by setup/install.sh):
              dense where the surface bends, large where it is flat, even within one region; curvature error 0.1 voxel
-             (at 0.25 a car's windscreen, roof and rear window ran into one shell). Without the program the
-             step is skipped (said in the record)
+             (at 0.25 a car's windscreen, roof and rear window ran into one shell); its flat shells taken out. Without the
+             program the step is skipped (said in the record)
 The stair and the wobble come from the generator (its grid, its stage 4–6 shape); none of these steps makes them.
 """
 import json
@@ -34,7 +37,6 @@ import trimesh
 from image_to_3d import paths
 from image_to_3d.mesh import surface_denoise as SD
 
-FS = float(os.environ.get('POST_FS', '0.5'))
 EDGE = float(os.environ.get('POST_EDGE', '2.8'))
 SIGMA = float(os.environ.get('POST_SIGMA', '2.5'))
 PMP = os.environ.get('PMP_REMESH', os.path.join(paths.HOME, 'bin', 'pmp_remesh'))
@@ -64,18 +66,55 @@ def remesh(V, F, voxel, out_dir):
     return V2, F2
 
 
+def drop_flat_shells(V, F, voxel):
+    """Shells enclosing less than a voxel's volume taken out. The closing makes solids a voxel thick at least; the
+    reductions leave two-face "pillows" — two triangles on the same three places, on their own vertices over the
+    surface (the wrecking ball: fast-simplification 29 and 3 of 4–6 faces, CuMesh 10): every one a duplicate face, and its
+    edges non-manifold wherever the surface is read by position. → (V, F, shells dropped)"""
+    lab = trimesh.graph.connected_component_labels(trimesh.Trimesh(V, F, process=False).face_adjacency, node_count=len(F))
+    a, b, c = (np.asarray(V, np.float64)[F[:, k]] for k in range(3))
+    vol = np.bincount(lab, np.einsum('ij,ij->i', a, np.cross(b, c)) / 6)
+    keep = np.abs(vol)[lab] >= voxel ** 3
+    used = np.unique(F[keep])
+    remap = np.full(len(V), -1, np.int64)
+    remap[used] = np.arange(len(used))
+    return V[used], remap[F[keep]].astype(F.dtype), int((np.abs(vol) < voxel ** 3).sum())
+
+
+def uncrossed(V0, V1, F, voxel):
+    """V1 (a step's move of V0) with the vertices of faces it makes cross others put back where they were in V0 —
+    the closing's rule (solidify.py: free unless its faces cross; the analysis's test). → (V, vertices put back)"""
+    import cumesh
+    from scipy.spatial import cKDTree
+    from image_to_3d.output.shape_analysis import crossings
+    V, F = np.array(V1, np.float64), np.asarray(F)
+    Ft = torch.tensor(F, dtype=torch.int32, device='cuda')
+    edges = np.unique(np.sort(np.concatenate([F[:, [0, 1]], F[:, [1, 2]], F[:, [2, 0]]]), axis=1), axis=0, return_inverse=True)
+    back, near = np.zeros(len(V), bool), None
+    for _ in range(6):
+        _, bad = crossings(V, F, cumesh.cuBVH(torch.tensor(V, dtype=torch.float32, device='cuda'), Ft), near, edges)
+        vs = np.unique(F[sorted(bad)]) if bad else np.zeros(0, np.int64)
+        vs = vs[~back[vs]]
+        if not len(vs):
+            break
+        back[vs] = True
+        V[vs] = np.asarray(V0, np.float64)[vs]
+        near = np.nonzero(cKDTree(V[vs]).query(V[F].mean(1), distance_upper_bound=3 * voxel)[0] < np.inf)[0]
+    return V, int(back.sum())
+
+
 def main():
     import cumesh
-    import fast_simplification
     src, out, voxel = sys.argv[1], sys.argv[2], float(sys.argv[3])
     os.makedirs(out, exist_ok=True)
     rec, t = {}, time.time()
     m = trimesh.load(src, force='mesh', process=False)
+    # (11-01) one vertex per place: the closing holds a vertex in its cell, and two cells' can meet (the wrecking ball:
+    # 9) — read by position, their faces are degenerate and their edges non-manifold
+    m.merge_vertices(merge_tex=True, merge_norm=True)
+    m.update_faces(m.nondegenerate_faces(height=None))
     V, F = np.asarray(m.vertices, np.float32), np.asarray(m.faces, np.int32)
     rec['dense_faces'] = int(len(F))
-    V, F = fast_simplification.simplify(V, F, target_count=int(len(F) * FS))
-    rec['cut'] = dict(faces=int(len(F)), seconds=round(time.time() - t, 1))
-    t = time.time()
     area = float(trimesh.Trimesh(V, F, process=False).area)
     target = int(area / (np.sqrt(3) / 4 * (EDGE * voxel) ** 2))
     c = cumesh.CuMesh()
@@ -83,10 +122,14 @@ def main():
     if target < len(F):
         c.simplify(target)
     Vt, Ft = c.read()
-    rec['even'] = dict(target=target, faces=int(len(Ft)), seconds=round(time.time() - t, 1))
+    Vn, Fn, flat = drop_flat_shells(Vt.cpu().numpy(), Ft.cpu().numpy(), voxel)     # (its pillows)
+    Vt, Ft = torch.tensor(Vn, device='cuda'), torch.tensor(Fn, device='cuda')
+    rec['even'] = dict(target=target, faces=int(len(Ft)), flat_shells_dropped=flat, seconds=round(time.time() - t, 1))
     t = time.time()
     Vs, st = SD.denoise(Vt.float(), Ft.long(), voxel, sigma_s=SIGMA, k=64, max_voxels=3.0)
-    rec['smooth'] = dict(st, seconds=round(time.time() - t, 1))
+    Vb, n_back = uncrossed(Vt.cpu().numpy(), Vs.cpu().numpy(), Ft.cpu().numpy(), voxel)
+    Vs = torch.tensor(Vb, dtype=torch.float32, device='cuda')
+    rec['smooth'] = dict(st, put_back_from_crossing=n_back, seconds=round(time.time() - t, 1))
     Vn, Fn = Vs.cpu().numpy().astype(np.float64), Ft.cpu().numpy()
     trimesh.Trimesh(Vn, Fn, process=False).export(os.path.join(out, 'smooth.ply'))
     t = time.time()
@@ -104,7 +147,8 @@ def main():
     t = time.time()
     if os.path.exists(PMP):
         Vr, Fr = remesh(Vr, Fr, voxel, out)
-        rec['adapt'] = dict(faces=int(len(Fr)), seconds=round(time.time() - t, 1))
+        Vr, Fr, flat = drop_flat_shells(Vr, Fr, voxel)
+        rec['adapt'] = dict(faces=int(len(Fr)), flat_shells_dropped=flat, seconds=round(time.time() - t, 1))
     else:
         rec['adapt'] = dict(skipped=f'no {PMP} (setup/install.sh builds it)')
     trimesh.Trimesh(Vr, Fr, process=False).export(os.path.join(out, 'hull.ply'))

@@ -143,6 +143,46 @@ def see_through_patches(V, F, views_dir, splat_dir):
     return np.concatenate(PV), np.concatenate(PF), rec
 
 
+def well_composed(g):
+    """Inside grid points added until no two of one kind meet only across a square's diagonal or a cube's (Latecki's
+    critical configurations; 11-01 user: no asset passed a mesh check — the wrecking ball's closed surface had 229
+    non-manifold edges, every one at such a place). Dual contouring lays one vertex per cell: where two sheets touch
+    only across a cell's corner or edge, that vertex or edge is theirs both. Points are only added (the solid joined
+    across the touch, a voxel at most), so it ends. → (g, points added)"""
+    g = g.copy()
+    added = 0
+    for _ in range(64):
+        fix = np.zeros_like(g)
+        # a square's diagonal (inside on one, outside on the other: one configuration for both kinds)
+        for a, b in ((0, 1), (0, 2), (1, 2)):
+            sl = lambda i, j: tuple(slice(i, g.shape[k] - 1 + i) if k == a else slice(j, g.shape[k] - 1 + j) if k == b
+                                    else slice(None) for k in range(3))
+            p00, p10, p01, p11 = g[sl(0, 0)], g[sl(1, 0)], g[sl(0, 1)], g[sl(1, 1)]
+            fix[sl(1, 0)] |= p00 & p11 & ~p10 & ~p01
+            fix[sl(0, 0)] |= p10 & p01 & ~p00 & ~p11
+        # a cube's diagonal: two opposite corners of one kind, the six others of the other
+        c = {(i, j, k): g[i:g.shape[0] - 1 + i, j:g.shape[1] - 1 + j, k:g.shape[2] - 1 + k]
+             for i in (0, 1) for j in (0, 1) for k in (0, 1)}
+        n_in = sum(v.astype(np.uint8) for v in c.values())
+        for (i, j, k) in ((0, 0, 0), (1, 0, 0), (0, 1, 0), (0, 0, 1)):
+            o = (1 - i, 1 - j, 1 - k)
+            two_in = (n_in == 2) & c[(i, j, k)] & c[o]
+            two_out = (n_in == 6) & ~c[(i, j, k)] & ~c[o]
+            t = (1 - i, j, k)                    # a corner next to the first, joined to it
+            fix[t[0]:g.shape[0] - 1 + t[0], t[1]:g.shape[1] - 1 + t[1], t[2]:g.shape[2] - 1 + t[2]] |= two_in
+            fix[i:g.shape[0] - 1 + i, j:g.shape[1] - 1 + j, k:g.shape[2] - 1 + k] |= two_out
+        fix &= ~g
+        n = int(fix.sum())
+        if not n:
+            break
+        g |= fix
+        added += n
+    return g, added
+
+
+DC_HELD = {}                  # (the last dual_contour's vertices held in their cells, at their centres; faces still crossing)
+
+
 def dual_contour(inside, dist, lo, h, th, bvh, lv=None):
     """The solid's boundary by dual contouring (Ju et al. 2002; 10-28 user: marching cubes cut every edge of the
     generator's corners — its fine stair became a coarse one — where the generator's own dual grid kept them):
@@ -231,6 +271,7 @@ def dual_contour(inside, dist, lo, h, th, bvh, lv=None):
     ci = torch.stack([uc // (cells[1] * cells[2]), (uc // cells[2]) % cells[1], uc % cells[2]], 1).double()
     clo = torch.tensor(lo, dtype=torch.float64, device='cuda') + ci * h
     mg = float(os.environ.get('SOLID_DC_MARGIN', '1.5')) * h
+    x_in = torch.minimum(torch.maximum(x, clo), clo + h).cpu().numpy()          # (held in its cell: below)
     x = torch.minimum(torch.maximum(x, clo - mg), clo + h + mg)
     Xv = x.cpu().numpy()
     q = inv.cpu().numpy()                        # [edges, 4] vertex ids, the quad's order
@@ -242,9 +283,37 @@ def dual_contour(inside, dist, lo, h, th, bvh, lv=None):
     t2 = np.where(use02[:, None], q[:, [0, 2, 3]], q[:, [1, 2, 3]])
     F = np.concatenate([t1, t2])
     od = np.concatenate([odir, odir])
-    tn = np.cross(Xv[F[:, 1]] - Xv[F[:, 0]], Xv[F[:, 2]] - Xv[F[:, 0]])
+    # turned by the cells' centres, not the vertices (11-01: a vertex held in its cell folds a triangle over, and turned
+    # by its own normal it ran against its neighbours — 7,657 edges on the wrecking ball): the four centres around an
+    # edge are a square across it, each triangle's normal along the edge, never folded
+    Cc = (ci.cpu().numpy() + 0.5) * h
+    tn = np.cross(Cc[F[:, 1]] - Cc[F[:, 0]], Cc[F[:, 2]] - Cc[F[:, 0]])
     F = np.where(((tn * od).sum(1) < 0)[:, None], F[:, ::-1], F)
     F = F[(F[:, 0] != F[:, 1]) & (F[:, 1] != F[:, 2]) & (F[:, 0] != F[:, 2])]
+    # a vertex is free past its cell (10-28: held in it, an oblique sheet came in stripes) unless its faces cross others
+    # (11-01: 895 faces of the wrecking ball crossed — every analysis counted them — and a vertex free past its cell
+    # meets a thin plate's other side without turning its own face over). The crossing faces' vertices, by the
+    # analysis's own test, are held in their cells; still crossing, at their cells' centres (the centres' faces cross
+    # nothing: a quad per grid edge, one square apart)
+    from image_to_3d.output.shape_analysis import crossings
+    held = np.zeros(len(Xv), np.int8)                 # 0 free, 1 in its cell, 2 at its centre
+    centre = Cc + np.asarray(lo)
+    Ft = torch.tensor(F, dtype=torch.int32, device='cuda')
+    near = None                                       # (after the first pass only the faces near what moved are cast)
+    edges = np.unique(np.sort(np.concatenate([F[:, [0, 1]], F[:, [1, 2]], F[:, [2, 0]]]), axis=1), axis=0, return_inverse=True)
+    for _ in range(6):
+        _, bad = crossings(Xv, F, cumesh.cuBVH(torch.tensor(Xv, dtype=torch.float32, device='cuda'), Ft), near, edges)
+        vs = np.unique(F[sorted(bad)]) if bad else np.zeros(0, np.int64)
+        vs = vs[held[vs] < 2]
+        if not len(vs):
+            break
+        held[vs] += 1
+        Xv[vs] = np.where((held[vs] == 1)[:, None], x_in[vs], centre[vs])
+        # a moved vertex's faces, and every face within 3 cells of it (a thin plate's other side)
+        from scipy.spatial import cKDTree
+        hit = cKDTree(Xv[vs]).query(Xv[F].mean(1), distance_upper_bound=3 * h)[0] < np.inf
+        near = np.nonzero(hit)[0]
+    DC_HELD.update(cell=int((held == 1).sum()), centre=int((held == 2).sum()), crossing=len(bad))
     m = trimesh.Trimesh(Xv, F, process=False)
     if m.volume < 0:
         m.invert()
@@ -315,11 +384,14 @@ def main():
         # (0.375 voxel) a sheet oblique to the grid lies between its points — a crossing on the wrong side, two planes
         # of one cell facing apart, the vertex pulled onto the sheet; the planes stay at the half-thickness
         lv = max(th, float(os.environ.get('SOLID_LEVEL', '1.25')))
-        out_m = dual_contour(filled | (dist < lv * h), dist, lo, h, th, bvh, lv)
+        g, n_wc = well_composed(filled | (dist < lv * h))
+        out_m = dual_contour(g, dist, lo, h, th, bvh, lv)
         out_m.export(out)
         print(f'[solidify] grid {n.tolist()} (voxel {h:.5f}), solid {solid.sum():,} → filled {filled.sum():,} voxels '
-              f'({t1 - t0:.0f} s distance); dual contouring {len(out_m.faces):,} faces, watertight {out_m.is_watertight} '
-              f'({time.time() - t0:.0f} s) → {out}', flush=True)
+              f'({t1 - t0:.0f} s distance); {n_wc:,} points added where the solid touched across a diagonal; dual '
+              f'contouring {len(out_m.faces):,} faces, vertices held from crossing {DC_HELD}, watertight '
+              f'{out_m.is_watertight} ({time.time() - t0:.0f} s) → {out}',
+              flush=True)
         return
     lv = max(th, float(os.environ.get('SOLID_LEVEL', '1.25')))
     field = np.where(filled & ~solid, -h, dist - lv * h).astype(np.float32)
