@@ -8,7 +8,7 @@ picture); right — the task queue, the settings (optional switches) and the log
 usage: runtime/envs/main/bin/python -m image_to_3d.webui [port, default 8765] → open http://localhost:8765
        (setup/webui.sh starts it; setup/webui.cmd does the same from Windows and opens the browser)
 Standard library only (the 3D viewer is Google's <model-viewer>, loaded by the browser). Jobs live in jobs/<job>/ at
-the project root; when one ends its lod0/lod1.glb, summary.png, panels.png and make_asset.json are copied to the
+the project root; when one ends its lod<i>.glb, summary.png, panels.png and make_asset.json are copied to the
 save folder (a Linux path, or under WSL a Windows path such as D:\\assets) under <name>_<job time>/, with the run's
 records (json, logs, stage pictures) under its diag/.
 
@@ -274,6 +274,8 @@ def command(j):
            '--fuse', 'hull']
     if sw.get('lod2'):
         cmd.append('--lod2')
+    if j.get('lods'):
+        cmd += ['--lods', j['lods']]
     if j.get('seed') is not None:
         cmd += ['--seed', str(int(j['seed']))]
     # (10-27) the plan view's turn asked only where the judgment is unsure — not again once chosen or left to it
@@ -330,7 +332,7 @@ def finish(j, rc, jd):
         if dst_root:
             dst = os.path.join(dst_root, f"{j.get('safe', 'asset')}_{time.strftime('%m%d_%H%M', time.localtime(j['created']))}")
             os.makedirs(dst, exist_ok=True)
-            for f in ('lod0.glb', 'lod1.glb', 'lod2.glb', 'shape.glb', 'summary.png', 'panels.png', 'make_asset.json'):
+            for f in lods_of(jd) + ['shape.glb', 'summary.png', 'panels.png', 'make_asset.json']:
                 if os.path.exists(os.path.join(jd, f)):
                     shutil.copy2(os.path.join(jd, f), dst)
             if j.get('sources') and os.path.isdir(os.path.join(jd, 'inputs')):
@@ -410,6 +412,20 @@ def mat_rough(req):
     return v if 0.0 <= v <= 1.0 else None
 
 
+def lods_of(jd):
+    """The job's LOD glbs, LOD0 first."""
+    return sorted((f for f in os.listdir(jd) if re.fullmatch(r'lod\d+\.glb', f)), key=lambda f: int(f[3:-4])) \
+        if os.path.isdir(jd) else []
+
+
+def lods_spec(req):
+    """The settings tab's LOD 면 수 (make_asset --lods: LOD0 first, full / a count / a share like 35%), None when empty
+    or not of that form (11-01 user: the levels set by the user)."""
+    v = re.sub(r'\s+', '', str(req.get('lods') or ''))
+    ok = v and all(re.fullmatch(r'full|\d+|\d+(\.\d+)?%', x) for x in v.split(','))
+    return v if ok and len(v.split(',')) <= 6 else None
+
+
 def seed_pick(req):
     """The settings tab's 시드 후보 수 (1–10) from a request, None when empty or out of range (the generator's own, 5)."""
     try:
@@ -470,7 +486,7 @@ class H(BaseHTTPRequestHandler):
                 shape_ok, tex_ok = made(jd)
                 out.append(dict(j, step=cur, done=len([s for s in ran if s in ps]), total=len(ps),
                                 seconds=round(sum(steps.values())), vram=vmax, shape_ok=shape_ok, tex_ok=tex_ok,
-                                shape_glb=shape_ok and os.path.exists(os.path.join(jd, 'shape.glb')),
+                                shape_glb=shape_ok and os.path.exists(os.path.join(jd, 'shape.glb')), lods=lods_of(jd),
                                 ana_ok=analysed(jd),
                                 eta=eta(j, cur, steps, ran) if j['status'] == 'running' else None))
             g_ = chosen_gpu(st)
@@ -510,7 +526,7 @@ class H(BaseHTTPRequestHandler):
                     except OSError:
                         pass
                 return self.send(200, txt, 'text/plain; charset=utf-8')
-            elif name in ('lod0.glb', 'lod1.glb', 'lod2.glb', 'shape.glb', 'summary.png', 'panels.png', 'make_asset.json') and \
+            elif (name in ('shape.glb', 'summary.png', 'panels.png', 'make_asset.json') or re.fullmatch(r'lod\d+\.glb', name)) and \
                     os.path.exists(os.path.join(jd, name)):
                 ctype = {'.glb': 'model/gltf-binary', '.png': 'image/png', '.json': 'application/json'}[os.path.splitext(name)[1]]
                 return self.send(200, open(os.path.join(jd, name), 'rb').read(), ctype)
@@ -650,7 +666,8 @@ class H(BaseHTTPRequestHandler):
                     return self.send(409, {'error': '형상을 먼저 만들어 주세요'})
                 j.pop('resume_from', None)
                 j.update(part='texture', status='queued', error='', copied_to='', gpu=chosen_gpu(st),
-                         mat_rough=mat_rough(json.loads(body or b'{}')), mat_metal=mat_num(json.loads(body or b'{}'), 'mat_metal'))
+                         mat_rough=mat_rough(json.loads(body or b'{}')), mat_metal=mat_num(json.loads(body or b'{}'), 'mat_metal'),
+                         lods=lods_spec(json.loads(body or b'{}')))
                 save(st)
                 return self.send(200, j)
             if act == 'analyze':
@@ -719,7 +736,8 @@ class H(BaseHTTPRequestHandler):
                      length=float(req['length']), quality=req.get('quality', 'low'), part='shape',
                      seed=int(req['seed']) if req.get('seed') not in (None, '') else None, switches=sw,
                      outdir=(req.get('outdir') or '').strip(), status='queued', error='', copied_to='', gpu=chosen_gpu(st),
-                     mat_rough=mat_rough(req), mat_metal=mat_num(req, 'mat_metal'), seed_pick=seed_pick(req))
+                     mat_rough=mat_rough(req), mat_metal=mat_num(req, 'mat_metal'), seed_pick=seed_pick(req),
+                     lods=lods_spec(req))
             st['outdir'] = j['outdir']
             save(st)
             return self.send(200, j)
@@ -905,11 +923,11 @@ $('#flip').onchange=()=>{sure=true;const j=J.find(x=>x.id===sel);if(j)ask(j)};
 window.onresize=()=>{const j=J.find(x=>x.id===sel);if(j)drawViews(j)};
 $('#go').onclick=async()=>{const j=J.find(x=>x.id===sel);if(!j)return;
  const body={views:views.map(v=>({index:v.index,role:v.role,on:v.on})),flip:$('#flip').checked,top_rot:topRot,label:$('#label').value,length:+$('#length').value,
-  quality:q,seed:$('#seedfix').checked?$('#seed').value:'',outdir:od.value.trim(),switches:sw,mat_rough:($('#matRough')||{}).value||'',mat_metal:($('#matMetal')||{}).value||'',seed_pick:($('#seedPick')||{}).value||''};
+  quality:q,seed:$('#seedfix').checked?$('#seed').value:'',outdir:od.value.trim(),switches:sw,mat_rough:($('#matRough')||{}).value||'',mat_metal:($('#matMetal')||{}).value||'',seed_pick:($('#seedPick')||{}).value||'',lods:($('#lods')||{}).value||''};
  const r=await fetch('/api/job/'+j.id+'/start',{method:'POST',body:JSON.stringify(body)});const o=await r.json();
  $('#msg').textContent=r.ok?'형상 생성을 대기열에 넣었습니다':o.error;refresh();};
 $('#tex').onclick=async()=>{const j=J.find(x=>x.id===sel);if(!j)return;
- const r=await fetch('/api/job/'+j.id+'/texture',{method:'POST',body:JSON.stringify({mat_rough:($('#matRough')||{}).value||'',mat_metal:($('#matMetal')||{}).value||''})});const o=await r.json();
+ const r=await fetch('/api/job/'+j.id+'/texture',{method:'POST',body:JSON.stringify({mat_rough:($('#matRough')||{}).value||'',mat_metal:($('#matMetal')||{}).value||'',lods:($('#lods')||{}).value||''})});const o=await r.json();
  $('#msg').textContent=r.ok?'텍스처 생성을 대기열에 넣었습니다':o.error;refresh();};
 // the compute GPU (10-20 user): this machine's NVIDIA cards; the jobs made from now on run on the one chosen
 function drawGpu(gs,cur){let b=$('#gpusel');if(!b){b=document.createElement('div');b.id='gpusel';b.style.marginBottom='10px';$('#p_settings').prepend(b);}
@@ -927,6 +945,9 @@ function drawSettings(d){const p=$('#p_settings');p.innerHTML='<h3>선택 스위
  const mm=document.createElement('label');mm.className='sw';let mmv='';try{mmv=localStorage.getItem('mat_metal')||''}catch(x){}
  mm.innerHTML=`<input id="matMetal" type="number" min="0" max="1" step="0.05" value="${mmv}" style="width:70px"><span>금속성 강도<small>0(비금속)~1. 비우면 기본(0.8). 금속으로 판정된 곳에만 곱함 — 바꾼 뒤 [텍스처 생성]</small></span>`;
  mm.querySelector('input').onchange=e=>{try{localStorage.setItem('mat_metal',e.target.value)}catch(x){}};p.appendChild(mm);
+ const ld=document.createElement('label');ld.className='sw';let ldv='';try{ldv=localStorage.getItem('lods')||''}catch(x){}
+ ld.innerHTML=`<input id="lods" type="text" value="${ldv}" placeholder="full,35%" style="width:150px"><span>LOD 면 수<small>LOD0부터 쉼표로: full(원본 그대로)·면 수(100000)·원본 대비 비율(35%). 예) 게임 100000,30000,5000 / 모바일 20000,5000,1500. 비우면 full,35%. 단계마다 감축 뒤 무결성 검사·교차 정리 — 바꾼 뒤 [텍스처 생성]</small></span>`;
+ ld.querySelector('input').onchange=e=>{try{localStorage.setItem('lods',e.target.value)}catch(x){}};p.appendChild(ld);
  const sp=document.createElement('label');sp.className='sw';let sv='';try{sv=localStorage.getItem('seed_pick')||''}catch(x){}
  sp.innerHTML=`<input id="seedPick" type="number" min="1" max="10" step="1" value="${sv}" style="width:70px"><span>시드 후보 수<small>1~10 (기본 5). 1차 생성 전에 시드 후보 n개의 뼈대 구조만 빠르게 뽑아(후보당 약 15초), 혼자만 채운 칸이 적고 다수 구조와 덜 닮은 것을 고름 — 고른 시드로 재생성·텍스처까지 (1 = 고르지 않음). 비우면 생성기 값. 시드 고정을 켜면 적용 안 됨 — 형상 생성부터 적용</small></span>`;
  sp.querySelector('input').onchange=e=>{try{localStorage.setItem('seed_pick',e.target.value)}catch(x){}};p.appendChild(sp);
@@ -950,7 +971,7 @@ function result(j){const t=Date.now();shown=shownKey(j);
  const vb=(f,label,ok)=>`<button id="vb_${f[0]}" class="${f===first?'pri':''}" ${ok?'':'disabled title="아직 없음"'} onclick="resView='${f==='shape.glb'?'shape':'tex'}';$('#mv').src='${src(f)}';$('#vb_s')&&$('#vb_s').classList.toggle('pri',${f==='shape.glb'});$('#vb_l')&&$('#vb_l').classList.toggle('pri',${f!=='shape.glb'})">${label}</button>`;
  const top=(j.shape_glb||j.tex_ok)?`<div class="row" style="margin-bottom:6px">${vb('shape.glb','형상만',j.shape_glb)}${vb('lod0.glb','텍스처',j.tex_ok)}</div>
  <model-viewer id="mv" src="${src(first)}" camera-controls shadow-intensity="0.6" exposure="1.0"></model-viewer>`:'';
- const dl=[['shape.glb',j.shape_glb],['lod0.glb',j.tex_ok],['lod1.glb',j.tex_ok]].filter(x=>x[1]).map(x=>`<a href="/api/job/${j.id}/file/${x[0]}" download><button>${x[0]}</button></a>`).join('');
+ const dl=[['shape.glb',j.shape_glb]].concat((j.tex_ok?(j.lods||[]):[]).map(f=>[f,true])).filter(x=>x[1]).map(x=>`<a href="/api/job/${j.id}/file/${x[0]}" download><button>${x[0]}</button></a>`).join('');
  const msg=!j.tex_ok?`<div class="st" style="margin:8px 0">형상만 만들어진 상태입니다 — 확인한 뒤 왼쪽의 [텍스처 생성]을 누르면 텍스처가 입혀집니다.</div>`:'';
  $('#res').innerHTML=top+msg+`<div class="row" style="margin:8px 0">${dl}<a href="/api/job/${j.id}/file/summary.png" target="_blank"><button>검토 그림 크게</button></a><span class="st">${j.seconds} s · VRAM 최대 ${j.vram} MiB</span></div>
  <img src="/api/job/${j.id}/file/summary.png?${t}" style="max-width:100%">`;}

@@ -1,7 +1,8 @@
 """One turnaround sheet → a 3D asset, start to end (run with runtime/envs/main/bin/python).
 
 usage: python -m image_to_3d.make_asset <sheet.png> <out_dir> --length <m> [--mirror 1|0] [--rails 1|0] [--quality low|high]
-                     [--boxes boxes.json] [--from <step>] [--until <step>] [--lod2] [--lines 1|0] [--top 1|0] [--seed n]
+                     [--boxes boxes.json] [--from <step>] [--until <step>] [--lods full,35%] [--lod2] [--lines 1|0]
+                     [--top 1|0] [--seed n]
   Any object: a vessel, a person, a vehicle, a prop — the options below are what differs.
   --length   the object's real size in metres along its LONGEST side (a vessel's length, a person's height): sets the
              physical sizes (railing tubes, thresholds) through metres-per-unit
@@ -36,14 +37,17 @@ The flow (docs/OVERVIEW.md, docs/STEPS.md): evidence gathered, decided in one pl
             (post_mesh.py: cut once, even triangles, smoothed, repaired, remeshed adaptively); Blender's finish (merge,
             mirror, normals, railing tubes); thin lines at their real width
   sheet · analysis   summary.png and the shape analysis
-  texture · bake · lod   Pixal3D's texture on the kept shape, baked to lod0.glb; LOD1 (35 %, --lod2 8 %) by Blender
+  texture · bake · lod   Pixal3D's texture on the kept shape, baked to lod0.glb (the master, or --lods' first target);
+                         LOD1 on at --lods' targets (default 35 %; --lod2 adds 8 %) by Blender, each checked (post_mesh --guard)
 
 The WSL file cache is emptied before the heavy steps (cameras, solidify, qem) and at the end: Windows cannot take it
 back from WSL, and a game running beside would stutter. Timings, memory peaks and the decisions in out_dir/make_asset.json.
 """
 import argparse
+import glob
 import json
 import os
+import re
 import shutil
 import subprocess
 import time
@@ -302,7 +306,7 @@ def clean_intermediate(o):
         if os.path.isdir(p):
             freed += size(p)
             shutil.rmtree(p, ignore_errors=True)
-    for f in CLEAN_FILES:
+    for f in CLEAN_FILES + [os.path.basename(x) for x in glob.glob(os.path.join(o, 'lod*.ply')) + glob.glob(os.path.join(o, 'lod*.blend'))]:
         p = os.path.join(o, f)
         if os.path.exists(p):
             freed += size(p)
@@ -339,7 +343,10 @@ def main():
     ap.add_argument('--tex', type=int, default=4096, help='LOD0 texture size (LOD1 half of it, at most 2048)')
     ap.add_argument('--boxes')
     ap.add_argument('--from', dest='start', default='panels')
-    ap.add_argument('--lod2', action='store_true')
+    ap.add_argument('--lod2', action='store_true', help='one more level at 8 %% (after --lods)')
+    ap.add_argument('--lods', default='full,35%',
+                    help='the levels\' face targets, LOD0 first: full (the master, final.ply), a count (100000) or a share '
+                         'of the master (35%%) — 11-01 user: a main object under 100 k, a mobile one a few thousand')
     ap.add_argument('--lines', type=int, default=1)
     ap.add_argument('--top', type=int, default=1)
     ap.add_argument('--max-views', dest='max_views', type=int, default=5)
@@ -763,8 +770,8 @@ def main():
         run([PY, *M('cut_near'), P('dense.ply'), P('proxy_nr_removed.ply'), P('dense_nr.ply'), str(0.04 / mpu())], log)
 
     def qem():
-        """The closed surface made the delivered mesh (post_mesh.py, 10-29 user — one role per step): cut once, reduced to
-        even triangles (CuMesh), smoothed over 3 voxels (rolling guidance), repaired, remeshed adaptively (pmp) → hull.ply;
+        """The closed surface made the delivered mesh (post_mesh.py, 10-29 user — one role per step): reduced to even
+        triangles (CuMesh), smoothed over 3 voxels (rolling guidance), repaired, remeshed adaptively (pmp) → hull.ply;
         smooth.ply the normal map's source. The faces no outside view sees are kept (10-18: removing them opened holes in
         concave places once solidify.py made one closed skin)."""
         run([PY, *M('post_mesh'), P('dense_nr.ply'), o, str(1.0 / solid_grid())], log)
@@ -791,9 +798,30 @@ def main():
     def lines_env():
         return {'LINES': P('final_lines.ply')} if os.path.exists(P('final_lines.ply')) else {}
 
+    def lod_levels():
+        """[(level, its face target — None: the master itself)] from --lods (and --lod2), LOD0 first."""
+        import trimesh
+        n = len(trimesh.load(P('final.ply'), process=False).faces)
+        out = []
+        for i, x in enumerate([x.strip() for x in a.lods.split(',')] + (['8%'] if a.lod2 else [])):
+            t = None if x in ('', 'full') else int(n * float(x[:-1]) / 100) if x.endswith('%') else int(float(x))
+            out.append((i, t if t is not None and t < n else None))
+        return out
+
+    def reduced(i, t):
+        """lod<i>.ply: the master cut to t faces (Blender's collapse — 10-27: fast-simplification's made 260 non-manifold
+        edges on the car's LOD1 and CuMesh's hole filling in the bake failed on it), then kept as the master is
+        (post_mesh --guard: flat shells out, crossings untangled; 11-01 user) — its checks in the record."""
+        blender([winpath(P('final.ply')), winpath(P(f'lod{i}.ply')), winpath(P(f'lod{i}.blend')), str(t), 'holes=0',
+                 f'sym={mirror()}'], log)
+        run([PY, *M('post_mesh'), '--guard', P(f'lod{i}.ply'), P(f'lod{i}.ply'), str(1.0 / solid_grid())], log)
+        rec.setdefault('lods', {})[f'lod{i}'] = json.load(open(P(f'lod{i}.ply') + '.json'))
+        return P(f'lod{i}.ply')
+
     def bake():
         rails_ply = P('final_rails.ply') if os.path.exists(P('final_rails.ply')) else 'none'
-        run([PY, *M('bake'), P('raw.pt'), P('final.ply'), P('lod0.glb'), str(a.tex), rails_ply, '0'], log,
+        t0 = lod_levels()[0][1]
+        run([PY, *M('bake'), P('raw.pt'), reduced(0, t0) if t0 else P('final.ply'), P('lod0.glb'), str(a.tex), rails_ply, '0'], log,
             env=dict({'MIRROR': str(mirror()), 'MPU': str(mpu()), 'NORMAL_HIGH': P('smooth.ply')},
                      **lines_env(), **tex_env(), **shape_env()))
 
@@ -807,15 +835,16 @@ def main():
         return {'VIEWS_DIR': P(rec.get('views_dir', 'views'))}
 
     def lod():
-        import trimesh
-        n = len(trimesh.load(P('final.ply'), process=False).faces)
+        """LOD1 on (--lods): each cut from the master, its texture half the one before (at most 2048, at least 512), the
+        railings on LOD1 only; a level the master has no more faces than is the master's."""
         rails_ply = P('final_rails.ply') if os.path.exists(P('final_rails.ply')) else 'none'
-        levels = [(1, 0.35, min(2048, a.tex // 2), rails_ply)] + ([(2, 0.08, 1024, 'none')] if a.lod2 else [])
-        for i, r, tx, rl in levels:
-            # (10-27: Blender's collapse — fast-simplification's made 260 non-manifold edges on the car's LOD1 and CuMesh's
-            # hole filling in the bake failed on it)
-            blender([winpath(P('final.ply')), winpath(P(f'lod{i}.ply')), winpath(P(f'lod{i}.blend')), str(int(n * r)), 'holes=0', f'sym={mirror()}'], log)
-            run([PY, *M('bake'), P('raw.pt'), P(f'lod{i}.ply'), P(f'lod{i}.glb'), str(tx), rl, '0'], log,
+        levels = lod_levels()
+        for f in glob.glob(P('lod*.glb')):                # (a run before with more levels)
+            if int(re.findall(r'lod(\d+)\.glb$', f)[0]) >= len(levels):
+                os.remove(f)
+        for i, t in levels[1:]:
+            tx, rl = min(2048, max(512, a.tex >> i)), rails_ply if i == 1 else 'none'
+            run([PY, *M('bake'), P('raw.pt'), reduced(i, t) if t else P('final.ply'), P(f'lod{i}.glb'), str(tx), rl, '0'], log,
                 env=dict({'MIRROR': str(mirror()), 'MPU': str(mpu()),
                           'NORMAL_HIGH': P('smooth.ply')}, **lines_env(), **tex_env(), **shape_env()))
 

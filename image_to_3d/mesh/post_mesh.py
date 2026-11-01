@@ -2,6 +2,7 @@
 the dense surface's own smoothing and the planar merge taken out). No learned component (runtime/envs/main/bin/python).
 
 usage: post_mesh.py <dense.ply> <out dir> <voxel>
+       post_mesh.py --guard <lod.ply> <out.ply> <voxel>   a LOD's reduction checked (guard(); make_asset's bake and lod)
   → <out>/smooth.ply (step 2: the normal map's source), <out>/hull.ply (step 4: the mesh Blender finishes),
     <out>/post_mesh.json
 
@@ -20,7 +21,8 @@ usage: post_mesh.py <dense.ply> <out dir> <voxel>
   4 adapt    adaptive remeshing (pmp-library, MIT: Botsch & Kobbelt 2004 with Dunyach et al. 2013's curvature-adaptive
              edge length, folds over 30° kept as feature lines; runtime/bin/pmp_remesh, built by setup/install.sh):
              dense where the surface bends, large where it is flat, even within one region; curvature error 0.1 voxel
-             (at 0.25 a car's windscreen, roof and rear window ran into one shell); its flat shells taken out. Without the
+             (at 0.25 a car's windscreen, roof and rear window ran into one shell); its flat shells taken out, its
+             crossings untangled (a crossing face's vertices to their neighbours' mean, within 3 voxels). Without the
              program the step is skipped (said in the record)
 The stair and the wobble come from the generator (its grid, its stage 4–6 shape); none of these steps makes them.
 """
@@ -66,6 +68,13 @@ def remesh(V, F, voxel, out_dir):
     return V2, F2
 
 
+def one_place_faces(F):
+    """The faces whose three vertices are three (after merging by place) — a sliver of tiny area is a face still: taking
+    it out opened the surface (11-01, a LOD of the wrecking ball: trimesh's nondegenerate_faces took one, 3 edges open)."""
+    F = np.asarray(F)
+    return (F[:, 0] != F[:, 1]) & (F[:, 1] != F[:, 2]) & (F[:, 0] != F[:, 2])
+
+
 def drop_flat_shells(V, F, voxel):
     """Shells enclosing less than a voxel's volume taken out. The closing makes solids a voxel thick at least; the
     reductions leave two-face "pillows" — two triangles on the same three places, on their own vertices over the
@@ -103,8 +112,70 @@ def uncrossed(V0, V1, F, voxel):
     return V, int(back.sum())
 
 
+def untangled(V, F, voxel, rounds=12, max_voxels=3.0):
+    """The remesher's crossings undone where they are (11-01: the wrecking ball's remeshed surface crossed itself at 452
+    faces, 7 before — two in three pairs a vertex's own fan laid over itself, not turned over; the rest across a thin
+    part): a crossing face's vertices moved to their neighbours' mean, again where it still crosses, each at most
+    max_voxels from where the remesher put it (the smoothing's hold). Nothing to put them back to — the remesher made
+    them. Kept only when fewer faces cross after it (a LOD of 5,000 faces: its crossings are its own coarseness, and
+    the moves made more). → (V, vertices moved, faces still crossing)"""
+    import cumesh
+    from scipy.spatial import cKDTree
+    from image_to_3d.output.shape_analysis import crossings
+    V, F = np.array(V, np.float64), np.asarray(F)
+    V0 = V.copy()
+    Ft = torch.tensor(F, dtype=torch.int32, device='cuda')
+    edges = np.unique(np.sort(np.concatenate([F[:, [0, 1]], F[:, [1, 2]], F[:, [2, 0]]]), axis=1), axis=0, return_inverse=True)
+    E = edges[0]
+    deg = np.bincount(E.ravel(), minlength=len(V)).astype(np.float64)
+    moved, near, bad, first = np.zeros(len(V), bool), None, set(), None
+    for _ in range(rounds):
+        _, bad = crossings(V, F, cumesh.cuBVH(torch.tensor(V, dtype=torch.float32, device='cuda'), Ft), near, edges)
+        first = len(bad) if first is None else first
+        if not bad:
+            break
+        vs = np.unique(F[sorted(bad)])
+        mean = np.zeros_like(V)
+        np.add.at(mean, E[:, 0], V[E[:, 1]])
+        np.add.at(mean, E[:, 1], V[E[:, 0]])
+        d = mean[vs] / deg[vs, None] - V0[vs]
+        n = np.linalg.norm(d, axis=1, keepdims=True)
+        V[vs] = V0[vs] + d * np.minimum(1.0, max_voxels * voxel / np.maximum(n, 1e-12))
+        moved[vs] = True
+        near = np.nonzero(cKDTree(V[vs]).query(V[F].mean(1), distance_upper_bound=3 * voxel)[0] < np.inf)[0]
+    if near is not None and bad:          # (the last count over the whole surface)
+        _, bad = crossings(V, F, cumesh.cuBVH(torch.tensor(V, dtype=torch.float32, device='cuda'), Ft), None, edges)
+    if len(bad) > first:
+        return V0, 0, first
+    return V, int(moved.sum()), len(bad)
+
+
+def guard(src, out, voxel):
+    """A LOD's reduction kept as the master is (11-01 user: the master made right whatever its face count, the LODs cut
+    it down): one vertex per place, degenerate faces and flat shells out, crossings untangled within 3 of the master's
+    voxels (not the LOD's own edges — at 5,000 faces those moves crumpled the wrecking ball); its checks recorded.
+    → record (also <out>.json)"""
+    m = trimesh.load(src, force='mesh', process=False)
+    m.merge_vertices(merge_tex=True, merge_norm=True)
+    m.update_faces(one_place_faces(m.faces))
+    V, F = np.asarray(m.vertices, np.float64), np.asarray(m.faces, np.int64)
+    V, F, flat = drop_flat_shells(V, F, voxel)
+    V, moved, left = untangled(V, F, voxel)
+    e = np.sort(np.concatenate([F[:, [0, 1]], F[:, [1, 2]], F[:, [2, 0]]]), axis=1)
+    cnt = np.unique(e, axis=0, return_counts=True)[1]
+    trimesh.Trimesh(V, F, process=False).export(out)
+    rec = dict(faces=int(len(F)), open_edges=int((cnt == 1).sum()), non_manifold_edges=int((cnt > 2).sum()),
+               watertight=bool((cnt == 2).all()), crossing_faces=left, untangled=moved, flat_shells_dropped=flat)
+    json.dump(rec, open(out + '.json', 'w'), indent=1)
+    print(f'[post_mesh] guard {os.path.basename(out)}: {json.dumps(rec)}', flush=True)
+    return rec
+
+
 def main():
     import cumesh
+    if sys.argv[1] == '--guard':
+        guard(sys.argv[2], sys.argv[3], float(sys.argv[4]))
+        return
     src, out, voxel = sys.argv[1], sys.argv[2], float(sys.argv[3])
     os.makedirs(out, exist_ok=True)
     rec, t = {}, time.time()
@@ -112,7 +183,7 @@ def main():
     # (11-01) one vertex per place: the closing holds a vertex in its cell, and two cells' can meet (the wrecking ball:
     # 9) — read by position, their faces are degenerate and their edges non-manifold
     m.merge_vertices(merge_tex=True, merge_norm=True)
-    m.update_faces(m.nondegenerate_faces(height=None))
+    m.update_faces(one_place_faces(m.faces))
     V, F = np.asarray(m.vertices, np.float32), np.asarray(m.faces, np.int32)
     rec['dense_faces'] = int(len(F))
     area = float(trimesh.Trimesh(V, F, process=False).area)
@@ -148,7 +219,9 @@ def main():
     if os.path.exists(PMP):
         Vr, Fr = remesh(Vr, Fr, voxel, out)
         Vr, Fr, flat = drop_flat_shells(Vr, Fr, voxel)
-        rec['adapt'] = dict(faces=int(len(Fr)), flat_shells_dropped=flat, seconds=round(time.time() - t, 1))
+        Vr, n_moved, left = untangled(Vr, Fr, voxel)
+        rec['adapt'] = dict(faces=int(len(Fr)), flat_shells_dropped=flat, untangled=n_moved, still_crossing=left,
+                            seconds=round(time.time() - t, 1))
     else:
         rec['adapt'] = dict(skipped=f'no {PMP} (setup/install.sh builds it)')
     trimesh.Trimesh(Vr, Fr, process=False).export(os.path.join(out, 'hull.ply'))
