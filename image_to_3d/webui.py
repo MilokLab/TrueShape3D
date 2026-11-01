@@ -60,6 +60,8 @@ SWITCHES = {
     'sam3_batch': (True, 'env SAM3_BATCH=2 (off: 1)'),
     'hf_online': (False, 'env HF_ONLINE'),
     # (10-29 user: the texture trials, each to be tried in the page — all off: the bake as before)
+    # (11-01 user) the texture per region of the 3D shape — the default; off: the projection as before (regions wins)
+    'tex_parts': (True, 'env TEX_MODE=parts (off: project)'),
     'tex_regions': (False, 'env TEX_MODE=regions'), 'tex_snap': (False, 'env TEX_SNAP=1'), 'tex_gs': (True, 'env TEX_GS=1 (off: 0)'),
     'tex_repaint': (False, 'env TEX_REPAINT=1'), 'normal_round': (False, 'env NORMAL_ROUND=0.0013'),
 }
@@ -162,7 +164,8 @@ def import_glb(jd, data):
     g.merge_vertices(merge_tex=True, merge_norm=True)
     g.remove_unreferenced_vertices()
     g.export(os.path.join(jd, 'final.ply'))
-    for f in ('shape.glb', 'lod0.glb'):
+    g.export(os.path.join(jd, 'source.ply'))           # (11-01: the shape run's input — make_asset --imported)
+    for f in ('shape.glb', 'lod0.glb', 'source.glb'):
         open(os.path.join(jd, f), 'wb').write(data)
     json.dump({'imported': True, 'mpu': round(mpu, 6), 'steps': {}}, open(os.path.join(jd, 'make_asset.json'), 'w'), indent=1)
     return round(mpu, 4)
@@ -264,10 +267,22 @@ def hardware():
 
 def command(j):
     jd = os.path.join(JOBS, j['id'])
-    sw = j['switches']
+    sw = j.get('switches') or {}          # (an imported glb's job has none until its first run)
     if j.get('part') == 'analysis':
         # the shape analysis tab: the geometry metadata of the final mesh (shape_analysis.py)
-        return ([PY, *M('shape_analysis'), jd, '--density', str(float(j.get('density') or 1000))]), gpu_env(j.get('gpu'))
+        # (11-01) and then the use-case check (asset_check.py --analysis runs the analysis first)
+        return ([PY, *M('asset_check'), jd, '--analysis', str(float(j.get('density') or 1000))]), gpu_env(j.get('gpu'))
+    if j.get('imported'):
+        # (11-01 user) an imported glb: its shape (closing … analysis) or its texture (its own colours as the volume, the
+        # bake, the LODs) — the steps a sheet's views are needed for left out (make_asset --imported)
+        cmd = [PY, *M('make_asset'), os.path.join(jd, 'source.glb'), jd, '--length', str(j['length']), '--quality',
+               j.get('quality') or 'low', '--rails', '0', '--lines', '0', '--imported',
+               '--from', 'texture' if j.get('part') == 'texture' else 'solidify']
+        if j.get('part') == 'shape':
+            cmd += ['--until', 'analysis']
+        if j.get('lods'):
+            cmd += ['--lods', j['lods']]
+        return cmd, dict(gpu_env(j.get('gpu')), TIME_DETAIL='1')
     cmd = [PY, *M('make_asset'), j['sheet'], jd, '--length', str(j['length']), '--quality', j['quality'],
            '--boxes', os.path.join(jd, 'boxes.json'), '--lines', str(int(sw.get('lines', True))),
            '--top', '1', '--mirror', str(int(sw.get('mirror', True))), '--rails', str(int(sw.get('rails', False))),
@@ -288,8 +303,7 @@ def command(j):
         cmd += ['--until', 'analysis']
     # the texture's colours: make_asset's one texture line (projection registered + blended, then matched) — no choice (10-18)
     env = {'TIME_DETAIL': '1', 'SAM3_BATCH': '2' if sw.get('sam3_batch', True) else '1'}
-    if sw.get('tex_regions'):
-        env['TEX_MODE'] = 'regions'
+    env['TEX_MODE'] = 'regions' if sw.get('tex_regions') else 'parts' if sw.get('tex_parts', True) else 'project'
     if sw.get('tex_snap'):
         env['TEX_SNAP'] = '1'
     env['TEX_GS'] = '1' if sw.get('tex_gs', True) else '0'
@@ -343,9 +357,14 @@ def finish(j, rc, jd):
             for f in ('analysis.json', 'convex.glb'):
                 if os.path.exists(os.path.join(jd, 'analysis', f)):
                     shutil.copy2(os.path.join(jd, 'analysis', f), dst)
+            if os.path.exists(os.path.join(jd, 'asset_check.json')):         # (11-01: the use-case check)
+                shutil.copy2(os.path.join(jd, 'asset_check.json'), dst)
             # the run's records (DIAG_EXT): where it went wrong can be read without the job folder
+            # (11-01: a save folder inside the job folder was walked while it was written — diag/…/diag/… without end)
+            out_real = os.path.realpath(dst_root)
             for root, dirs, files in os.walk(jd):
-                dirs[:] = [d for d in dirs if d not in DIAG_SKIP]
+                dirs[:] = [d for d in dirs if d not in DIAG_SKIP
+                           and os.path.commonpath([os.path.realpath(os.path.join(root, d)), out_real]) != out_real]
                 for f in files:
                     src = os.path.join(root, f)
                     if f.endswith(DIAG_EXT) and os.path.getsize(src) <= DIAG_MAX:
@@ -489,7 +508,7 @@ class H(BaseHTTPRequestHandler):
                 out.append(dict(j, step=cur, done=len([s for s in ran if s in ps]), total=len(ps),
                                 seconds=round(sum(steps.values())), vram=vmax, vram_own=vown, shape_ok=shape_ok, tex_ok=tex_ok,
                                 shape_glb=shape_ok and os.path.exists(os.path.join(jd, 'shape.glb')), lods=lods_of(jd),
-                                ana_ok=analysed(jd),
+                                ana_ok=analysed(jd), chk_ok=os.path.exists(os.path.join(jd, 'asset_check.json')),
                                 eta=eta(j, cur, steps, ran) if j['status'] == 'running' else None))
             g_ = chosen_gpu(st)
             return self.send(200, {'jobs': out, 'outdir': st.get('outdir', ''), 'steps': STEPS, 'gpus': gpus(),
@@ -528,7 +547,8 @@ class H(BaseHTTPRequestHandler):
                     except OSError:
                         pass
                 return self.send(200, txt, 'text/plain; charset=utf-8')
-            elif (name in ('shape.glb', 'summary.png', 'panels.png', 'make_asset.json') or re.fullmatch(r'lod\d+\.glb', name)) and \
+            elif (name in ('shape.glb', 'summary.png', 'panels.png', 'make_asset.json', 'asset_check.json')
+                  or re.fullmatch(r'lod\d+\.glb', name)) and \
                     os.path.exists(os.path.join(jd, name)):
                 ctype = {'.glb': 'model/gltf-binary', '.png': 'image/png', '.json': 'application/json'}[os.path.splitext(name)[1]]
                 return self.send(200, open(os.path.join(jd, name), 'rb').read(), ctype)
@@ -660,8 +680,6 @@ class H(BaseHTTPRequestHandler):
                 return self.send(200, {'ok': True, 'from': j['resume_from']})
             if act == 'texture':
                 # the texture on the shape this job made (make_asset --from texture: texture, bake, LOD)
-                if j.get('imported'):
-                    return self.send(409, {'error': '불러온 glb에는 텍스처를 만들지 않습니다'})
                 if j['status'] in ('queued', 'running'):
                     return self.send(409, {'error': '이미 대기 중이거나 실행 중입니다'})
                 if not made(os.path.join(JOBS, jid))[0]:
@@ -704,7 +722,18 @@ class H(BaseHTTPRequestHandler):
                 return self.send(200, {'ok': True})
             req = json.loads(body or b'{}')
             if j.get('imported'):
-                return self.send(409, {'error': '불러온 glb는 생성하지 않습니다 — 작업 목록의 [형상 분석]만 씁니다'})
+                # (11-01 user) an imported glb's shape made by this pipeline: closed, reduced, analysed and checked
+                # (make_asset --imported: solidify … analysis); its texture is the [텍스처 생성] button's
+                if j['status'] in ('queued', 'running'):
+                    return self.send(409, {'error': '이미 대기 중이거나 실행 중입니다'})
+                sw = {k: bool(req.get('switches', {}).get(k, v[0])) for k, v in SWITCHES.items()}
+                j.pop('resume_from', None)
+                j.update(part='shape', quality=req.get('quality', 'low'), switches=sw, outdir=(req.get('outdir') or '').strip(),
+                         status='queued', error='', copied_to='', gpu=chosen_gpu(st), lods=lods_spec(req),
+                         label=(req.get('label') or j['label']).strip())
+                st['outdir'] = j['outdir']
+                save(st)
+                return self.send(200, j)
             if j['status'] not in ('check', 'failed', 'cancelled', 'done'):
                 return self.send(409, {'error': '이미 대기 중이거나 실행 중입니다'})
             if float(req.get('length') or 0) <= 0:
@@ -798,12 +827,13 @@ label.sw{display:flex;gap:8px;align-items:flex-start;padding:5px 0;border-bottom
   <div class="st" style="margin-top:4px">형상을 먼저 만들고, 확인한 뒤 텍스처를 입힙니다</div><div id="msg" class="st" style="margin-top:6px"></div></div>
 </section>
 <section>
- <div class="tabs" id="ctabs"><button data-t="views" class="sel">시점 선택</button><button data-t="result">결과</button><button data-t="analysis">형상 분석</button><span id="hw" class="st" style="margin-left:auto;padding:9px 12px"></span></div>
+ <div class="tabs" id="ctabs"><button data-t="views" class="sel">시점 선택</button><button data-t="result">결과</button><button data-t="analysis">형상 분석</button><button data-t="check">검증</button><span id="hw" class="st" style="margin-left:auto;padding:9px 12px"></span></div>
  <div class="pane sel" id="p_views"><div class="row" style="margin-bottom:34px"><label><input type="checkbox" id="flip"> 측면 좌우 뒤집기</label>
   <small class="st">측면도는 앞쪽이 왼쪽이어야 합니다 · 상자마다 역할과 켜기/끄기 — 그 시점이 없는 시트는 끄면 됩니다</small></div>
   <div id="ask"></div><div id="stage"><div class="st">왼쪽에 시트 그림을 넣으면 판별된 시점이 여기 나옵니다.</div></div></div>
  <div class="pane" id="p_result"><div id="res" class="st">작업 목록에서 끝난 작업을 고르면 결과가 여기 나옵니다.</div></div>
  <div class="pane" id="p_analysis"><div id="ana" class="st">작업 목록에서 형상이 만들어진 작업을 고르면 형상 분석(지오메트리 메타데이터)이 여기 나옵니다.</div></div>
+ <div class="pane" id="p_check"><div id="chk" class="st">작업 목록에서 작업을 고르면 용도별 검증(3D 프린팅·PC/WebGL·모바일·물리)이 여기 나옵니다.</div></div>
 </section>
 <section>
  <div class="tabs" id="rtabs"><button data-t="jobs" class="sel">작업</button><button data-t="settings">설정</button><button data-t="log">로그</button></div>
@@ -820,12 +850,12 @@ const topWait=j=>j.status==='check'&&!!j.top_ask&&!j.imported;
 const stLabel=j=>topWait(j)?'톱뷰 방향 선택 필요':(PART[j.part]&&['queued','running','done','failed','cancelled'].includes(j.status)?PART[j.part]+' ':'')+(STATUS[j.status]||j.status);
 const canGo=j=>['check','failed','cancelled','done'].includes(j.status),canTex=j=>j.shape_ok&&!['queued','running'].includes(j.status);
 const askTop=j=>!!j.top_ask&&topRot===null;
-function buttons(j){$('#go').disabled=!!j.imported||!canGo(j)||askNose(j)||askTop(j);$('#tex').disabled=!!j.imported||!canTex(j);}
+function buttons(j){$('#go').disabled=j.imported?['queued','running'].includes(j.status):(!canGo(j)||askNose(j)||askTop(j));$('#tex').disabled=j.imported?['queued','running'].includes(j.status):!canTex(j);}
 const ROLE={front:'정면',side:'측면',rear:'후면',side_mirror:'대칭 측면',top:'평면도',off:'(없음)'};
 const SW={lines:['가는 선 복원','와이어·지지대를 실제 굵기로'],
  mirror:['좌우 대칭','6단계가 없을 때 상자 대칭'],rails:['곧은 난간','선박용'],lod2:['LOD2 만들기','8 %, 1024 텍스처'],
  sam3_batch:['SAM 3 묶음 질의','2개씩 (끄면 1개씩, 조금 느림)'],hf_online:['모델 내려받기 허용','새 PC 첫 실행'],
- tex_regions:['텍스처: 영역 투표 방식','시험 — 영역별 여러 시점 투표로 다시 칠하기 (끄면 기존 붙이기)'],tex_snap:['텍스처: 팔레트 색으로 맞추기','시험 — 영역 투표 방식에서 색을 팔레트로 고정'],
+ tex_parts:['텍스처: 부품 단위 칠하기','기본 — 3D 부품마다 여러 시점의 관측 색을 묶어, 영역마다 한 색·거칠기·금속성으로 칠함(가는 부재는 가까운 물체 픽셀을 읽음). 끄면 기존 붙이기, 영역 투표를 켜면 그쪽'],tex_regions:['텍스처: 영역 투표 방식','시험 — 영역별 여러 시점 투표로 다시 칠하기 (끄면 기존 붙이기)'],tex_snap:['텍스처: 팔레트 색으로 맞추기','시험 — 영역 투표 방식에서 색을 팔레트로 고정'],
  tex_gs:['텍스처: 3DGS 보조','영역 투표 방식에서 증거가 한 시점뿐인 영역만 다른 시점 3DGS 참고'],tex_repaint:['텍스처: 팔레트 다시 칠하기(T1·T1b)','시험 — 기존 붙이기 방식 위에 팔레트·패널 다수결'],
  normal_round:['모서리 음영 마감','노멀 맵에서 모서리를 약 1칸 둥글게'],
  };
@@ -836,7 +866,7 @@ od.onchange=()=>{try{localStorage.setItem('outdir',od.value)}catch(e){}};
 $('#pickdir').onclick=async()=>{$('#msg').textContent='Windows 폴더 선택 창을 확인하세요';
  const r=await fetch('/api/pickdir',{method:'POST'});const o=await r.json();if(o.path){od.value=o.path;od.onchange();}$('#msg').textContent='';};
 function tabs(id){$$('#'+id+' button').forEach(b=>b.onclick=()=>{$$('#'+id+' button').forEach(x=>x.classList.toggle('sel',x===b));
- const ps=[...b.parentElement.parentElement.querySelectorAll('.pane')];ps.forEach(p=>p.classList.toggle('sel',p.id==='p_'+b.dataset.t));if(b.dataset.t==='log')log();if(b.dataset.t==='views'){const j=J.find(x=>x.id===sel);if(j&&!j.imported)drawViews(j);}if(b.dataset.t==='analysis'){anaShown='';analysis(J.find(x=>x.id===sel));}})}
+ const ps=[...b.parentElement.parentElement.querySelectorAll('.pane')];ps.forEach(p=>p.classList.toggle('sel',p.id==='p_'+b.dataset.t));if(b.dataset.t==='log')log();if(b.dataset.t==='views'){const j=J.find(x=>x.id===sel);if(j&&!j.imported)drawViews(j);}if(b.dataset.t==='analysis'){anaShown='';analysis(J.find(x=>x.id===sel));}if(b.dataset.t==='check'){chkShown='';checkView(J.find(x=>x.id===sel));}})}
 tabs('ctabs');tabs('rtabs');const show=(t,k)=>$(`#${t} button[data-t=${k}]`).click();
 $$('.seg button').forEach(b=>b.onclick=()=>{q=b.dataset.q;$$('.seg button').forEach(x=>x.classList.toggle('sel',x===b))});
 $('#seedfix').onchange=e=>{$('#seed').disabled=!e.target.checked;if(e.target.checked&&!$('#seed').value)$('#seed').value=Math.floor(Math.random()*2**31)};
@@ -865,7 +895,7 @@ async function up(fs){if(!fs.length)return;
  for(const f of fs){$('#msg').textContent='시점 판별 중: '+f.name;thumb(URL.createObjectURL(f),f.name+' (판별 중)');
  const r=await fetch('/api/upload',{method:'POST',headers:{'X-Filename':encodeURIComponent(f.name)},body:f});const j=await r.json();
  await refresh();pick(j.id);} $('#msg').textContent='';}
-function pick(id){sel=id;const j=J.find(x=>x.id===id);if(!j)return;edited=null;if(j.imported){thumb('',(j.name||j.label)+' (불러온 glb)');views=[];$('#stage').className='';$('#stage').innerHTML='<div class="st">불러온 glb — 시점 그림 없음. 결과·형상 분석 탭에서 봅니다.</div>';$('#label').value=j.label||'';$('#length').value=j.length||'';drawJobs();buttons(j);result(j);show('ctabs','result');return;}if(j.sources)strip(j.sources.map((_,i)=>`/api/job/${j.id}/pic/${i}`),j.name||j.label);else thumb('/api/job/'+j.id+'/sheet',j.name||j.label);views=j.views.map(v=>({...v}));$('#flip').checked=!!j.flip;sure=false;topRot=(j.top_rot??null);
+function pick(id){sel=id;const j=J.find(x=>x.id===id);if(!j)return;edited=null;if(j.imported){thumb('',(j.name||j.label)+' (불러온 glb)');views=[];$('#stage').className='';$('#stage').innerHTML='<div class="st">불러온 glb — 시점 그림 없음. [형상 생성] = 이 메시를 닫고 줄이고 다듬어 분석·검증까지(형상 정리), [텍스처 생성] = 원본 색을 새 UV에 다시 굽고 LOD까지(형상 정리 전이면 원본 형상 그대로). 결과·형상 분석·검증 탭에서 봅니다.</div>';$('#label').value=j.label||'';$('#length').value=j.length||'';drawJobs();buttons(j);result(j);show('ctabs','result');return;}if(j.sources)strip(j.sources.map((_,i)=>`/api/job/${j.id}/pic/${i}`),j.name||j.label);else thumb('/api/job/'+j.id+'/sheet',j.name||j.label);views=j.views.map(v=>({...v}));$('#flip').checked=!!j.flip;sure=false;topRot=(j.top_rot??null);
  $('#label').value=j.label||'';$('#length').value=j.length||'';drawViews(j);drawJobs();
  buttons(j);
  if(j.shape_ok){result(j);show('ctabs','result')}else{show('ctabs','views')}}
@@ -981,6 +1011,28 @@ let resView='tex';
 // (11-01 user) the run's own VRAM apart from the card's whole use (the desktop, a browser, a game in it)
 function vramTxt(j){return `VRAM 작업 몫 최대 ${j.vram_own} MiB (GPU 전체 최대 ${j.vram} MiB — 다른 프로그램 사용량 포함)`}
 let anaShown='',anaView='volume';
+// (11-01 user) the use-case check: asset_check.json — per use a verdict and its items (요구 스펙.txt), then the glbs' A–D
+let chkShown='';
+const ST={pass:['통과','#3a3'],warn:['주의','#c90'],fail:['불합격','#d33'],info:['참고','#888'],manual:['육안','#68c']};
+const USE={print:'3D 프린팅',pc_webgl:'PC 게임 / WebGL',mobile:'모바일 게임',physics:'물리 시뮬레이터'};
+function fmtv(v){if(v==null)return '-';if(Array.isArray(v))return v.map(fmtv).join(' / ');if(typeof v==='object')return Object.entries(v).map(([k,x])=>k+' '+fmtv(x)).join(', ');if(typeof v==='number')return Math.abs(v)>=1000?v.toLocaleString():String(+v.toFixed(4));return String(v)}
+async function checkView(j){const box=$('#chk');
+ if(!j){box.innerHTML='<div class="st">작업을 고르면 여기서 검증 결과를 봅니다.</div>';chkShown='';return;}
+ if(!j.chk_ok){box.innerHTML='<div class="st">'+(['queued','running'].includes(j.status)?'검증은 형상 분석·LOD 단계 끝에 만들어집니다 — 작업이 끝나면 여기 나옵니다.':'이 작업에는 검증 결과가 없습니다 — 작업 목록의 [형상 분석] 버튼을 누르면 분석과 검증을 함께 만듭니다.')+'</div>';chkShown='';return;}
+ const key=j.id+':'+(j.ended||'');if(chkShown===key)return;chkShown=key;
+ const r=await (await fetch('/api/job/'+j.id+'/file/asset_check.json?'+Date.now())).json();
+ const badge=s=>`<span style="color:${(ST[s]||['',''])[1]};font-weight:600">${(ST[s]||[s])[0]}</span>`;
+ let h=`<div class="st">${r.note||''}</div>`;
+ for(const [k,v] of Object.entries(r.verdicts||{})){
+  h+=`<h3 style="margin:10px 0 2px">${USE[k]||k} — ${badge(v.verdict)} <span class="st">(${v.file})</span></h3><table class="ana"><tr><th>항목</th><th>값</th><th>판정</th><th>중요도</th><th>비고</th></tr>`+
+   v.items.map(x=>`<tr><td>${x.item}</td><td>${fmtv(x.value)}</td><td>${badge(x.status)}</td><td>${x.need}</td><td>${x.note||''}</td></tr>`).join('')+'</table>';}
+ const sec={A:'A 공통',B:'B 기하 무결성',C:'C 렌더링',D:'D 실시간 성능'};
+ h+='<h3 style="margin:12px 0 2px">파일별 수치</h3>';
+ for(const [f,x] of Object.entries(r.files||{})){
+  const rows=[];for(const s of ['A','B','C','D'])for(const [k,v] of Object.entries(x[s]||{})){if(k==='primitives'){(v||[]).forEach((p,i)=>Object.entries(p).forEach(([kk,vv])=>rows.push([sec[s],'UV '+(i+1)+': '+kk,fmtv(vv)])));continue;}rows.push([sec[s],k,fmtv(v)]);}
+  h+=`<details><summary>${f}</summary><table class="ana"><tr><th>구분</th><th>항목</th><th>값</th></tr>${rows.map(r_=>`<tr><td>${r_[0]}</td><td>${r_[1]}</td><td>${r_[2]}</td></tr>`).join('')}</table></details>`;}
+ h+=`<div class="row" style="margin:8px 0"><a href="/api/job/${j.id}/file/asset_check.json" download><button>asset_check.json</button></a></div>`;
+ box.innerHTML=h;}
 const f3=a=>a?a.map(x=>(+x).toFixed(3)).join(' × '):'-',fx=(x,d=3)=>x==null?'-':(+x).toFixed(d),sci=x=>x==null?'-':(+x).toPrecision(3);
 // the shape analysis tab (10-20 user): one row of buttons above the viewer — each item its own 3D view and only its
 // own numbers below
@@ -1035,7 +1087,8 @@ async function refresh(){const r=await fetch('/api/jobs');const d=await r.json()
  const now=new Set(J.filter(topWait).map(x=>x.id));document.title=(now.size?'⚠ 선택 필요 · ':'')+'2D → 3D 에셋 생성기';
  if(sel&&now.has(sel)&&!waitTop.has(sel)){pick(sel);show('ctabs','views')}waitTop=now;const j=J.find(x=>x.id===sel);
  if(j){buttons(j);if(j.shape_ok&&!['queued','running'].includes(j.status)&&shown!==shownKey(j))result(j);
-  if($('#p_analysis').classList.contains('sel'))analysis(j);}
+  if($('#p_analysis').classList.contains('sel'))analysis(j);
+  if($('#p_check').classList.contains('sel'))checkView(j);}
  if($('#p_log').classList.contains('sel'))log();}
 function mmss(s){const m=Math.floor(s/60);return m?`${m}분 ${s%60}초`:`${s}초`;}
 const g1=x=>x.toFixed(1),pc=(a,b)=>Math.round(100*a/b);

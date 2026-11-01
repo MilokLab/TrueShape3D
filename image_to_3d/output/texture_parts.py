@@ -1,0 +1,433 @@
+"""The base colour painted per region of the 3D shape (11-01 user: the tower crane came out grey all over — no colour
+at all —, the gantry one yellow all over — its railings, tyres, machinery and warning stripes gone; every texture
+switch tried). Regions are decided on the surface, not in the pictures or per texel; a region is painted one colour,
+roughness and metallic (10-29 user: the material regions painted again — the views' colours a reference only).
+No learned component (runtime/envs/main/bin/python; bake.py, TEX_MODE=parts — the default since 11-01).
+
+  1 observe  per face and drawn view: points on the face (its centre and three inside it) seen by the view (depth test,
+             facing over 0.3) read on the original sheet. A point off the picture's object by a few pixels (a lattice
+             member one or two pixels wide, a camera a little off) reads the nearest object pixel within TEX_SNAP_PX
+             (3 at 1024) — the nearest inner one first (the outline's pixels are mixed with the background). Where
+             views disagree, the darker of the well-facing ones (a highlight only adds light)
+  2 parts    stage 6's parts on the surface (the nearest stage-6 vertex; none — the surface's connected pieces)
+  3 colours  per part its observed faces' colours clustered (weighted k-means in Lab, k from 1 up to TEX_KMAX (10)
+             until no more than TEX_TAIL (0.5 %) of the weight lies beyond TEX_DE (12) of its centre — a "90 %
+             within" rule lumped a stripe of 3 % and a corner of 2 % together; centres nearer than TEX_DE merged) — a
+             small region keeps its colour: no share threshold, no island merge (the gantry's stripes and railings);
+             scattered highlights make a colour of their own that the next step's majority takes away
+  4 labels   each observed face its part's nearest colour; a face whose neighbours hold another colour over
+             TEX_MAJORITY (0.6) of their area takes it (two rounds: a speck goes, a stripe a few faces wide stays),
+             and a run of one colour under TEX_SPECK (8) faces takes its surroundings' (a highlight two or three faces
+             big; a railing or a stripe is one run of many faces — the texel islands' merge cut those by size);
+             an unseen face the colour of the nearest observed face of its part over the surface; a part no view saw,
+             the colour nearest the generator's there
+  5 palette  colours of all parts within TEX_MERGE (6) of each other made one (one paint, one colour)
+  6 paint    a region's colour from its faces' observations (lightness at the 40th percentile, a and b medians);
+             roughness from the views' lightness disagreement (glossy 0.12 … matt 0.7), metallic for a light, grey,
+             glossy region (as T2); every texel its face's region; the UV islands' gutters padded
+"""
+import json
+import os
+
+import cv2
+import numpy as np
+from PIL import Image
+from scipy import ndimage
+from scipy.sparse import coo_matrix
+from scipy.sparse.csgraph import dijkstra
+
+DE = float(os.environ.get('TEX_DE', '12'))
+KMAX = int(os.environ.get('TEX_KMAX', '10'))
+TAIL = float(os.environ.get('TEX_TAIL', '0.005'))
+SPECK = int(os.environ.get('TEX_SPECK', '8'))
+MAJ = float(os.environ.get('TEX_MAJORITY', '0.6'))
+MERGE = float(os.environ.get('TEX_MERGE', '6'))
+SNAP = float(os.environ.get('TEX_SNAP_PX', '3'))
+
+
+def lab_of(rgb):
+    """sRGB 0–1 [n, 3] → CIE Lab (OpenCV's float conversion)."""
+    return cv2.cvtColor(np.ascontiguousarray(np.asarray(rgb, np.float32).reshape(-1, 1, 3)), cv2.COLOR_RGB2LAB).reshape(-1, 3)
+
+
+def rgb_of(lab):
+    return np.clip(cv2.cvtColor(np.ascontiguousarray(np.asarray(lab, np.float32).reshape(-1, 1, 3)), cv2.COLOR_LAB2RGB).reshape(-1, 3), 0, 1)
+
+
+# ---- 1 observe: the sheet's pixel for a point (CPU, per view) ----
+
+def snap_maps(alpha, inner_px):
+    """For every pixel of a view's sheet: (the nearest inner object pixel, its distance), (the nearest object pixel, its
+    distance). inner = the object eroded by inner_px (its outline mixed with the background)."""
+    obj = alpha > 0.5
+    inner = ndimage.binary_erosion(obj, iterations=max(1, int(inner_px))) if obj.any() else obj
+    out = []
+    for m in (inner, obj):
+        if m.any():
+            d, (iy, ix) = ndimage.distance_transform_edt(~m, return_indices=True)
+        else:
+            d, iy, ix = np.full(m.shape, np.inf), np.zeros(m.shape, int), np.zeros(m.shape, int)
+        out.append((iy, ix, d))
+    return out
+
+
+def read_points(src, maps, px, py, reach):
+    """Colours (RGB 0–1) of the sheet at pixel positions (px, py) and whether each was read: the nearest inner object
+    pixel within reach, else the nearest object pixel within reach, else none."""
+    H, W = src.shape[:2]
+    xi, yi = np.clip(np.round(px).astype(int), 0, W - 1), np.clip(np.round(py).astype(int), 0, H - 1)
+    inside = (px >= -0.5) & (px < W - 0.5) & (py >= -0.5) & (py < H - 0.5)
+    col = np.zeros((len(px), 3), np.float32)
+    ok = np.zeros(len(px), bool)
+    for iy, ix, d in maps:                                # inner first, then the outline
+        take = inside & ~ok & (d[yi, xi] <= reach)
+        col[take] = src[iy[yi[take], xi[take]], ix[yi[take], xi[take]], :3]
+        ok |= take
+    return col, ok
+
+
+def face_colour(lab_v, w_v):
+    """Per face from its views' colours [nV, nF, 3] (nan: not seen) and weights [nV, nF]: the darker of the views facing
+    it at least half as well as the best (a highlight only adds light) → (Lab [nF, 3] nan unseen, weight [nF],
+    lightness spread across the views [nF])."""
+    nV, nF = w_v.shape
+    seen = w_v > 0
+    wmax = w_v.max(0)
+    good = seen & (w_v >= 0.5 * wmax[None])
+    L = np.where(good, np.nan_to_num(lab_v[..., 0], nan=1e9), 1e9)
+    pick = L.argmin(0)
+    out = lab_v[pick, np.arange(nF)].astype(np.float64)
+    out[~seen.any(0)] = np.nan
+    Ls = np.where(seen, np.nan_to_num(lab_v[..., 0]), np.nan)
+    with np.errstate(all='ignore'):
+        spread = np.where(seen.sum(0) > 1, np.nanmax(Ls, 0) - np.nanmin(Ls, 0), 0.0)
+    return out, wmax, np.nan_to_num(spread)
+
+
+# ---- 3–5 colours, labels, palette (CPU) ----
+
+def kmeans(X, w, k, iters=40, seed=0):
+    """Weighted k-means (k-means++ start, fixed seed) → (centres [k, 3], label per row)."""
+    rng = np.random.default_rng(seed)
+    p = w / w.sum()
+    C = [X[rng.choice(len(X), p=p)]]
+    for _ in range(1, k):
+        d2 = ((X[:, None] - np.array(C)[None]) ** 2).sum(-1).min(1) * w
+        if d2.sum() <= 0:
+            break
+        C.append(X[rng.choice(len(X), p=d2 / d2.sum())])
+    C = np.array(C, np.float64)
+    for _ in range(iters):
+        lab = ((X[:, None] - C[None]) ** 2).sum(-1).argmin(1)
+        Cn = np.array([np.average(X[lab == j], 0, w[lab == j]) if (lab == j).any() else C[j] for j in range(len(C))])
+        if np.allclose(Cn, C, atol=1e-3):
+            break
+        C = Cn
+    return C, ((X[:, None] - C[None]) ** 2).sum(-1).argmin(1)
+
+
+def merge_close(C, wts, de):
+    """Centres nearer than de joined (weighted means, the heaviest first) → (centres, old → new index)."""
+    order = np.argsort(-wts)
+    keep, sums, ws, mapping = [], [], [], np.zeros(len(C), int)
+    for i in order:
+        d = [np.linalg.norm(C[i] - (s / w_)) for s, w_ in zip(sums, ws)]
+        j = int(np.argmin(d)) if d else -1
+        if d and d[j] < de:
+            sums[j] = sums[j] + C[i] * wts[i]
+            ws[j] += wts[i]
+            mapping[i] = j
+        else:
+            keep.append(i)
+            sums.append(C[i] * wts[i])
+            ws.append(wts[i])
+            mapping[i] = len(keep) - 1
+    return np.array([s / max(w_, 1e-12) for s, w_ in zip(sums, ws)]), mapping
+
+
+def part_colours(X, w, de=DE, kmax=KMAX, cap=20000, seed=0, tail=TAIL):
+    """One part's colours: k from 1 up until no more than `tail` of the weight lies beyond de of its centre (at most
+    kmax), centres nearer than de merged. → centres [k, 3]"""
+    if len(X) > cap:                                     # (a large part: a weighted sample of its faces)
+        idx = np.random.default_rng(seed).choice(len(X), cap, replace=False, p=w / w.sum())
+        X, w = X[idx], np.ones(cap)
+    best = None
+    for k in range(1, min(kmax, len(X)) + 1):
+        C, lab = kmeans(X, w, k, seed=seed)
+        best = C
+        if w[np.linalg.norm(X - C[lab], axis=1) > de].sum() <= tail * w.sum():
+            break
+    wts = np.array([w[((X[:, None] - best[None]) ** 2).sum(-1).argmin(1) == j].sum() for j in range(len(best))])
+    keep = wts > 0
+    return merge_close(best[keep], wts[keep], de)[0]
+
+
+def face_adjacency(F, V=None):
+    """Edge-adjacent face pairs (vertices merged by position when V is given: a UV seam is no edge)."""
+    F = np.asarray(F, np.int64)
+    if V is not None:
+        V = np.asarray(V, np.float64)
+        q = np.round(V / max(float(np.ptp(V, 0).max()), 1e-12) * 2 ** 22).astype(np.int64)
+        F = np.unique(q, axis=0, return_inverse=True)[1].reshape(-1)[F]
+    e = np.sort(np.concatenate([F[:, [0, 1]], F[:, [1, 2]], F[:, [2, 0]]]), 1)
+    fid = np.tile(np.arange(len(F)), 3)
+    o = np.lexsort((e[:, 1], e[:, 0]))
+    e, fid = e[o], fid[o]
+    same = (e[1:] == e[:-1]).all(1)
+    return np.stack([fid[:-1][same], fid[1:][same]], 1)
+
+
+def smooth_labels(lab, part, adj, area, rounds=2, share=MAJ):
+    """A face whose neighbours (edge-adjacent, the same part) hold one other label over `share` of their area takes it."""
+    lab = lab.copy()
+    a_, b_ = adj[:, 0], adj[:, 1]
+    same = part[a_] == part[b_]
+    a_, b_ = a_[same], b_[same]
+    for _ in range(rounds):
+        ok = (lab[a_] >= 0) & (lab[b_] >= 0)
+        src = np.concatenate([a_[ok], b_[ok]])
+        nb = np.concatenate([b_[ok], a_[ok]])
+        key = src * (lab.max() + 1) + lab[nb]
+        uk, inv = np.unique(key, return_inverse=True)
+        s = np.bincount(inv, weights=area[nb])
+        f_, l_ = uk // (lab.max() + 1), uk % (lab.max() + 1)
+        tot = np.bincount(f_, weights=s, minlength=len(lab))
+        o = np.lexsort((-s, f_))
+        first = np.ones(len(o), bool)
+        first[1:] = f_[o][1:] != f_[o][:-1]
+        top_f, top_l, top_s = f_[o][first], l_[o][first], s[o][first]
+        change = (top_l != lab[top_f]) & (top_s > share * tot[top_f])
+        if not change.any():
+            break
+        lab[top_f[change]] = top_l[change]
+    return lab
+
+
+def drop_specks(lab, part, adj, area, speck=SPECK):
+    """A run of one label (edge-adjacent faces of one part) under `speck` faces takes the label its border holds most."""
+    from scipy.sparse.csgraph import connected_components
+    lab = lab.copy()
+    n = len(lab)
+    a_, b_ = adj[:, 0], adj[:, 1]
+    same = (part[a_] == part[b_]) & (lab[a_] == lab[b_]) & (lab[a_] >= 0)
+    _, run = connected_components(coo_matrix((np.ones(int(same.sum())), (a_[same], b_[same])), shape=(n, n)), directed=False)
+    size = np.bincount(run, minlength=run.max() + 1)
+    small = (size[run] < speck) & (lab >= 0)
+    if not small.any():
+        return lab
+    # the border: neighbours of a small run's faces in the same part, not in that run, labelled
+    bd = (part[a_] == part[b_]) & (run[a_] != run[b_])
+    src = np.concatenate([a_[bd], b_[bd]])
+    nb = np.concatenate([b_[bd], a_[bd]])
+    keep = small[src] & (lab[nb] >= 0) & ~small[nb]
+    src, nb = src[keep], nb[keep]
+    if not len(src):
+        return lab
+    base = lab.max() + 1
+    key = run[src] * base + lab[nb]
+    uk, inv = np.unique(key, return_inverse=True)
+    s = np.bincount(inv, weights=area[nb])
+    r_, l_ = uk // base, uk % base
+    o = np.lexsort((-s, r_))
+    first = np.ones(len(o), bool)
+    first[1:] = r_[o][1:] != r_[o][:-1]
+    to = dict(zip(r_[o][first], l_[o][first]))
+    f = np.nonzero(small)[0]
+    has = np.array([run[i] in to for i in f])
+    lab[f[has]] = [to[run[i]] for i in f[has]]
+    return lab
+
+
+def fill_unseen(lab, part, adj, cen):
+    """Unseen faces (−1) the label of the nearest labelled face of their part, along the surface (edge-adjacent face
+    centres). → labels (−1 where a part has none)"""
+    seen = np.nonzero(lab >= 0)[0]
+    if not len(seen) or (lab >= 0).all():
+        return lab
+    a_, b_ = adj[:, 0], adj[:, 1]
+    same = part[a_] == part[b_]
+    a_, b_ = a_[same], b_[same]
+    n = len(lab)
+    w = np.linalg.norm(cen[a_] - cen[b_], axis=1) + 1e-12
+    # one source node joined to every labelled face: one Dijkstra gives each face its nearest labelled one
+    G = coo_matrix((np.concatenate([w, w, np.full(len(seen), 1e-12)]),
+                    (np.concatenate([a_, b_, np.full(len(seen), n)]), np.concatenate([b_, a_, seen]))), shape=(n + 1, n + 1)).tocsr()
+    d, pred = dijkstra(G, indices=n, return_predecessors=True)
+    out = lab.copy()
+    todo = np.nonzero((lab < 0) & np.isfinite(d[:n]))[0]
+    for f in todo[np.argsort(d[todo])]:                  # nearer first: a predecessor is labelled before its successors
+        out[f] = out[pred[f]]
+    return out
+
+
+def regions(fobs, fw, fspread, farea, adj, part, cen, gen_lab=None, de=DE, merge=MERGE):
+    """The core (no GPU): per-face observations → (face label [nF], palette Lab [k, 3], roughness [k], metallic [k],
+    record). fobs nan where no view saw the face; gen_lab the generator's colour per face (for parts no view saw)."""
+    nF = len(fobs)
+    seen = ~np.isnan(fobs[:, 0])
+    pal, plist, flab = [], [], np.full(nF, -1)
+    for p in np.unique(part):
+        fp = np.nonzero((part == p) & seen)[0]
+        if not len(fp):
+            continue
+        C = part_colours(fobs[fp], np.maximum(fw[fp] * farea[fp], 1e-12), de)
+        base = len(pal)
+        pal.extend(C)
+        plist.extend([p] * len(C))
+        flab[fp] = base + ((fobs[fp][:, None] - C[None]) ** 2).sum(-1).argmin(1)
+    pal = np.array(pal, np.float64).reshape(-1, 3)
+    flab = smooth_labels(flab, part, adj, farea)
+    flab = drop_specks(flab, part, adj, farea)
+    flab = fill_unseen(flab, part, adj, cen)
+    # a part no view saw: the colour nearest the generator's there (or, without it, the surface's main colour)
+    rest = flab < 0
+    if rest.any():
+        if not len(pal):
+            g = np.nanmedian(gen_lab, 0) if gen_lab is not None else np.array([60.0, 0.0, 0.0])
+            pal = g[None].astype(np.float64)
+        for p in np.unique(part[rest]):
+            fp = np.nonzero(rest & (part == p))[0]
+            g = np.nanmedian(gen_lab[fp], 0) if gen_lab is not None else pal[0]
+            flab[fp] = int(np.linalg.norm(pal - g[None], axis=1).argmin())
+    # one paint, one colour: the palette's near colours made one (by area)
+    used = np.bincount(flab, weights=farea, minlength=len(pal))
+    merged, mp = merge_close(pal, np.maximum(used, 1e-12), merge)
+    flab = mp[flab]
+    live = np.unique(flab)                                    # (colours no face kept — a highlight's — out)
+    merged = merged[live]
+    flab = np.searchsorted(live, flab)
+    k = len(merged)
+    # each colour from its faces' observations: lightness at the 40th percentile (highlights out), a and b medians
+    col = merged.copy()
+    rough = np.full(k, 0.5)
+    for j in range(k):
+        fj = np.nonzero((flab == j) & seen)[0]
+        if not len(fj):
+            continue
+        wj = farea[fj]
+        o = np.argsort(fobs[fj, 0])
+        L = fobs[fj, 0][o][np.searchsorted(np.cumsum(wj[o]) / wj.sum(), 0.4)]
+        ab = [np.median(fobs[fj, c]) for c in (1, 2)]
+        col[j] = [L, ab[0], ab[1]]
+        gl = np.clip(np.average(fspread[fj], weights=wj) / 30, 0, 1)
+        rough[j] = float(np.clip(0.7 - 0.58 * gl, 0.12, 0.7))
+    chroma = np.linalg.norm(col[:, 1:], axis=1)
+    metal = ((col[:, 0] > 60) & (chroma < 8) & (rough < 0.35)).astype(np.float32)
+    share = np.bincount(flab, weights=farea, minlength=k) / max(farea.sum(), 1e-12)
+    rec = dict(parts=int(len(np.unique(part))), part_colours=len(pal), colours=k, seen_faces=round(float(seen.mean()), 3),
+               palette=['#' + ''.join(f'{int(round(v * 255)):02x}' for v in c) + f' {s:.1%}' for c, s in zip(rgb_of(col), share)])
+    return flab, col, rough, metal.astype(np.float32), rec
+
+
+# ---- 2 parts on the surface ----
+
+def face_parts(V_gen, F, shape_pt):
+    """Per face: stage 6's part (the nearest stage-6 vertex to the face's centre; shape_pt's sibling shape_parts.npz),
+    else the surface's connected piece."""
+    from scipy.spatial import cKDTree
+    cen = np.asarray(V_gen, np.float64)[np.asarray(F)].mean(1)
+    sp = os.path.join(os.path.dirname(shape_pt or ''), 'shape_parts.npz')
+    if shape_pt and os.path.exists(shape_pt) and os.path.exists(sp):
+        import torch
+        Vs = torch.load(shape_pt, weights_only=False)['vertices'].float().numpy()
+        vp = np.load(sp)['vpart'].astype(np.int64)
+        if len(vp) == len(Vs):
+            return vp[cKDTree(Vs).query(cen, workers=-1)[1]], 'stage 6 parts'
+    adj = face_adjacency(F, V_gen)
+    n = len(F)
+    G = coo_matrix((np.ones(len(adj)), (adj[:, 0], adj[:, 1])), shape=(n, n))
+    from scipy.sparse.csgraph import connected_components
+    return connected_components(G, directed=False)[1], 'connected pieces'
+
+
+# ---- the whole (GPU: the views' depth and the texel raster) ----
+
+def paint(gen, uv, verts_glb, faces, normals_glb, views_dir, shape_pt=None):
+    """gen uint8 [H, W, 3] (the generator's bake) → (base colour uint8 [H, W, 3], (roughness, metallic) float [H, W],
+    record) — bake.py's TEX_MODE=parts."""
+    import torch
+    from image_to_3d.output import texture_color as TC
+    from image_to_3d.output import texture_regions as TR
+    from image_to_3d.repair import zoom_check as ZC
+    H, W = gen.shape[:2]
+    G = np.asarray(verts_glb, np.float64)
+    V_gen = np.stack([G[:, 0], -G[:, 2], G[:, 1]], 1)            # (to_glb's (x, z, −y) back to the generator's)
+    F = np.asarray(faces, np.int64)
+    nF = len(F)
+    Wv = np.stack([V_gen[:, 0], -V_gen[:, 2], V_gen[:, 1]], 1)   # the cameras' world (zoom_check.render's)
+    fn = np.cross(Wv[F[:, 1]] - Wv[F[:, 0]], Wv[F[:, 2]] - Wv[F[:, 0]])
+    farea = np.linalg.norm(fn, axis=1) / 2
+    fn /= np.maximum(2 * farea, 1e-20)[:, None]
+    bary = np.array([[1 / 3, 1 / 3, 1 / 3], [2 / 3, 1 / 6, 1 / 6], [1 / 6, 2 / 3, 1 / 6], [1 / 6, 1 / 6, 2 / 3]])
+    pts = np.einsum('kj,fjd->fkd', bary, Wv[F])                  # [nF, 4, 3]
+    tol = 0.004 * float(np.ptp(V_gen, 0).max())
+    views, fov = TC._views(views_dir, mirror=True)
+    f_ = 1.0 / np.tan(fov / 2)
+    nV = len(views)
+    lab_v = np.full((nV, nF, 3), np.nan, np.float32)
+    w_v = np.zeros((nV, nF), np.float32)
+    rec = dict(views={})
+    for vi, (name, src, c2w, S, off, placed) in enumerate(views):
+        hs, ws = src.shape[:2]
+        src = src.copy()
+        bg = src[..., :3][src[..., 3] < 0.5]
+        if len(bg) > 100 and np.median(bg[:, 1]) > 1.5 * max(np.median(bg[:, 0]), np.median(bg[:, 2])) + 0.05:
+            src[..., 1] = np.minimum(src[..., 1], np.maximum(src[..., 0], src[..., 2]))   # (a green screen's spill)
+        maps = snap_maps(src[..., 3], max(2, ws // 300))
+        reach = SNAP * ws / 1024
+        rend, dep, _ = ZC.render(V_gen, F, c2w, fov, S)
+        pic_a = np.asarray(Image.open(os.path.join(views_dir, name)).convert('RGBA'))[..., 3] > 127
+        iou, sc, tx, ty = TR.align(rend >= 0, pic_a, S)
+        w2c = np.linalg.inv(c2w)
+        cam = c2w[:3, 3]
+        P = pts.reshape(-1, 3)
+        c = P @ w2c[:3, :3].T + w2c[:3, 3]
+        wz = -c[:, 2]
+        x, y = f_ * c[:, 0] / wz, f_ * c[:, 1] / wz
+        col_, row_ = (x + 1) / 2 * S, (1 - y) / 2 * S
+        ci, ri = np.clip(col_.astype(int), 0, S - 1), np.clip(row_.astype(int), 0, S - 1)
+        facing = np.abs((np.repeat(fn, 4, 0) * (cam[None] - P)).sum(1) / np.maximum(np.linalg.norm(cam[None] - P, axis=1), 1e-12))
+        vis = (np.abs(x) < 1) & (np.abs(y) < 1) & (wz > 0) & (np.abs(wz - dep[ri, ci]) <= tol) & (facing > 0.3)
+        ca, ra = (col_ - S / 2) * sc + S / 2 + tx, (row_ - S / 2) * sc + S / 2 + ty
+        px, py = (ca - off[0]) * (ws / placed[0]) - 0.5, (ra - off[1]) * (hs / placed[1]) - 0.5
+        rgb, ok = read_points(src, maps, px, py, reach)
+        ok &= vis
+        lab = np.full((len(P), 3), np.nan, np.float32)
+        if ok.any():
+            lab[ok] = lab_of(rgb[ok])
+        lab = lab.reshape(nF, 4, 3)
+        okf = ok.reshape(nF, 4)
+        cnt = okf.sum(1)
+        with np.errstate(all='ignore'):
+            lab_v[vi] = np.where(cnt[:, None] > 0, np.nansum(lab, 1) / np.maximum(cnt, 1)[:, None], np.nan)
+        w_v[vi] = np.where(cnt > 0, (facing.reshape(nF, 4) * okf).sum(1) / np.maximum(cnt, 1), 0) ** 2 * (cnt / 4)
+        own = maps[1][2][np.clip(np.round(py).astype(int), 0, hs - 1), np.clip(np.round(px).astype(int), 0, ws - 1)] == 0
+        rec['views'][name] = dict(align=dict(iou=round(iou, 3), scale=round(sc, 3)), faces=int((cnt > 0).sum()),
+                                  read_off_the_object=int((ok & ~own).sum()))
+        torch.cuda.empty_cache()
+    fobs, fw, fspread = face_colour(lab_v, w_v)
+    part, how = face_parts(V_gen, F, shape_pt)
+    adj = face_adjacency(F, V_gen)
+    dr, rast, ft = TC._uv_raster(uv, F, H, W)
+    cov = (rast[0, ..., 3] > 0).cpu().numpy()
+    tid = (rast[0, ..., 3].long() - 1).cpu().numpy()[cov]
+    # the generator's colour per face (for a part no view saw)
+    gl = lab_of(gen[cov].astype(np.float32) / 255)
+    gsum = np.zeros((nF, 3))
+    np.add.at(gsum, tid, gl)
+    gcnt = np.bincount(tid, minlength=nF)
+    gen_lab = np.where(gcnt[:, None] > 0, gsum / np.maximum(gcnt, 1)[:, None], np.nan)
+    flab, col, rough_k, metal_k, r2 = regions(fobs, fw, fspread, farea, adj, part, pts[:, 0], gen_lab)
+    rec.update(r2, parts_from=how)
+    out = np.zeros((H, W, 3), np.uint8)
+    out[cov] = (rgb_of(col)[flab[tid]] * 255).round().astype(np.uint8)
+    rough = np.full((H, W), 0.5, np.float32)
+    metal = np.zeros((H, W), np.float32)
+    rough[cov], metal[cov] = rough_k[flab[tid]], metal_k[flab[tid]]
+    if (~cov).any():                                             # the gutters padded with the nearest covered texel
+        _, (iy, ix) = ndimage.distance_transform_edt(~cov, return_indices=True)
+        out[~cov] = out[iy[~cov], ix[~cov]]
+        rough[~cov] = rough[iy[~cov], ix[~cov]]
+        metal[~cov] = metal[iy[~cov], ix[~cov]]
+    print(f'[texture] parts: {json.dumps(rec, ensure_ascii=False)}', flush=True)
+    return out, (rough, metal), rec

@@ -79,7 +79,8 @@ GROUPS = {
     'repair': ['candidates', 'repair_merge', 'stage6_shape', 'zoom_check'],
     'mesh': ['solidify', 'simplify', 'post_mesh', 'surface_denoise', 'cull_hidden', 'cut_near', 'rails', 'lines'],
     'blender': ['blender_fix'],
-    'output': ['bake', 'texture_color', 'review_render', 'review_stages', 'shape_analysis'],
+    'output': ['bake', 'texture_color', 'review_render', 'review_stages', 'shape_analysis', 'asset_check', 'import_volume',
+               'texture_parts'],
     'evidence': ['splat', 'integrate'],
 }
 GROUP = {m: g for g, ms in GROUPS.items() for m in ms}

@@ -64,6 +64,8 @@ GEO_PY = paths.GEO_PY       # VGGT / MapAnything (geo_cameras.py)
 # (10-27: the stage 2–6 path before it — stage4 and its acceptance by score — taken out)
 STEPS = ['panels', 'views', 'cameras', 'witness', 'struct', 'generate', 'splat', 'integrate', 'regen', 'parts', 'relations',
          'repair', 'shape', 'solidify', 'rails', 'qem', 'tubes', 'lines', 'sheet', 'analysis', 'texture', 'bake', 'lod']
+# an imported glb's steps (--imported, 11-01): no sheet, no views — its shape closed and reduced, its own colours baked
+IMPORT_STEPS = ['solidify', 'rails', 'qem', 'tubes', 'analysis', 'texture', 'bake', 'lod']
 MONO_PY = paths.MONO_PY     # DA3 / MoGe-2 (geo_witness.py)
 
 
@@ -347,6 +349,10 @@ def main():
     ap.add_argument('--boxes')
     ap.add_argument('--from', dest='start', default='panels')
     ap.add_argument('--lod2', action='store_true', help='one more level at 8 %% (after --lods)')
+    ap.add_argument('--imported', action='store_true',
+                    help='the sheet argument is an imported glb (webui.import_glb made the job: source.glb, source.ply, its '
+                         'mpu): only IMPORT_STEPS run — its shape closed, reduced, analysed, checked; its own colours as '
+                         'the volume, baked, the LODs (11-01 user)')
     ap.add_argument('--lods', default='full,35%',
                     help='the levels\' face targets, LOD0 first: full (the master, final.ply), a count (100000) or a share '
                          'of the master (35%%) — 11-01 user: a main object under 100 k, a mobile one a few thousand')
@@ -367,6 +373,9 @@ def main():
     P = lambda name: os.path.join(o, name)
     todo = STEPS[STEPS.index(a.start):]
     rec['quality'] = a.quality
+    if a.imported:
+        todo = [s_ for s_ in todo if s_ in IMPORT_STEPS]
+        rec['mesh_in'] = 'source.ply'                  # (the box mirror off; solidify's input)
 
     wf = weight_files()
     start_server(log)
@@ -383,7 +392,7 @@ def main():
         # loads wait on, so reading ahead beside another step's own loads only moved the wait — the views step 17 →
         # 53 s, the witnesses 168 → 224 s): the witnesses' weights while the cameras step computes (VGGT's load 25 →
         # 10 s, MapAnything's 39 → 25 s), the texture's while Blender decimates (texture 54 → 41 s)
-        if name in PREFETCH_AT and PREFETCH_AT[name] in todo:
+        if name in PREFETCH_AT and PREFETCH_AT[name] in todo and not a.imported:
             prefetch(wf[PREFETCH_AT[name]], (log, PREFETCH_WAIT[name]) if name in PREFETCH_WAIT else None)
         t = time.time()
         print(f'[make_asset] {name} …', flush=True)
@@ -672,6 +681,10 @@ def main():
             env={'REL_STRUCT': P('s0/structure.json')})
 
     def texture():
+        if a.imported:
+            # (11-01) an imported glb: its own colours, metallic and roughness as the volume bake.py samples
+            run([PY, *M('import_volume'), P('source.glb'), P('raw.pt'), '512' if a.quality == 'low' else '1024'], log)
+            return
         """The texture once, on the shape stage 4 kept (stages 1 and 4 make the shape only): Pixal3D's 1024 texture flow
         on that shape's saved latent, the views fused as for that shape → raw.pt gets the colour / metallic / roughness
         volume bake.py samples onto the finished mesh (stages 5–6 and the post-process change the mesh, not the volume)."""
@@ -744,17 +757,20 @@ def main():
         return int(torch.load(P('raw.pt'), weights_only=False, mmap=True).get('shape_res', a.res))
 
     def solid_grid():
+        if a.imported:                                # (no generator: the grid by the quality)
+            return a.post_res or (768 if a.quality == 'low' else 1024)
         return a.post_res or max(768, round(0.75 * shape_res()))
 
     def solidify():
         mpu()
         # the slab thickness 0.75 voxel of the shape's grid, at least of the 1024 one, whatever the solidify grid (in its
         # own voxels 0.75 · grid / ref): at 768 with 0.75 of its own voxels the surface stood 0.26 voxel out all round
-        ref = max(1024, shape_res())
+        ref = 1024 if a.imported else max(1024, shape_res())
         g = solid_grid()
         # (10-29) the holes a drawn view sees through where its picture has the object, patched from its 3DGS
         run([PY, *M('solidify'), P(rec.get('mesh_in', 'raw.pt')), P('dense.ply'), str(g), f'{0.75 * g / ref:.4f}'], log,
-            env={'MIRROR': str(mirror()), 'SOLID_PATCH_VIEWS': VD(), 'SOLID_PATCH_SPLAT': P('splat')})
+            env={'MIRROR': str(mirror())} if a.imported else
+            {'MIRROR': str(mirror()), 'SOLID_PATCH_VIEWS': VD(), 'SOLID_PATCH_SPLAT': P('splat')})
 
     def rails():
         if not a.rails:
@@ -788,6 +804,8 @@ def main():
             os.remove(P('final_gen.ply'))
         blender([winpath(P('hull.ply')), winpath(P('final.ply')), winpath(P('final.blend')), '99999999', 'holes=0',
                  'rails=' + winpath(P('rails.json')), f'mpu={mpu()}', f'sym={mirror()}'], log)
+        if a.imported:
+            shape_glb()                                # (the sheet step, which makes it otherwise, needs views)
 
     def lines():
         """The thin lines rebuilt at their real width where the views agree (lines.py); --lines 0 skips it."""
@@ -835,8 +853,9 @@ def main():
         return {'SHAPE': P(mi)} if mi.endswith('shape.pt') else {}
 
     def tex_env():
-        # the texture's colours from the drawn views (bake.py → texture_color.py)
-        return {'VIEWS_DIR': P(rec.get('views_dir', 'views'))}
+        # the texture's colours from the drawn views (bake.py → texture_parts.py); an imported glb has none — its
+        # volume is its own colours
+        return {} if a.imported else {'VIEWS_DIR': P(rec.get('views_dir', 'views'))}
 
     def lod():
         """LOD1 on (--lods): each cut from the master, its texture half the one before (at most 2048, at least 512), the
@@ -851,6 +870,7 @@ def main():
             run([PY, *M('bake'), P('raw.pt'), reduced(i, t) if t else P('final.ply'), P(f'lod{i}.glb'), str(tx), rl, '0'], log,
                 env=dict({'MIRROR': str(mirror()), 'MPU': str(mpu()),
                           'NORMAL_HIGH': P('smooth.ply')}, **lines_env(), **tex_env(), **shape_env()))
+        check()
 
     def sheet():
         # the shape against every view drawn on the sheet (the dropped ones too): IoU per view
@@ -883,6 +903,16 @@ def main():
             rec.pop('analysis_error', None)
         except (SystemExit, Exception) as e:
             rec['analysis_error'] = str(e)[:300]
+        check()
+
+    def check():
+        """The delivered glbs against each use's requirements (asset_check.py, 11-01 user) — recorded, never a failed run."""
+        try:
+            run([PY, *M('asset_check'), o], log)
+            rec['asset_check'] = {k: v['verdict'] for k, v in json.load(open(P('asset_check.json')))['verdicts'].items()}
+            rec.pop('asset_check_error', None)
+        except (SystemExit, Exception) as e:
+            rec['asset_check_error'] = str(e)[:300]
 
     def shape_glb():
         # the shape alone, to turn in 3D before the texture (10-20 user: the web page showed nothing until the bake):

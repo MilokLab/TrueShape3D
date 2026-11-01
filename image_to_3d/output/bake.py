@@ -8,8 +8,9 @@ therefore made last, on the final shape, and nothing done in Blender breaks it. 
 
 Generic (10-15 user: the bake is for any object): the material is to_glb's own — the base colour and the generator's
 metallic / roughness predictions as their textures (one glTF material); no class rules (the vessel-era windows recess
-and glass / paint classes by colour are gone). With VIEWS_DIR the base colour comes from the drawn views
-(texture_color.py: project registered + blended, then match). rails.ply (blender_fix.py's tubes, --rails) is added as polished steel, the thin-line tubes as they are.
+and glass / paint classes by colour are gone). With VIEWS_DIR the base colour comes from the drawn views: TEX_MODE=parts
+(default since 11-01, texture_parts.py: one colour, roughness and metallic per region of the 3D shape), regions
+(texture_regions.py) or project (texture_color.py: registered + blended). rails.ply (blender_fix.py's tubes, --rails) is added as polished steel, the thin-line tubes as they are.
 """
 import io
 import os
@@ -157,7 +158,14 @@ def main():
         rgba = np.asarray(glb.visual.material.baseColorTexture.convert('RGBA'))
         texI = np.ascontiguousarray(rgba[..., :3])
         uvs, Hh, Ww = np.asarray(glb.visual.uv), texI.shape[0], texI.shape[1]
-        if os.environ.get('TEX_MODE', 'project') == 'regions':
+        mode = os.environ.get('TEX_MODE', 'parts')
+        if mode == 'parts':
+            # (11-01, the default) painted per region of the 3D shape — stage 6's parts, their observed colours
+            # (texture_parts.py)
+            from image_to_3d.output import texture_parts as TP
+            texI, rough_map, _ = TP.paint(texI, uvs, np.asarray(glb.vertices), np.asarray(glb.faces),
+                                          np.asarray(glb.vertex_normals), os.environ['VIEWS_DIR'], shape_path)
+        elif mode == 'regions':
             # (10-29) painted again from the views' material regions (texture_regions.py)
             from image_to_3d.output import texture_regions as TR
             texI, rough_map, _ = TR.paint(texI, uvs, np.asarray(glb.vertices), np.asarray(glb.faces),
@@ -212,7 +220,7 @@ def main():
         mat.metallicRoughnessTexture = Image.fromarray((mr * 255).astype(np.uint8))
         mat.roughnessFactor, mat.metallicFactor = 1.0, 1.0
         if rough_map is not None:
-            # (TEX_MODE=regions, T2) the regions' roughness and metallic; the settings' 재질 거칠기 centres the roughness on
+            # (TEX_MODE=parts or regions, T2) the regions' roughness and metallic; the settings' 재질 거칠기 centres the roughness on
             # it, 금속성 강도 scales the metallic
             rough_map, metal_map = rough_map
             if os.environ.get('MAT_ROUGHNESS'):
