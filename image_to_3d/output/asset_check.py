@@ -232,7 +232,8 @@ def file_report(path, crossing=None):
     if j is None:
         return r
     sc = trimesh.load(path, force='scene', process=False)
-    tris = [(g, T) for g, T in ((sc.geometry[n], sc.graph[n][0]) for n in sc.graph.nodes_geometry)
+    # (a node's geometry by the name the node holds — another tool's glb names its nodes apart from its meshes)
+    tris = [(g, T) for g, T in ((sc.geometry[sc.graph[n][1]], sc.graph[n][0]) for n in sc.graph.nodes_geometry)
             if isinstance(g, trimesh.Trimesh) and len(g.faces)]
     if not tris:
         r['A'].update(meshes=0)
@@ -426,8 +427,9 @@ def check_job(job):
             cross = (ana.get('topology') or {}).get('self_intersecting_faces')
         elif f[:-4] in lods_rec:
             cross = lods_rec[f[:-4]].get('crossing_faces')
-        elif f == 'lod0.glb' and ana and not rec.get('lods', {}).get('lod0'):
-            cross = (ana.get('topology') or {}).get('self_intersecting_faces')    # (LOD0 is the master)
+        elif f == 'lod0.glb' and ana and not rec.get('lods', {}).get('lod0') and 'bake' in rec.get('steps', {}):
+            # (LOD0 is the master once baked; an imported job's lod0.glb is the glb as imported until then)
+            cross = (ana.get('topology') or {}).get('self_intersecting_faces')
         files[f] = file_report(os.path.join(job, f), cross)
     lods = [f for f in names if f.startswith('lod')]
     if len(lods) > 1 and '_mesh' in files[lods[0]]:

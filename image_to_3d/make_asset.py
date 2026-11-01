@@ -907,6 +907,9 @@ def main():
 
     def check():
         """The delivered glbs against each use's requirements (asset_check.py, 11-01 user) — recorded, never a failed run."""
+        # (the record on disk first: the check reads the LODs' guard counts from it — inside the step it was the run
+        # before's)
+        json.dump(rec, open(rec_path, 'w'), indent=1, ensure_ascii=False)
         try:
             run([PY, *M('asset_check'), o], log)
             rec['asset_check'] = {k: v['verdict'] for k, v in json.load(open(P('asset_check.json')))['verdicts'].items()}

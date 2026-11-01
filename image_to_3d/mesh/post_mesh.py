@@ -161,11 +161,13 @@ def guard(src, out, voxel):
     V, F = np.asarray(m.vertices, np.float64), np.asarray(m.faces, np.int64)
     V, F, flat = drop_flat_shells(V, F, voxel)
     V, moved, left = untangled(V, F, voxel)
-    e = np.sort(np.concatenate([F[:, [0, 1]], F[:, [1, 2]], F[:, [2, 0]]]), axis=1)
-    cnt = np.unique(e, axis=0, return_counts=True)[1]
     trimesh.Trimesh(V, F, process=False).export(out)
-    rec = dict(faces=int(len(F)), open_edges=int((cnt == 1).sum()), non_manifold_edges=int((cnt > 2).sum()),
-               watertight=bool((cnt == 2).all()), crossing_faces=left, untangled=moved, flat_shells_dropped=flat)
+    # (counted as the use-case check counts — by position: 11-01, by index this one said 105 open edges where the
+    # check of the same LOD said 0)
+    from image_to_3d.output.asset_check import integrity
+    it = integrity(V, F)
+    rec = dict(faces=int(len(F)), open_edges=it['open_edges'], non_manifold_edges=it['non_manifold_edges'],
+               watertight=it['watertight'], crossing_faces=left, untangled=moved, flat_shells_dropped=flat)
     json.dump(rec, open(out + '.json', 'w'), indent=1)
     print(f'[post_mesh] guard {os.path.basename(out)}: {json.dumps(rec)}', flush=True)
     return rec

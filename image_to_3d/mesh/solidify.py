@@ -271,7 +271,8 @@ def dual_contour(inside, dist, lo, h, th, bvh, lv=None):
     ci = torch.stack([uc // (cells[1] * cells[2]), (uc // cells[2]) % cells[1], uc % cells[2]], 1).double()
     clo = torch.tensor(lo, dtype=torch.float64, device='cuda') + ci * h
     mg = float(os.environ.get('SOLID_DC_MARGIN', '1.5')) * h
-    x_in = torch.minimum(torch.maximum(x, clo), clo + h).cpu().numpy()          # (held in its cell: below)
+    # (held in its cell: below — 2 % inside its walls, so two cells' held vertices never meet on the wall between)
+    x_in = torch.minimum(torch.maximum(x, clo + 0.02 * h), clo + 0.98 * h).cpu().numpy()
     x = torch.minimum(torch.maximum(x, clo - mg), clo + h + mg)
     Xv = x.cpu().numpy()
     q = inv.cpu().numpy()                        # [edges, 4] vertex ids, the quad's order
@@ -298,6 +299,16 @@ def dual_contour(inside, dist, lo, h, th, bvh, lv=None):
     from image_to_3d.output.shape_analysis import crossings
     held = np.zeros(len(Xv), np.int8)                 # 0 free, 1 in its cell, 2 at its centre
     centre = Cc + np.asarray(lo)
+    # (11-01, an imported crane cab: 457 pairs of vertices on one place) two cells crossing the same planes — a sharp
+    # corner — solve to the same point; read by place their faces are degenerate and their edges non-manifold. Each
+    # of them 5 % of a cell towards its own cell's centre
+    q = np.round(Xv / (1e-6 * h)).astype(np.int64)
+    _, inv_, cnt_ = np.unique(q, axis=0, return_inverse=True, return_counts=True)
+    dup = cnt_[inv_.ravel()] > 1
+    if dup.any():
+        d_ = centre[dup] - Xv[dup]
+        Xv[dup] += 0.05 * h * d_ / np.maximum(np.linalg.norm(d_, axis=1, keepdims=True), 1e-12)
+    DC_HELD['apart'] = int(dup.sum())
     Ft = torch.tensor(F, dtype=torch.int32, device='cuda')
     near = None                                       # (after the first pass only the faces near what moved are cast)
     edges = np.unique(np.sort(np.concatenate([F[:, [0, 1]], F[:, [1, 2]], F[:, [2, 0]]]), axis=1), axis=0, return_inverse=True)
@@ -314,6 +325,8 @@ def dual_contour(inside, dist, lo, h, th, bvh, lv=None):
         hit = cKDTree(Xv[vs]).query(Xv[F].mean(1), distance_upper_bound=3 * h)[0] < np.inf
         near = np.nonzero(hit)[0]
     DC_HELD.update(cell=int((held == 1).sum()), centre=int((held == 2).sum()), crossing=len(bad))
+    q = np.round(Xv / (1e-6 * h)).astype(np.int64)
+    DC_HELD['on_one_place'] = int(len(q) - len(np.unique(q, axis=0)))
     m = trimesh.Trimesh(Xv, F, process=False)
     if m.volume < 0:
         m.invert()

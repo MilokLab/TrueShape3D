@@ -8,21 +8,41 @@ No learned component (runtime/envs/main/bin/python; bake.py, TEX_MODE=parts — 
              facing over 0.3) read on the original sheet. A point off the picture's object by a few pixels (a lattice
              member one or two pixels wide, a camera a little off) reads the nearest object pixel within TEX_SNAP_PX
              (3 at 1024) — the nearest inner one first (the outline's pixels are mixed with the background). Where
-             views disagree, the darker of the well-facing ones (a highlight only adds light)
+             views disagree, of the well-facing ones the one nearest the others (weighted; 11-01: "the darker one"
+             took the dark gap between lattice members a camera a little off reads — the gantry speckled black;
+             the highlights are the light step's)
   2 parts    stage 6's parts on the surface (the nearest stage-6 vertex; none — the surface's connected pieces)
+  2' light   per view and part the drawing's light taken out (11-01: the wrecking ball, one dark metal, came out in ten
+             greys — its highlight and shading painted as regions; the highlight sits on every view, so a view-wise
+             rule could not drop it). The light multiplies the linear RGB: log luminance = the paint's own (per chroma
+             group) + a quadratic of the face's normal in that view's camera, fitted robustly (Tukey: residuals over
+             3 × TEX_SHADE_C (0.15) weigh nothing — a stripe of another paint is an outlier), + what that leaves as
+             the median per cell of the camera-frame normal (a highlight); the linear RGB divided by that light over
+             its mean, at most e^TEX_SHADE_MAX (1.1: × 3). TEX_UNSHADE=0: off
   3 colours  per part its observed faces' colours clustered (weighted k-means in Lab, k from 1 up to TEX_KMAX (10)
-             until no more than TEX_TAIL (0.5 %) of the weight lies beyond TEX_DE (12) of its centre — a "90 %
-             within" rule lumped a stripe of 3 % and a corner of 2 % together; centres nearer than TEX_DE merged) — a
+             until no more than TEX_TAIL (0.5 %) of the weight lies beyond TEX_DE / 2 of its centre — a "90 %
+             within" rule lumped a stripe of 3 % and a corner of 2 % together; centres nearer than TEX_DE (12)
+             merged) — a
              small region keeps its colour: no share threshold, no island merge (the gantry's stripes and railings);
              scattered highlights make a colour of their own that the next step's majority takes away
   4 labels   each observed face its part's nearest colour; a face whose neighbours hold another colour over
-             TEX_MAJORITY (0.6) of their area takes it (two rounds: a speck goes, a stripe a few faces wide stays),
-             and a run of one colour under TEX_SPECK (8) faces takes its surroundings' (a highlight two or three faces
+             TEX_MAJORITY (0.6) of their area takes it (three rounds: a speck goes, a stripe a few faces wide stays),
+             and a run of one colour under TEX_SPECK (8) faces, or TEX_SPECK_SHARE (0.01 %) of its part's (the
+             gantry's 826 k faces: 8 faces are specks of a pixel), takes its surroundings' (a highlight two or three faces
              big; a railing or a stripe is one run of many faces — the texel islands' merge cut those by size);
+             a colour of one part lying as spots — 3 runs or more, none over 5 % of the part — whose hue and chroma
+             (a, b within TEX_SHADE_AB (10)) and lightness (within TEX_SHADE_L (20)) are a heavier colour's of that
+             part becomes it: one material weathered or lit unevenly (the wrecking ball's darker and lighter spots),
+             where lightness alone could not tell a spot from a black paint (a black region lies in few large runs);
+             and a part's chromatic colours (chroma 15 or more) within TEX_HUE_MERGE (25°) of hue of its widest
+             chromatic colour become it — a rendered sheet's shade turns a yellow orange and brown, not by a factor
+             (the gantry, after the light step: yellow 32 %, orange 11 %, brown 7 %, olive 4 %); the widest only, not
+             a chain; greys and blacks untouched;
              an unseen face the colour of the nearest observed face of its part over the surface; a part no view saw,
              the colour nearest the generator's there
   5 palette  colours of all parts within TEX_MERGE (6) of each other made one (one paint, one colour)
-  6 paint    a region's colour from its faces' observations (lightness at the 40th percentile, a and b medians);
+  6 paint    a region's colour from its own faces' observations (the faces it held before spots and shades joined
+             it: the lit yellow; lightness, a and b their medians);
              roughness from the views' lightness disagreement (glossy 0.12 … matt 0.7), metallic for a light, grey,
              glossy region (as T2); every texel its face's region; the UV islands' gutters padded
 """
@@ -40,9 +60,16 @@ DE = float(os.environ.get('TEX_DE', '12'))
 KMAX = int(os.environ.get('TEX_KMAX', '10'))
 TAIL = float(os.environ.get('TEX_TAIL', '0.005'))
 SPECK = int(os.environ.get('TEX_SPECK', '8'))
+SPECK_SHARE = float(os.environ.get('TEX_SPECK_SHARE', '1e-4'))
+SHADE_L = float(os.environ.get('TEX_SHADE_L', '20'))
+HUE_MERGE = float(os.environ.get('TEX_HUE_MERGE', '25'))
+SHADE_AB = float(os.environ.get('TEX_SHADE_AB', '10'))
 MAJ = float(os.environ.get('TEX_MAJORITY', '0.6'))
 MERGE = float(os.environ.get('TEX_MERGE', '6'))
 SNAP = float(os.environ.get('TEX_SNAP_PX', '3'))
+UNSHADE = os.environ.get('TEX_UNSHADE', '1') == '1'
+SHADE_C = float(os.environ.get('TEX_SHADE_C', '0.15'))
+SHADE_MAX = float(os.environ.get('TEX_SHADE_MAX', '1.1'))
 
 
 def lab_of(rgb):
@@ -87,21 +114,98 @@ def read_points(src, maps, px, py, reach):
 
 
 def face_colour(lab_v, w_v):
-    """Per face from its views' colours [nV, nF, 3] (nan: not seen) and weights [nV, nF]: the darker of the views facing
-    it at least half as well as the best (a highlight only adds light) → (Lab [nF, 3] nan unseen, weight [nF],
-    lightness spread across the views [nF])."""
+    """Per face from its views' colours [nV, nF, 3] (nan: not seen) and weights [nV, nF]: of the views facing it at
+    least half as well as the best, the one nearest the others (the weighted medoid; with two, the better facing) →
+    (Lab [nF, 3] nan unseen, weight [nF], lightness spread across the views [nF])."""
     nV, nF = w_v.shape
     seen = w_v > 0
     wmax = w_v.max(0)
     good = seen & (w_v >= 0.5 * wmax[None])
-    L = np.where(good, np.nan_to_num(lab_v[..., 0], nan=1e9), 1e9)
-    pick = L.argmin(0)
+    X = np.nan_to_num(lab_v)
+    gw = np.where(good, w_v, 0.0)
+    cost = np.zeros((nV, nF))
+    for j in range(nV):
+        cost += gw[j][None] * np.linalg.norm(X - X[j][None], axis=-1)
+    cost = np.where(good, cost - 1e-3 * w_v, np.inf)       # (a tie: the better facing)
+    pick = cost.argmin(0)
     out = lab_v[pick, np.arange(nF)].astype(np.float64)
     out[~seen.any(0)] = np.nan
     Ls = np.where(seen, np.nan_to_num(lab_v[..., 0]), np.nan)
-    with np.errstate(all='ignore'):
+    import warnings
+    with np.errstate(all='ignore'), warnings.catch_warnings():
+        warnings.simplefilter('ignore', RuntimeWarning)            # (an all-nan column: a face no view saw)
         spread = np.where(seen.sum(0) > 1, np.nanmax(Ls, 0) - np.nanmin(Ls, 0), 0.0)
     return out, wmax, np.nan_to_num(spread)
+
+
+# ---- 2' the drawing's light (CPU) ----
+
+def lin_of(lab):
+    """Lab → linear RGB (0–1)."""
+    srgb = rgb_of(np.nan_to_num(lab))
+    return np.where(srgb <= 0.04045, srgb / 12.92, ((srgb + 0.055) / 1.055) ** 2.4)
+
+
+def lab_lin(lin):
+    srgb = np.where(lin <= 0.0031308, 12.92 * lin, 1.055 * np.clip(lin, 0, None) ** (1 / 2.4) - 0.055)
+    return lab_of(np.clip(srgb, 0, 1))
+
+
+def unshade(lab, ncam, w, part, c=SHADE_C, cap=SHADE_MAX, iters=10):
+    """One view's face colours lab [nF, 3] (nan unseen) with the faces' normals in its camera ncam [nF, 3] (towards
+    the camera) → (the colours with the light taken out, per part the fitted span of the light as a factor).
+    The light multiplies the linear RGB (a shaded yellow is a darker yellow, not a brown — fitted on L and a, b
+    scaled, the gantry's yellow came out yellow, orange, brown and olive): log luminance = the paint's own (per chroma
+    group) + the normal's quadratic + its leftover per normal cell; the linear RGB divided by that light."""
+    out = lab.copy()
+    seen = ~np.isnan(lab[:, 0])
+    a, b = np.nan_to_num(lab[:, 1]), np.nan_to_num(lab[:, 2])
+    chroma, hue = np.hypot(a, b), np.arctan2(b, a)
+    group = np.where(chroma < 10, 0, 1 + (((hue + np.pi) / (2 * np.pi) * 8).astype(int) % 8))
+    lin = lin_of(lab)
+    Y = np.maximum(lin @ np.array([0.2126, 0.7152, 0.0722]), 1e-4)
+    logY = np.log(Y)
+    nx, ny, nz = ncam[:, 0], ncam[:, 1], ncam[:, 2]
+    phi = np.stack([nx, ny, nz, nx * nx, ny * ny, nx * ny, nx * nz, ny * nz], 1)   # (nz² = 1 − nx² − ny²: out)
+    cell = lambda q: (np.clip(((ncam[q, 0] + 1) / 2 * 10).astype(int), 0, 9) * 10
+                      + np.clip(((ncam[q, 1] + 1) / 2 * 10).astype(int), 0, 9))
+    spans = {}
+    for p in np.unique(part[seen]):
+        idx = np.nonzero(seen & (part == p))[0]
+        if len(idx) < 60:
+            continue
+        gs, gcount = np.unique(group[idx], return_counts=True)
+        gs = gs[gcount >= 20]
+        use = idx[np.isin(group[idx], gs)]
+        if len(use) < 60:
+            continue
+        G = (group[use][:, None] == gs[None]).astype(np.float64)
+        X = np.concatenate([G, phi[use]], 1)
+        y = logY[use]
+        wt = np.maximum(w[use], 1e-6).astype(np.float64)
+        rw = np.ones(len(use))
+        for _ in range(iters):
+            sw = np.sqrt(wt * rw)
+            beta = np.linalg.lstsq(X * sw[:, None], y * sw, rcond=None)[0]
+            r = y - X @ beta
+            rw = np.where(np.abs(r) < c * 3, (1 - (r / (c * 3)) ** 2) ** 2, 0.0)
+        f = phi[idx] @ beta[len(gs):]
+        fm = np.average(phi[use] @ beta[len(gs):], weights=wt * np.maximum(rw, 1e-6))
+        # and what the quadratic leaves (a highlight is sharper than it): the inliers' residual, its median per cell
+        # of the camera-frame normal (10 × 10 over nx, ny) where 15 faces hold it — the light depends on the normal
+        # alone, a stripe of another paint is a minority in its cell
+        inl = rw > 0
+        cu, res = cell(use)[inl], r[inl]
+        hl = np.zeros(100)
+        for k_ in np.unique(cu):
+            rk = res[cu == k_]
+            if len(rk) >= 15:
+                hl[k_] = np.median(rk)
+        f = f + hl[cell(idx)]
+        d = np.clip(f - fm, -cap, cap)
+        out[idx] = lab_lin(np.clip(lin[idx] * np.exp(-d)[:, None], 0, 1))
+        spans[int(p)] = round(float(np.exp(np.percentile(f, 95) - np.percentile(f, 5))), 2)
+    return out, spans
 
 
 # ---- 3–5 colours, labels, palette (CPU) ----
@@ -146,8 +250,9 @@ def merge_close(C, wts, de):
 
 
 def part_colours(X, w, de=DE, kmax=KMAX, cap=20000, seed=0, tail=TAIL):
-    """One part's colours: k from 1 up until no more than `tail` of the weight lies beyond de of its centre (at most
-    kmax), centres nearer than de merged. → centres [k, 3]"""
+    """One part's colours: k from 1 up until no more than `tail` of the weight lies beyond de / 2 of its centre (at
+    most kmax), centres nearer than de merged. (Split at de itself, two colours 13 apart shared a centre between them —
+    a dark weathering spot went with a black paint.) → centres [k, 3]"""
     if len(X) > cap:                                     # (a large part: a weighted sample of its faces)
         idx = np.random.default_rng(seed).choice(len(X), cap, replace=False, p=w / w.sum())
         X, w = X[idx], np.ones(cap)
@@ -155,7 +260,7 @@ def part_colours(X, w, de=DE, kmax=KMAX, cap=20000, seed=0, tail=TAIL):
     for k in range(1, min(kmax, len(X)) + 1):
         C, lab = kmeans(X, w, k, seed=seed)
         best = C
-        if w[np.linalg.norm(X - C[lab], axis=1) > de].sum() <= tail * w.sum():
+        if w[np.linalg.norm(X - C[lab], axis=1) > de / 2].sum() <= tail * w.sum():
             break
     wts = np.array([w[((X[:, None] - best[None]) ** 2).sum(-1).argmin(1) == j].sum() for j in range(len(best))])
     keep = wts > 0
@@ -177,7 +282,7 @@ def face_adjacency(F, V=None):
     return np.stack([fid[:-1][same], fid[1:][same]], 1)
 
 
-def smooth_labels(lab, part, adj, area, rounds=2, share=MAJ):
+def smooth_labels(lab, part, adj, area, rounds=3, share=MAJ):
     """A face whose neighbours (edge-adjacent, the same part) hold one other label over `share` of their area takes it."""
     lab = lab.copy()
     a_, b_ = adj[:, 0], adj[:, 1]
@@ -203,8 +308,9 @@ def smooth_labels(lab, part, adj, area, rounds=2, share=MAJ):
     return lab
 
 
-def drop_specks(lab, part, adj, area, speck=SPECK):
-    """A run of one label (edge-adjacent faces of one part) under `speck` faces takes the label its border holds most."""
+def drop_specks(lab, part, adj, area, speck=SPECK, share=SPECK_SHARE):
+    """A run of one label (edge-adjacent faces of one part) under `speck` faces, or `share` of its part's faces, takes the
+    label its border holds most."""
     from scipy.sparse.csgraph import connected_components
     lab = lab.copy()
     n = len(lab)
@@ -212,7 +318,8 @@ def drop_specks(lab, part, adj, area, speck=SPECK):
     same = (part[a_] == part[b_]) & (lab[a_] == lab[b_]) & (lab[a_] >= 0)
     _, run = connected_components(coo_matrix((np.ones(int(same.sum())), (a_[same], b_[same])), shape=(n, n)), directed=False)
     size = np.bincount(run, minlength=run.max() + 1)
-    small = (size[run] < speck) & (lab >= 0)
+    pn = np.bincount(part)
+    small = (size[run] < np.maximum(speck, share * pn[part])) & (lab >= 0)
     if not small.any():
         return lab
     # the border: neighbours of a small run's faces in the same part, not in that run, labelled
@@ -235,6 +342,58 @@ def drop_specks(lab, part, adj, area, speck=SPECK):
     f = np.nonzero(small)[0]
     has = np.array([run[i] in to for i in f])
     lab[f[has]] = [to[run[i]] for i in f[has]]
+    return lab
+
+
+def merge_spots(lab, part, adj, area, pal, dl=SHADE_L, dab=SHADE_AB, runs_min=3, run_share=0.05):
+    """A colour of a part lying as spots (runs_min runs or more, none over run_share of the part's faces) whose hue,
+    chroma and lightness are near a heavier colour of that part (a, b within dab, L within dl) becomes that colour."""
+    from scipy.sparse.csgraph import connected_components
+    lab = lab.copy()
+    n = len(lab)
+    a_, b_ = adj[:, 0], adj[:, 1]
+    same = (part[a_] == part[b_]) & (lab[a_] == lab[b_]) & (lab[a_] >= 0)
+    _, run = connected_components(coo_matrix((np.ones(int(same.sum())), (a_[same], b_[same])), shape=(n, n)), directed=False)
+    for p in np.unique(part):
+        fp = np.nonzero((part == p) & (lab >= 0))[0]
+        if not len(fp):
+            continue
+        labs, cnt = np.unique(lab[fp], return_counts=True)
+        wts = np.bincount(lab[fp], weights=area[fp], minlength=len(pal))
+        for l_ in labs[np.argsort(wts[labs])]:                  # the lightest first
+            f_ = fp[lab[fp] == l_]
+            if not len(f_):
+                continue
+            rs, rc = np.unique(run[f_], return_counts=True)
+            if len(rs) < runs_min or rc.max() > run_share * len(fp):
+                continue
+            near = [m for m in labs if m != l_ and wts[m] > wts[l_] and abs(pal[m, 0] - pal[l_, 0]) < dl
+                    and np.linalg.norm(pal[m, 1:] - pal[l_, 1:]) < dab]
+            if near:
+                to = max(near, key=lambda m: wts[m])
+                lab[f_] = to
+                wts[to] += wts[l_]
+                wts[l_] = 0
+    return lab
+
+
+def merge_hues(lab, part, area, pal, deg=HUE_MERGE, cmin=15.0):
+    """Per part: its chromatic colours (chroma ≥ cmin) within deg of hue of its widest chromatic colour become it."""
+    lab = lab.copy()
+    ch = np.hypot(pal[:, 1], pal[:, 2])
+    hue = np.degrees(np.arctan2(pal[:, 2], pal[:, 1]))
+    for p in np.unique(part):
+        fp = np.nonzero((part == p) & (lab >= 0))[0]
+        if not len(fp):
+            continue
+        wts = np.bincount(lab[fp], weights=area[fp], minlength=len(pal))
+        chrom = np.nonzero((wts > 0) & (ch >= cmin))[0]
+        if len(chrom) < 2:
+            continue
+        top = chrom[np.argmax(wts[chrom])]
+        dh = np.abs((hue[chrom] - hue[top] + 180) % 360 - 180)
+        for m in chrom[(dh < deg) & (chrom != top)]:
+            lab[fp[lab[fp] == m]] = top
     return lab
 
 
@@ -278,6 +437,10 @@ def regions(fobs, fw, fspread, farea, adj, part, cen, gen_lab=None, de=DE, merge
     pal = np.array(pal, np.float64).reshape(-1, 3)
     flab = smooth_labels(flab, part, adj, farea)
     flab = drop_specks(flab, part, adj, farea)
+    own = flab.copy()                                         # (each face's colour before the spots and hues joined)
+    if len(pal):
+        flab = merge_spots(flab, part, adj, farea, pal)
+        flab = merge_hues(flab, part, farea, pal)
     flab = fill_unseen(flab, part, adj, cen)
     # a part no view saw: the colour nearest the generator's there (or, without it, the surface's main colour)
     rest = flab < 0
@@ -296,17 +459,24 @@ def regions(fobs, fw, fspread, farea, adj, part, cen, gen_lab=None, de=DE, merge
     live = np.unique(flab)                                    # (colours no face kept — a highlight's — out)
     merged = merged[live]
     flab = np.searchsorted(live, flab)
+    om = np.where(own >= 0, mp[np.maximum(own, 0)], -1)
+    own_m = np.where(np.isin(om, live), np.searchsorted(live, om), -1)
     k = len(merged)
-    # each colour from its faces' observations: lightness at the 40th percentile (highlights out), a and b medians
+    # each colour from its faces' observations: lightness, a and b their medians (the highlights are the light step's)
     col = merged.copy()
     rough = np.full(k, 0.5)
     for j in range(k):
         fj = np.nonzero((flab == j) & seen)[0]
         if not len(fj):
             continue
+        # (the faces of the colour it was before the spots and the shades joined it, where it keeps any: the lit
+        # yellow, not the orange shade averaged in)
+        mine = fj[own_m[fj] == j]
+        if len(mine):
+            fj = mine
         wj = farea[fj]
         o = np.argsort(fobs[fj, 0])
-        L = fobs[fj, 0][o][np.searchsorted(np.cumsum(wj[o]) / wj.sum(), 0.4)]
+        L = fobs[fj, 0][o][np.searchsorted(np.cumsum(wj[o]) / wj.sum(), 0.5)]
         ab = [np.median(fobs[fj, c]) for c in (1, 2)]
         col[j] = [L, ab[0], ab[1]]
         gl = np.clip(np.average(fspread[fj], weights=wj) / 30, 0, 1)
@@ -366,6 +536,7 @@ def paint(gen, uv, verts_glb, faces, normals_glb, views_dir, shape_pt=None):
     nV = len(views)
     lab_v = np.full((nV, nF, 3), np.nan, np.float32)
     w_v = np.zeros((nV, nF), np.float32)
+    n_v = np.zeros((nV, nF, 3), np.float32)              # (the faces' normals in each view's camera, towards it)
     rec = dict(views={})
     for vi, (name, src, c2w, S, off, placed) in enumerate(views):
         hs, ws = src.shape[:2]
@@ -401,12 +572,19 @@ def paint(gen, uv, verts_glb, faces, normals_glb, views_dir, shape_pt=None):
         with np.errstate(all='ignore'):
             lab_v[vi] = np.where(cnt[:, None] > 0, np.nansum(lab, 1) / np.maximum(cnt, 1)[:, None], np.nan)
         w_v[vi] = np.where(cnt > 0, (facing.reshape(nF, 4) * okf).sum(1) / np.maximum(cnt, 1), 0) ** 2 * (cnt / 4)
+        nc = fn @ w2c[:3, :3].T
+        n_v[vi] = nc * np.where(nc[:, 2:3] < 0, -1.0, 1.0)  # (the camera looks down −z: towards it is +z)
         own = maps[1][2][np.clip(np.round(py).astype(int), 0, hs - 1), np.clip(np.round(px).astype(int), 0, ws - 1)] == 0
         rec['views'][name] = dict(align=dict(iou=round(iou, 3), scale=round(sc, 3)), faces=int((cnt > 0).sum()),
                                   read_off_the_object=int((ok & ~own).sum()))
         torch.cuda.empty_cache()
-    fobs, fw, fspread = face_colour(lab_v, w_v)
     part, how = face_parts(V_gen, F, shape_pt)
+    if UNSHADE:
+        rec['light_span_L'] = {}
+        for vi in range(nV):
+            lab_v[vi], sp_ = unshade(lab_v[vi], n_v[vi], w_v[vi], part)
+            rec['light_span_L'][views[vi][0]] = sp_
+    fobs, fw, fspread = face_colour(lab_v, w_v)
     adj = face_adjacency(F, V_gen)
     dr, rast, ft = TC._uv_raster(uv, F, H, W)
     cov = (rast[0, ..., 3] > 0).cpu().numpy()
