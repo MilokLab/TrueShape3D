@@ -264,7 +264,7 @@ def file_report(path, crossing=None):
     r['A']['degenerate_faces'] = r['B']['degenerate_faces']
     mats = j.get('materials', [])
     r['C'] = dict(primitives=prim_c, materials_pbr=all('pbrMetallicRoughness' in m for m in mats) if mats else False,
-                  normal_map=any('normalTexture' in m for m in mats),
+                  normal_map=any('normalTexture' in m for m in mats), occlusion_map=any('occlusionTexture' in m for m in mats),
                   metallic_roughness_map=any('metallicRoughnessTexture' in m.get('pbrMetallicRoughness', {}) for m in mats))
     # D: the file's own counts
     from PIL import Image

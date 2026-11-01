@@ -19,6 +19,10 @@ No learned component (runtime/envs/main/bin/python; bake.py, TEX_MODE=parts — 
              3 × TEX_SHADE_C (0.15) weigh nothing — a stripe of another paint is an outlier), + what that leaves as
              the median per cell of the camera-frame normal (a highlight); the linear RGB divided by that light over
              its mean, at most e^TEX_SHADE_MAX (1.1: × 3). TEX_UNSHADE=0: off
+  2'' shadows each view's light found (light_of, on the regions — so after a first pass of 3–5) and the faces it sees
+             whose way to that light the shape blocks (rays): cast shadows, which no normal explains — their darkening
+             (the regions' shadowed against lit residuals, median) taken back when over 10 %, then 2'–5 again.
+             TEX_SHADOWS=0: off
   3 colours  per part its observed faces' colours clustered (weighted k-means in Lab, k from 1 up to TEX_KMAX (10)
              until no more than TEX_TAIL (0.5 %) of the weight lies beyond TEX_DE / 2 of its centre — a "90 %
              within" rule lumped a stripe of 3 % and a corner of 2 % together; centres nearer than TEX_DE (12)
@@ -42,7 +46,13 @@ No learned component (runtime/envs/main/bin/python; bake.py, TEX_MODE=parts — 
              the colour nearest the generator's there
   5 palette  colours of all parts within TEX_MERGE (6) of each other made one (one paint, one colour)
   6 paint    a region's colour from its own faces' observations (the faces it held before spots and shades joined
-             it: the lit yellow; lightness, a and b their medians);
+             it: the lit yellow; lightness, a and b their medians); roughness from the region's gloss — each view's
+             light found (the direction a diffuse model log(0.2 + max(n·l, 0)) fits best, 400 directions, the
+             regions' paints apart) and the light its residual holds along the mirror direction (its bin medians
+             against max(n·h, 0)^32 — a drawing's scratches and lines are not there; over the views; TEX_GLOSS_LO
+             (0.1) matt, TEX_GLOSS_FULL (0.5) glossy; or the sky it mirrors, max(r·up, 0)², the larger — 3-2: the
+             base colour loses a reflection as it loses the light, by the normal, and its strength is the gloss) — or
+             the views' disagreement, whichever glossier; metallic for an unsaturated glossy region at any lightness;
              roughness from the views' lightness disagreement (glossy 0.12 … matt 0.7), metallic for a light, grey,
              glossy region (as T2); every texel its face's region; the UV islands' gutters padded
 """
@@ -62,12 +72,15 @@ TAIL = float(os.environ.get('TEX_TAIL', '0.005'))
 SPECK = int(os.environ.get('TEX_SPECK', '8'))
 SPECK_SHARE = float(os.environ.get('TEX_SPECK_SHARE', '1e-4'))
 SHADE_L = float(os.environ.get('TEX_SHADE_L', '20'))
+GLOSS_FULL = float(os.environ.get('TEX_GLOSS_FULL', '0.5'))
+GLOSS_LO = float(os.environ.get('TEX_GLOSS_LO', '0.1'))
 HUE_MERGE = float(os.environ.get('TEX_HUE_MERGE', '25'))
 SHADE_AB = float(os.environ.get('TEX_SHADE_AB', '10'))
 MAJ = float(os.environ.get('TEX_MAJORITY', '0.6'))
 MERGE = float(os.environ.get('TEX_MERGE', '6'))
 SNAP = float(os.environ.get('TEX_SNAP_PX', '3'))
 UNSHADE = os.environ.get('TEX_UNSHADE', '1') == '1'
+SHADOWS = os.environ.get('TEX_SHADOWS', '1') == '1'
 SHADE_C = float(os.environ.get('TEX_SHADE_C', '0.15'))
 SHADE_MAX = float(os.environ.get('TEX_SHADE_MAX', '1.1'))
 
@@ -206,6 +219,172 @@ def unshade(lab, ncam, w, part, c=SHADE_C, cap=SHADE_MAX, iters=10):
         out[idx] = lab_lin(np.clip(lin[idx] * np.exp(-d)[:, None], 0, 1))
         spans[int(p)] = round(float(np.exp(np.percentile(f, 95) - np.percentile(f, 5))), 2)
     return out, spans
+
+
+def light_of(lab, ncam, w, part, n_dir=400, sample=20000, amb=0.2, seed=0):
+    """One view's light: the direction l (its camera frame) for which log luminance = the paint's own (per `part` —
+    the regions' labels: with one level per stage-6 part, a part's black and yellow paints threw the direction off) +
+    b · log(amb + max(n·l, 0)) fits best (the least squares of its 90 % best fitted faces; 400 directions over the sphere, 20 k faces) → (l, b, the residual per
+    face — nan unseen). What it leaves above is the gloss (a highlight is light a diffuse surface does not give back);
+    the direction is the shadows' (cast_shadows)."""
+    seen = ~np.isnan(lab[:, 0])
+    Y = np.log(np.maximum(lin_of(lab) @ np.array([0.2126, 0.7152, 0.0722]), 1e-4))
+    idx = np.nonzero(seen)[0]
+    if len(idx) < 60:
+        return None, 0.0, np.full(len(lab), np.nan)
+    rng = np.random.default_rng(seed)
+    sub = idx if len(idx) <= sample else rng.choice(idx, sample, replace=False, p=w[idx] / w[idx].sum())
+    ps, pinv = np.unique(part[sub], return_inverse=True)
+    G = np.eye(len(ps))[pinv]
+    k = np.arange(n_dir) + 0.5                                   # (Fibonacci directions over the sphere)
+    zz, th = 1 - 2 * k / n_dir, np.pi * (1 + 5 ** 0.5) * k
+    D = np.stack([np.sqrt(1 - zz ** 2) * np.cos(th), np.sqrt(1 - zz ** 2) * np.sin(th), zz], 1)
+    best = (np.inf, None, 0.0)
+    for l in D:
+        x = np.log(amb + np.clip(ncam[sub] @ l, 0, None))
+        X = np.concatenate([G, x[:, None]], 1)
+        beta = np.linalg.lstsq(X, Y[sub], rcond=None)[0]
+        if beta[-1] <= 0:
+            continue
+        r = Y[sub] - X @ beta
+        sc = np.sort(r * r)[:int(0.9 * len(r))].mean()        # (trimmed: the highlights out; a median let the
+        #  directions that leave most faces in shadow — a constant — win)
+        if sc < best[0]:
+            best = (sc, l, beta[-1])
+    if best[1] is None:
+        return None, 0.0, np.full(len(lab), np.nan)
+    l, b = best[1], best[2]
+    x = np.log(amb + np.clip(ncam[idx] @ l, 0, None))
+    pidx = np.searchsorted(ps, part[idx])
+    off = np.zeros(len(ps))
+    known = np.isin(part[idx], ps)
+    r0 = Y[idx] - b * x
+    for j in range(len(ps)):                                     # (each part's own level, by its median)
+        m = known & (pidx == j)
+        if m.any():
+            off[j] = np.median(r0[m])
+    res = np.full(len(lab), np.nan)
+    res[idx] = np.where(known, r0 - off[np.clip(pidx, 0, len(ps) - 1)], np.nan)
+    return l, float(b), res
+
+
+def binned_slope(x, y, edges):
+    """The slope of y's bin medians over x (bins by edges, 8 faces at least, 3 bins at least) — a drawing's texture
+    is everywhere, the light it fits only where x is: nan where it cannot say."""
+    bi = np.digitize(x, edges) - 1
+    xs, ys, ws = [], [], []
+    for q in range(len(edges) - 1):
+        sel = bi == q
+        if sel.sum() >= 8:
+            xs.append(np.median(x[sel]))
+            ys.append(np.median(y[sel]))
+            ws.append(np.sqrt(sel.sum()))
+    if len(xs) < 3 or max(xs) <= 0.2:
+        return np.nan
+    X = np.stack([np.ones(len(xs)), xs], 1)
+    W = np.array(ws)
+    return float(np.linalg.lstsq(X * W[:, None], np.array(ys) * W, rcond=None)[0][1])
+
+
+def region_gloss(lab_v, ncam_v, lights, flab, k, amb=0.2, lobe=32, min_faces=60, ups=None):
+    """Per region (label), over the views: how much light comes back as a mirror would — the residual of that view's
+    diffuse fit (light l, b) against a specular lobe max(n·h, 0)^lobe (h halfway between the light and the camera)
+    and (3-2, ups: the world's up in each camera) the sky the reflected view ray looks at, max(r·up, 0)²: the slopes
+    of the residual's medians in bins of each (a highlight and a reflection are where those are; a drawing's
+    scratches, lines and grime are everywhere — the p99 of the residual took those for gloss: a wrecking ball 99.6 %
+    metal), the larger. lab_v [nV, nF, 3] before the light is taken out. → gloss [k] in log luminance (nan: no view
+    held it)"""
+    out = [[] for _ in range(k)]
+    edges = np.array([0.0, 0.02, 0.08, 0.2, 0.4, 0.7, 1.01])
+    for vi, (lab, ncam, lb) in enumerate(zip(lab_v, ncam_v, lights)):
+        if lb[0] is None:
+            continue
+        l, b = lb
+        h = l + np.array([0.0, 0.0, 1.0])
+        h /= max(np.linalg.norm(h), 1e-9)
+        seen = ~np.isnan(lab[:, 0]) & (flab >= 0)
+        Y = np.log(np.maximum(lin_of(lab) @ np.array([0.2126, 0.7152, 0.0722]), 1e-4))
+        r = Y - b * np.log(amb + np.clip(ncam @ l, 0, None))
+        sp = np.clip(ncam @ h, 0, None) ** lobe
+        sky = None
+        if ups is not None and ups[vi] is not None:
+            refl = 2 * ncam[:, 2:3] * ncam - np.array([0.0, 0.0, 1.0])      # (the view ray mirrored about the normal)
+            sky = np.clip(refl @ ups[vi], 0, None) ** 2
+        for j in np.unique(flab[seen]):
+            m = seen & (flab == j)
+            if m.sum() < min_faces:
+                continue
+            cs = [binned_slope(sp[m], r[m], edges)] + ([binned_slope(sky[m], r[m], edges)] if sky is not None else [])
+            cs = [c for c in cs if not np.isnan(c)]
+            if cs:
+                out[j].append(max(max(cs), 0.0))
+    return np.array([np.median(g) if g else np.nan for g in out])
+
+
+def shadows(W, F, cen, nw_v, seen_v, light_w, eps):
+    """Per view: the faces the view sees, lit side towards its light, whose way to the light the shape blocks — cast
+    shadows (3-1; a shade by the normal is the diffuse fit's). nw_v [nV, nF, 3] the faces' normals towards each camera
+    (world), light_w [nV] the light's world direction or None. → [nV] bool [nF]"""
+    import cumesh
+    import torch
+    bvh = cumesh.cuBVH(torch.tensor(W, dtype=torch.float32, device='cuda'), torch.tensor(F, dtype=torch.int32, device='cuda'))
+    out = []
+    for nw, seen, L in zip(nw_v, seen_v, light_w):
+        m = np.zeros(len(F), bool)
+        if L is not None:
+            q = np.nonzero(seen & ((nw @ L) > 0.05))[0]
+            if len(q):
+                o = cen[q] + eps * nw[q]
+                _, fid, _ = bvh.ray_trace(torch.tensor(o, dtype=torch.float32, device='cuda'),
+                                          torch.tensor(np.tile(L, (len(q), 1)), dtype=torch.float32, device='cuda'))
+                m[q] = fid.cpu().numpy() >= 0
+        out.append(m)
+    return out
+
+
+def unshadow(lab_v, ncam_v, lights, flab, occ_v, amb=0.2, cap=SHADE_MAX):
+    """Per view the cast shadow's darkening (the median over the regions — 20 shadowed and 20 lit faces each at
+    least — of their residuals' median difference, under the diffuse fit) taken back from the shadowed faces' linear
+    RGB, when it darkens by over 10 % (at most e^cap). → (lab_v corrected, the factors per view)"""
+    out, rec = lab_v.copy(), []
+    for vi, (lab, ncam, lb, occ) in enumerate(zip(lab_v, ncam_v, lights, occ_v)):
+        if lb[0] is None or not occ.any():
+            rec.append(None)
+            continue
+        l, b = lb
+        Y = np.log(np.maximum(lin_of(lab) @ np.array([0.2126, 0.7152, 0.0722]), 1e-4))
+        x = ncam @ l
+        r = Y - b * np.log(amb + np.clip(x, 0, None))
+        seen = ~np.isnan(lab[:, 0]) & (flab >= 0)
+        lit = seen & ~occ & (x > 0.05)
+        ds, ws = [], []
+        for j in np.unique(flab[seen & occ]):
+            a_, c_ = occ & seen & (flab == j), lit & (flab == j)
+            if a_.sum() >= 20 and c_.sum() >= 20:
+                ds.append(np.median(r[a_]) - np.median(r[c_]))
+                ws.append(np.sqrt(min(a_.sum(), c_.sum())))
+        if not ds:
+            rec.append(None)
+            continue
+        o = np.argsort(ds)
+        cw = np.cumsum(np.array(ws)[o]) / np.sum(ws)
+        d = float(np.array(ds)[o][np.searchsorted(cw, 0.5)])
+        rec.append(round(d, 3))
+        if d < np.log(0.9):
+            q = occ & seen
+            out[vi][q] = lab_lin(np.clip(lin_of(lab[q]) * np.exp(min(-d, cap)), 0, 1))
+    return out, rec
+
+
+def material(col, rough_spread, gloss, lo=GLOSS_LO, hi=GLOSS_FULL):
+    """Roughness and metallic per region: the gloss (the lobe's light over GLOSS_LO (0.1) up to GLOSS_FULL (0.5):
+    glossy) or the views' disagreement, whichever glossier; metallic for an
+    unsaturated glossy region at any lightness (11-01: "light, grey and glossy" left a wrecking ball's dark steel at 0;
+    a black gloss may be paint — the settings' 금속성 강도 scales it)."""
+    g = np.clip((np.nan_to_num(gloss, nan=0.0) - lo) / max(hi - lo, 1e-6), 0, 1)
+    rough = np.minimum(rough_spread, np.clip(0.7 - 0.58 * g, 0.12, 0.7))
+    chroma = np.linalg.norm(col[:, 1:], axis=1)
+    return rough.astype(np.float32), ((chroma < 10) & (rough < 0.35)).astype(np.float32)
 
 
 # ---- 3–5 colours, labels, palette (CPU) ----
@@ -481,8 +660,7 @@ def regions(fobs, fw, fspread, farea, adj, part, cen, gen_lab=None, de=DE, merge
         col[j] = [L, ab[0], ab[1]]
         gl = np.clip(np.average(fspread[fj], weights=wj) / 30, 0, 1)
         rough[j] = float(np.clip(0.7 - 0.58 * gl, 0.12, 0.7))
-    chroma = np.linalg.norm(col[:, 1:], axis=1)
-    metal = ((col[:, 0] > 60) & (chroma < 8) & (rough < 0.35)).astype(np.float32)
+    rough, metal = material(col, rough, np.full(k, np.nan))         # (the gloss: paint() gives it, after the labels)
     share = np.bincount(flab, weights=farea, minlength=k) / max(farea.sum(), 1e-12)
     rec = dict(parts=int(len(np.unique(part))), part_colours=len(pal), colours=k, seen_faces=round(float(seen.mean()), 3),
                palette=['#' + ''.join(f'{int(round(v * 255)):02x}' for v in c) + f' {s:.1%}' for c, s in zip(rgb_of(col), share)])
@@ -575,15 +753,17 @@ def paint(gen, uv, verts_glb, faces, normals_glb, views_dir, shape_pt=None):
         nc = fn @ w2c[:3, :3].T
         n_v[vi] = nc * np.where(nc[:, 2:3] < 0, -1.0, 1.0)  # (the camera looks down −z: towards it is +z)
         own = maps[1][2][np.clip(np.round(py).astype(int), 0, hs - 1), np.clip(np.round(px).astype(int), 0, ws - 1)] == 0
-        rec['views'][name] = dict(align=dict(iou=round(iou, 3), scale=round(sc, 3)), faces=int((cnt > 0).sum()),
+        rec['views'][name] = dict(align=dict(iou=round(iou, 3), scale=round(sc, 3), shift_px=[round(tx, 1), round(ty, 1)]),
+                                  faces=int((cnt > 0).sum()),
                                   read_off_the_object=int((ok & ~own).sum()))
         torch.cuda.empty_cache()
     part, how = face_parts(V_gen, F, shape_pt)
+    lab_raw = lab_v.copy()                                       # (the light kept: the gloss and the shadows read it)
     if UNSHADE:
-        rec['light_span_L'] = {}
+        rec['light_span'] = {}
         for vi in range(nV):
             lab_v[vi], sp_ = unshade(lab_v[vi], n_v[vi], w_v[vi], part)
-            rec['light_span_L'][views[vi][0]] = sp_
+            rec['light_span'][views[vi][0]] = sp_
     fobs, fw, fspread = face_colour(lab_v, w_v)
     adj = face_adjacency(F, V_gen)
     dr, rast, ft = TC._uv_raster(uv, F, H, W)
@@ -596,6 +776,33 @@ def paint(gen, uv, verts_glb, faces, normals_glb, views_dir, shape_pt=None):
     gcnt = np.bincount(tid, minlength=nF)
     gen_lab = np.where(gcnt[:, None] > 0, gsum / np.maximum(gcnt, 1)[:, None], np.nan)
     flab, col, rough_k, metal_k, r2 = regions(fobs, fw, fspread, farea, adj, part, pts[:, 0], gen_lab)
+    # each view's light, its paints the regions' (before the light is taken out): its direction, for the gloss and
+    # the shadows
+    lights = [light_of(lab_raw[vi], n_v[vi], w_v[vi], flab)[:2] for vi in range(nV)]
+    rec['light_dir_camera'] = {views[vi][0]: (None if lb[0] is None else [round(float(x), 3) for x in lb[0]])
+                               for vi, lb in enumerate(lights)}
+    Rv = [views[vi][2][:3, :3] for vi in range(nV)]
+    ups = [R.T @ np.array([0.0, 0.0, 1.0]) for R in Rv]               # (the world's up — W's z — in each camera)
+    if SHADOWS:
+        # (3-1) cast shadows: the faces each view sees whose way to its light the shape blocks, darkened by that view's
+        # shadow factor in the regions both sides hold — taken back, and the colours and regions made again
+        nw_v = np.stack([n_v[vi] @ Rv[vi].T for vi in range(nV)])
+        seen_v = [~np.isnan(lab_raw[vi][:, 0]) for vi in range(nV)]
+        lw = [None if lights[vi][0] is None else Rv[vi] @ lights[vi][0] for vi in range(nV)]
+        occ = shadows(Wv, F, pts[:, 0], nw_v, seen_v, lw, 1e-3 * float(np.ptp(Wv, 0).max()))
+        lab_raw, fac = unshadow(lab_raw, n_v, lights, flab, occ)
+        rec['cast_shadow'] = {views[vi][0]: dict(faces=int(occ[vi].sum()), log_darkening=fac[vi]) for vi in range(nV)}
+        if any(f_ is not None and f_ < np.log(0.9) for f_ in fac):
+            lab_v = lab_raw.copy()
+            if UNSHADE:
+                for vi in range(nV):
+                    lab_v[vi] = unshade(lab_v[vi], n_v[vi], w_v[vi], part)[0]
+            fobs, fw, fspread = face_colour(lab_v, w_v)
+            flab, col, rough_k, metal_k, r2 = regions(fobs, fw, fspread, farea, adj, part, pts[:, 0], gen_lab)
+    gl_k = region_gloss(lab_raw, n_v, lights, flab, len(col), ups=ups)
+    rough_k, metal_k = material(col, rough_k, gl_k)
+    r2['gloss'] = [None if np.isnan(g) else round(float(g), 3) for g in gl_k]
+    r2['metal_colours'] = int(metal_k.sum())
     rec.update(r2, parts_from=how)
     out = np.zeros((H, W, 3), np.uint8)
     out[cov] = (rgb_of(col)[flab[tid]] * 255).round().astype(np.uint8)
@@ -608,4 +815,6 @@ def paint(gen, uv, verts_glb, faces, normals_glb, views_dir, shape_pt=None):
         rough[~cov] = rough[iy[~cov], ix[~cov]]
         metal[~cov] = metal[iy[~cov], ix[~cov]]
     print(f'[texture] parts: {json.dumps(rec, ensure_ascii=False)}', flush=True)
+    if os.environ.get('TEX_RECORD'):                               # (make_asset's camera_corrections read it)
+        json.dump(rec, open(os.environ['TEX_RECORD'], 'w'), indent=1, ensure_ascii=False)
     return out, (rough, metal), rec

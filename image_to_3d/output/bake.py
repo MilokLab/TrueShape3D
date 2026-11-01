@@ -10,7 +10,8 @@ Generic (10-15 user: the bake is for any object): the material is to_glb's own �
 metallic / roughness predictions as their textures (one glTF material); no class rules (the vessel-era windows recess
 and glass / paint classes by colour are gone). With VIEWS_DIR the base colour comes from the drawn views: TEX_MODE=parts
 (default since 11-01, texture_parts.py: one colour, roughness and metallic per region of the 3D shape), regions
-(texture_regions.py) or project (texture_color.py: registered + blended). rails.ply (blender_fix.py's tubes, --rails) is added as polished steel, the thin-line tubes as they are.
+(texture_regions.py) or project (texture_color.py: registered + blended). AO_MAP=1 (default since 11-01): ambient
+occlusion in the metallic-roughness texture's R channel, also the occlusion texture. rails.ply (blender_fix.py's tubes, --rails) is added as polished steel, the thin-line tubes as they are.
 """
 import io
 import os
@@ -98,6 +99,35 @@ def no_black(coords, attrs, g, V, F):
     ci = torch.unique(torch.clamp(torch.floor((pts[empty] + 0.5) * g), 0, g - 1).to(coords.dtype), dim=0)
     _, nn = cKDTree(coords.cpu().numpy()).query(ci.cpu().numpy(), workers=-1)
     return torch.cat([coords, ci]), torch.cat([attrs, attrs[torch.tensor(nn, device=attrs.device)]]), share
+
+
+def ambient_occlusion(V, F, N, rays=32, radius=0.015, chunk=1 << 21):
+    """Per vertex: the share of `rays` cosine-weighted directions about its normal the shape lets out within `radius`
+    (of the shape's size: 0.015 — at 0.08, 2.4 m on a 30 m gantry, its mean came out 0.42, the box girders' insides
+    shut; at 0.015 0.7–0.9) — 1 open, 0 shut (11-01 user, with the cast shadows taken out of the base colour the engine's
+    ambient occlusion is what darkens the gaps and insides)."""
+    import cumesh
+    V = np.asarray(V, np.float64)
+    N = np.asarray(N, np.float64)
+    N = N / np.maximum(np.linalg.norm(N, axis=1, keepdims=True), 1e-12)
+    size = float(np.ptp(V, 0).max())
+    bvh = cumesh.cuBVH(torch.tensor(V, dtype=torch.float32, device='cuda'), torch.tensor(np.asarray(F), dtype=torch.int32, device='cuda'))
+    k = np.arange(rays) + 0.5                                   # (cosine-weighted Fibonacci directions about +z)
+    r_, th = np.sqrt(k / rays), np.pi * (1 + 5 ** 0.5) * k
+    D = np.stack([r_ * np.cos(th), r_ * np.sin(th), np.sqrt(1 - r_ ** 2)], 1)
+    a = np.where(np.abs(N[:, :1]) < 0.9, np.array([[1.0, 0, 0]]), np.array([[0, 1.0, 0]]))
+    T = np.cross(N, a)
+    T /= np.linalg.norm(T, axis=1, keepdims=True)
+    B = np.cross(N, T)
+    open_ = np.zeros(len(V))
+    for s0 in range(0, len(V), max(1, chunk // rays)):
+        sl = slice(s0, s0 + max(1, chunk // rays))
+        d = (D[None, :, 0:1] * T[sl, None] + D[None, :, 1:2] * B[sl, None] + D[None, :, 2:3] * N[sl, None]).reshape(-1, 3)
+        o = np.repeat(V[sl] + 1e-4 * size * N[sl], rays, 0)
+        _, fid, dep = bvh.ray_trace(torch.tensor(o, dtype=torch.float32, device='cuda'), torch.tensor(d, dtype=torch.float32, device='cuda'))
+        hit = (fid >= 0) & (dep < radius * size)
+        open_[sl] = 1 - hit.float().reshape(-1, rays).mean(1).cpu().numpy()
+    return open_
 
 
 def main():
@@ -235,6 +265,34 @@ def main():
         mat.metallicRoughnessTexture = None
         mat.roughnessFactor = float(os.environ['MAT_ROUGHNESS'])
         mat.metallicFactor = float(os.environ.get('MAT_METALLIC', '0'))
+    if os.environ.get('AO_MAP', '1') == '1':
+        # (11-01 user, 4-1) ambient occlusion in the metallic-roughness texture's R (glTF's ORM packing), as the
+        # occlusion texture: per vertex (ambient_occlusion), drawn over the UVs
+        from image_to_3d.output import texture_color as TC
+        from scipy import ndimage as ndi
+        ta = time.time()
+        aov = ambient_occlusion(glb.vertices, glb.faces, glb.vertex_normals, int(os.environ.get('AO_RAYS', '32')),
+                                float(os.environ.get('AO_RADIUS', '0.015')))
+        mrt = mat.metallicRoughnessTexture
+        Hh, Ww = (np.asarray(mrt).shape[:2] if mrt is not None else np.asarray(mat.baseColorTexture).shape[:2])
+        dr_, rast, ft = TC._uv_raster(np.asarray(glb.visual.uv), np.asarray(glb.faces), Hh, Ww)
+        aot, _ = dr_.interpolate(torch.tensor(aov, dtype=torch.float32, device='cuda')[None, :, None].contiguous(), rast.contiguous(), ft)
+        cov = (rast[0, ..., 3] > 0).cpu().numpy()
+        ao = np.ones((Hh, Ww), np.float32)
+        ao[cov] = aot[0, ..., 0].cpu().numpy()[cov]
+        if (~cov).any():
+            _, (iy, ix) = ndi.distance_transform_edt(~cov, return_indices=True)
+            ao[~cov] = ao[iy[~cov], ix[~cov]]
+        mr = np.asarray(mrt.convert('RGB')).copy() if mrt is not None else np.stack(
+            [np.full((Hh, Ww), 255, np.uint8), np.full((Hh, Ww), int(255 * (mat.roughnessFactor or 1.0)), np.uint8),
+             np.full((Hh, Ww), int(255 * (mat.metallicFactor or 0.0)), np.uint8)], -1)
+        if mrt is None:
+            mat.roughnessFactor, mat.metallicFactor = 1.0, 1.0
+        mr[..., 0] = (np.clip(ao, 0, 1) * 255).astype(np.uint8)
+        mat.metallicRoughnessTexture = Image.fromarray(mr)
+        mat.occlusionTexture = mat.metallicRoughnessTexture
+        print(f'[bake] ambient occlusion: mean {float(aov.mean()):.2f}, under 0.5 on {float((aov < 0.5).mean()):.1%} of the '
+              f'vertices ({time.time() - ta:.0f} s)', flush=True)
     scene = trimesh.Scene()
     scene.add_geometry(glb, geom_name='surface')
     counts = {'surface': len(glb.faces)}

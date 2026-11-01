@@ -844,8 +844,30 @@ def main():
         rails_ply = P('final_rails.ply') if os.path.exists(P('final_rails.ply')) else 'none'
         t0 = lod_levels()[0][1]
         run([PY, *M('bake'), P('raw.pt'), reduced(0, t0) if t0 else P('final.ply'), P('lod0.glb'), str(a.tex), rails_ply, '0'], log,
-            env=dict({'MIRROR': str(mirror()), 'MPU': str(mpu()), 'NORMAL_HIGH': P('smooth.ply')},
-                     **lines_env(), **tex_env(), **shape_env()))
+            env=dict({'MIRROR': str(mirror()), 'MPU': str(mpu()), 'NORMAL_HIGH': P('smooth.ply'),
+                      'TEX_RECORD': P('texture_parts.json')}, **lines_env(), **tex_env(), **shape_env()))
+        corrections()
+
+    def corrections():
+        """How far each stage moved the drawings to fit its own reading (11-01 user: every stage that reads the pictures
+        through a camera — the rig, or a model's own — must read them alike; the moves pile up). With the drawings' projection
+        the rig's, each is near none; large and of different directions per view, the projection does not fit. A record."""
+        cc = {}
+        if os.path.exists(P('texture_parts.json')):
+            tv = json.load(open(P('texture_parts.json'))).get('views', {})
+            cc['texture_align'] = {k: dict(v.get('align', {}), read_off_the_object=v.get('read_off_the_object')) for k, v in tv.items()}
+        sp = {}
+        for f in sorted(glob.glob(P('splat/view*.json'))):
+            j_ = json.load(open(f))
+            sp[os.path.basename(f)[:-5] + '.png'] = {k: j_.get(k) for k in ('iou', 'az', 'el', 'roll')}
+        if sp:
+            cc['3dgs_camera'] = sp                          # (TripoSplat's own camera as its outline tells it)
+        if os.path.exists(P('integrate/integrate.json')):
+            iv = json.load(open(P('integrate/integrate.json'))).get('views', {})
+            cc['depth_fit_share'] = {v: {k: x.get('fit_share') for k, x in d.items()} for v, d in iv.items()}
+        if os.path.exists(P(rec.get('views_dir', 'views') + '/pitch_fit.json')):
+            cc['pitch'] = json.load(open(P(rec.get('views_dir', 'views') + '/pitch_fit.json')))
+        rec['camera_corrections'] = cc
 
     def shape_env():
         # stage 6's moves for the colour volume to follow (bake.py follow; shape.pt's `source`)
