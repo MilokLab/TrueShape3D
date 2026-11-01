@@ -402,9 +402,16 @@ def main():
         newV[sel] = Vt[sel] * (1 - w[:, None]) + target * w[:, None]
         moved |= sel
     rm = moved.cpu().numpy()
+    Vp, n_back = newV.cpu().numpy().astype(np.float64), 0
+    if rm.any():
+        # (11-02: the pulls came after post_mesh's checks, none after them — the master could cross itself here) the
+        # post-process's rule: the vertices of a face the pull makes cross another put back where they were
+        from image_to_3d.mesh.post_mesh import uncrossed
+        Vp, n_back = uncrossed(V, Vp, F, vox)
+        rm = np.any(Vp != V, axis=1)                  # (the ones still moved)
     if mesh_in == mesh_out:
         os.replace(mesh_in, mesh_in[:-4] + '_gen.ply')
-    out_m = trimesh.Trimesh(newV.cpu().numpy(), F, process=False)
+    out_m = trimesh.Trimesh(Vp, F, process=False)
     # (10-15, the stage-5 dashes) small loose pieces of the mesh lying along a line now rebuilt as a tube are the
     # generator's broken copy of it — dropped (stage 5 left them: until the tube exists they still cover the drawing)
     dashes = 0
@@ -446,7 +453,7 @@ def main():
         trimesh.util.concatenate(parts).export(out)
     elif os.path.exists(out):
         os.remove(out)
-    json.dump(dict(lines=lines, thinned_vertices=int(rm.sum()), dash_pieces_dropped=dashes, mpu=mpu), open(os.path.join(run, 'lines.json'), 'w'), indent=0)
+    json.dump(dict(lines=lines, thinned_vertices=int(rm.sum()), put_back_from_crossing=n_back, dash_pieces_dropped=dashes, mpu=mpu), open(os.path.join(run, 'lines.json'), 'w'), indent=0)
     rs = [L['r'] * mpu * 1000 for L in lines]
     print(f'[lines] {len(lines)} lines kept (radius {np.min(rs) if rs else 0:.1f}–{np.max(rs) if rs else 0:.1f} mm), '
           f'{int(rm.sum()):,} vertices of the generated copies drawn in to it, {dashes} dash pieces along them dropped → {out}', flush=True)

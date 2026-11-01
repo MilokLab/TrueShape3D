@@ -10,7 +10,8 @@ shading) and wipe thin parts as noise. So the mesh is turned into a solid first:
   1 unsigned distance from the points of a voxel grid over the model's box (GPU BVH) — a voxel within `thickness`
     voxels of the surface is solid: every sheet becomes a slab at least one voxel thick, the two skins one slab
   2 enclosed cavities filled (binary fill holes): a closed hull becomes solid; and (SOLID_FILL=close, default) the
-    slab's own gaps closed by SOLID_CLOSE voxels first, so a hollow body whose skin has small gaps is filled too
+    inside a closing by SOLID_CLOSE voxels encloses filled too (its bridges not kept — 11-02: they joined separate
+    parts; it does not close a hole through a thin skin); filled again after the thicker slab and the diagonal fix
   3 (SOLID_EXTRACT=dc, default since 10-28) dual contouring (dual_contour): the topology from the slab SOLID_LEVEL
     voxels thick, each cell's vertex where the generator's own planes, offset by the thickness, meet — its straight
     edges and corners kept (10-28 user: marching cubes cut each of them across, the generator's fine stair grew to a
@@ -383,10 +384,17 @@ def main():
         # pick of five on the green owl: "much cleaner" than the skin alone). Tried and dropped the same day: inside by
         # ray parity (the generator's inner partitions flipped it — a rough mass grew past the skin) and carving the
         # solid by the drawings' visual hull (a hollow shell carved is cut away). SOLID_FILL=none: the skin alone
-        ins = ndimage.binary_fill_holes(ndimage.binary_closing(solid, iterations=int(os.environ.get('SOLID_CLOSE', '3'))))
+        # (11-02 check, synthetic grids: the closing bridges the space BETWEEN two surfaces — two separate plates up to
+        # ~7 voxels apart (~6 at 45°) became one solid — but not a hole THROUGH a thin skin: a ball fits on either side
+        # of it, a hole 1 voxel in radius stayed open at 1, 2, 3 and 5 iterations. So only the inside it encloses is
+        # filled, not its bridges: two parts near each other stay two. SOLID_BRIDGE=1: the bridges kept, as before)
+        cl = ndimage.binary_closing(solid, iterations=int(os.environ.get('SOLID_CLOSE', '3')))
+        ins = ndimage.binary_fill_holes(cl)
+        if os.environ.get('SOLID_BRIDGE', '0') != '1':
+            ins &= ~cl
         n_fill = int((ins & ~filled).sum())
         filled |= ins
-        print(f'[solidify] the skin gaps closed and filled: +{n_fill:,} voxels ({time.time() - t2:.0f} s)', flush=True)
+        print(f'[solidify] the skin\'s inside filled: +{n_fill:,} voxels ({time.time() - t2:.0f} s)', flush=True)
     # the distance itself, offset by the slab half-thickness, is the field (negative inside): contouring it lands
     # between grid points where the surface really is — no stair steps (a 0/1 grid, even blurred, leaves them as
     # diagonal ribs, and QEM then sees no flat panel anywhere); filled cavities count as deep inside
@@ -398,11 +406,23 @@ def main():
         # (0.375 voxel) a sheet oblique to the grid lies between its points — a crossing on the wrong side, two planes
         # of one cell facing apart, the vertex pulled onto the sheet; the planes stay at the half-thickness
         lv = max(th, float(os.environ.get('SOLID_LEVEL', '1.25')))
-        g, n_wc = well_composed(filled | (dist < lv * h))
+        # (11-02: the Untitled glb's closed surface held 4 shells inside the body — cavities the thicker slab and the
+        # diagonal points sealed after the filling above; Blender's normals_make_consistent turned each outward, so the
+        # final mesh had faces inside it facing the wrong way and the analysis's volume +2.67 m³) the grid filled again
+        # after each change, until the diagonal fix adds nothing — no cavity is left to contour
+        g, n_wc, n_cav = filled | (dist < lv * h), 0, 0
+        for _ in range(4):
+            g_ = ndimage.binary_fill_holes(g)
+            n_cav += int((g_ & ~g).sum())
+            g, k_ = well_composed(g_)
+            n_wc += k_
+            if not k_:
+                break
         out_m = dual_contour(g, dist, lo, h, th, bvh, lv)
         out_m.export(out)
         print(f'[solidify] grid {n.tolist()} (voxel {h:.5f}), solid {solid.sum():,} → filled {filled.sum():,} voxels '
-              f'({t1 - t0:.0f} s distance); {n_wc:,} points added where the solid touched across a diagonal; dual '
+              f'({t1 - t0:.0f} s distance); {n_cav:,} voxels of cavities sealed by the slab filled; '
+              f'{n_wc:,} points added where the solid touched across a diagonal; dual '
               f'contouring {len(out_m.faces):,} faces, vertices held from crossing {DC_HELD}, watertight '
               f'{out_m.is_watertight} ({time.time() - t0:.0f} s) → {out}',
               flush=True)
