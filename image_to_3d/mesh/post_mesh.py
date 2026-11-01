@@ -75,6 +75,29 @@ def one_place_faces(F):
     return (F[:, 0] != F[:, 1]) & (F[:, 1] != F[:, 2]) & (F[:, 0] != F[:, 2])
 
 
+def apart_coincident(V, F, share=0.1):
+    """Vertices of different index on one place, each moved a share of the way to its own faces' mean centre → (V, n).
+    (11-01: CuMesh's non-manifold repair splits an edge's vertex into copies left on one place — by index a manifold,
+    by position, as a mesh check and Blender's merge by distance read it, not: the Untitled glb's hull kept one such
+    edge, Blender's merge made it 1 open and 3 non-manifold edges. 0.1 of the faces' reach is ~1e-4 of the unit cube
+    at our edges, above Blender's 1e-5 merge.)"""
+    V = np.array(V, np.float64)
+    F = np.asarray(F)
+    used = np.unique(F)
+    q = np.round(V[used] / max(float(np.ptp(V, 0).max()), 1e-12) * 1e7).astype(np.int64)
+    _, inv, cnt = np.unique(q, axis=0, return_inverse=True, return_counts=True)
+    dup = used[cnt[inv.ravel()] > 1]
+    if not len(dup):
+        return V, 0
+    C = V[F].mean(1)
+    acc = np.zeros_like(V)
+    n = np.zeros(len(V))
+    np.add.at(acc, F.ravel(), np.repeat(C, 3, axis=0))
+    np.add.at(n, F.ravel(), 1)
+    V[dup] += share * (acc[dup] / n[dup, None] - V[dup])
+    return V, int(len(dup))
+
+
 def drop_flat_shells(V, F, voxel):
     """Shells enclosing less than a voxel's volume taken out. The closing makes solids a voxel thick at least; the
     reductions leave two-face "pillows" — two triangles on the same three places, on their own vertices over the
@@ -94,6 +117,7 @@ def uncrossed(V0, V1, F, voxel):
     """V1 (a step's move of V0) with the vertices of faces it makes cross others put back where they were in V0 —
     the closing's rule (solidify.py: free unless its faces cross; the analysis's test). → (V, vertices put back)"""
     import cumesh
+    from image_to_3d.mesh.bvh import BVH
     from scipy.spatial import cKDTree
     from image_to_3d.output.shape_analysis import crossings
     V, F = np.array(V1, np.float64), np.asarray(F)
@@ -101,7 +125,7 @@ def uncrossed(V0, V1, F, voxel):
     edges = np.unique(np.sort(np.concatenate([F[:, [0, 1]], F[:, [1, 2]], F[:, [2, 0]]]), axis=1), axis=0, return_inverse=True)
     back, near = np.zeros(len(V), bool), None
     for _ in range(6):
-        _, bad = crossings(V, F, cumesh.cuBVH(torch.tensor(V, dtype=torch.float32, device='cuda'), Ft), near, edges)
+        _, bad = crossings(V, F, BVH(torch.tensor(V, dtype=torch.float32, device='cuda'), Ft), near, edges)
         vs = np.unique(F[sorted(bad)]) if bad else np.zeros(0, np.int64)
         vs = vs[~back[vs]]
         if not len(vs):
@@ -120,6 +144,7 @@ def untangled(V, F, voxel, rounds=12, max_voxels=3.0):
     them. Kept only when fewer faces cross after it (a LOD of 5,000 faces: its crossings are its own coarseness, and
     the moves made more). → (V, vertices moved, faces still crossing)"""
     import cumesh
+    from image_to_3d.mesh.bvh import BVH
     from scipy.spatial import cKDTree
     from image_to_3d.output.shape_analysis import crossings
     V, F = np.array(V, np.float64), np.asarray(F)
@@ -130,7 +155,7 @@ def untangled(V, F, voxel, rounds=12, max_voxels=3.0):
     deg = np.bincount(E.ravel(), minlength=len(V)).astype(np.float64)
     moved, near, bad, first = np.zeros(len(V), bool), None, set(), None
     for _ in range(rounds):
-        _, bad = crossings(V, F, cumesh.cuBVH(torch.tensor(V, dtype=torch.float32, device='cuda'), Ft), near, edges)
+        _, bad = crossings(V, F, BVH(torch.tensor(V, dtype=torch.float32, device='cuda'), Ft), near, edges)
         first = len(bad) if first is None else first
         if not bad:
             break
@@ -144,7 +169,7 @@ def untangled(V, F, voxel, rounds=12, max_voxels=3.0):
         moved[vs] = True
         near = np.nonzero(cKDTree(V[vs]).query(V[F].mean(1), distance_upper_bound=3 * voxel)[0] < np.inf)[0]
     if near is not None and bad:          # (the last count over the whole surface)
-        _, bad = crossings(V, F, cumesh.cuBVH(torch.tensor(V, dtype=torch.float32, device='cuda'), Ft), None, edges)
+        _, bad = crossings(V, F, BVH(torch.tensor(V, dtype=torch.float32, device='cuda'), Ft), None, edges)
     if len(bad) > first:
         return V0, 0, first
     return V, int(moved.sum()), len(bad)
@@ -161,13 +186,15 @@ def guard(src, out, voxel):
     V, F = np.asarray(m.vertices, np.float64), np.asarray(m.faces, np.int64)
     V, F, flat = drop_flat_shells(V, F, voxel)
     V, moved, left = untangled(V, F, voxel)
+    V, apart = apart_coincident(V, F)
     trimesh.Trimesh(V, F, process=False).export(out)
     # (counted as the use-case check counts — by position: 11-01, by index this one said 105 open edges where the
     # check of the same LOD said 0)
     from image_to_3d.output.asset_check import integrity
     it = integrity(V, F)
     rec = dict(faces=int(len(F)), open_edges=it['open_edges'], non_manifold_edges=it['non_manifold_edges'],
-               watertight=it['watertight'], crossing_faces=left, untangled=moved, flat_shells_dropped=flat)
+               watertight=it['watertight'], crossing_faces=left, untangled=moved, flat_shells_dropped=flat,
+               coincident_moved_apart=apart)
     json.dump(rec, open(out + '.json', 'w'), indent=1)
     print(f'[post_mesh] guard {os.path.basename(out)}: {json.dumps(rec)}', flush=True)
     return rec
@@ -175,6 +202,7 @@ def guard(src, out, voxel):
 
 def main():
     import cumesh
+    from image_to_3d.mesh.bvh import BVH
     if sys.argv[1] == '--guard':
         guard(sys.argv[2], sys.argv[3], float(sys.argv[4]))
         return
@@ -226,6 +254,11 @@ def main():
                             seconds=round(time.time() - t, 1))
     else:
         rec['adapt'] = dict(skipped=f'no {PMP} (setup/install.sh builds it)')
+    Vr, apart = apart_coincident(Vr, Fr)
+    from image_to_3d.output.asset_check import integrity
+    it = integrity(Vr, Fr)
+    rec['hull'] = dict(faces=int(len(Fr)), coincident_moved_apart=apart, open_edges=it['open_edges'],
+                       non_manifold_edges=it['non_manifold_edges'], watertight=it['watertight'])
     trimesh.Trimesh(Vr, Fr, process=False).export(os.path.join(out, 'hull.ply'))
     json.dump(rec, open(os.path.join(out, 'post_mesh.json'), 'w'), indent=1)
     print(f'[post_mesh] {json.dumps(rec)}', flush=True)

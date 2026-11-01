@@ -43,6 +43,8 @@ from PIL import Image
 from scipy import ndimage
 
 import cumesh  # noqa: E402
+
+from image_to_3d.mesh.bvh import BVH  # noqa: E402
 from image_to_3d.views import thin as T  # noqa: E402
 
 S = 1024
@@ -327,7 +329,7 @@ def main():
         views.append(View(vdir, fr, float(fr.get('camera_angle_x', meta['camera_angle_x'])), byfile[fr['file_path']], fitted))
     m = trimesh.load(mesh_in, process=False)
     V, F = np.asarray(m.vertices, np.float64), np.asarray(m.faces)
-    bvh = cumesh.cuBVH(torch.tensor(V, dtype=torch.float32, device='cuda'), torch.tensor(F, dtype=torch.int32, device='cuda'))
+    bvh = BVH(torch.tensor(V, dtype=torch.float32, device='cuda'), torch.tensor(F, dtype=torch.int32, device='cuda'))
     for A in views:
         A.set_cover(V)
     lines = []

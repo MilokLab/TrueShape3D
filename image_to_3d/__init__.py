@@ -72,12 +72,12 @@ def held(name, load):
 
 GROUPS = {
     'views': ['panels', 'mask', 'thin', 'prepare_views', 'view_depth'],
-    'camera': ['cameras', 'geo_cameras', 'geo_witness', 'verify', 'view_pitch', 'rig'],
+    'camera': ['cameras', 'geo_cameras', 'geo_witness', 'verify', 'view_pitch', 'rig', 'projection'],
     'structure': ['struct_stage', 'structure_map'],
     'generation': ['generate_mv', 'diag', 'decoder_chunks'],
     'parts': ['parts', 'part_split', 'relations'],
     'repair': ['candidates', 'repair_merge', 'stage6_shape', 'zoom_check'],
-    'mesh': ['solidify', 'simplify', 'post_mesh', 'surface_denoise', 'cull_hidden', 'cut_near', 'rails', 'lines'],
+    'mesh': ['solidify', 'simplify', 'post_mesh', 'surface_denoise', 'cull_hidden', 'cut_near', 'rails', 'lines', 'bvh'],
     'blender': ['blender_fix'],
     'output': ['bake', 'texture_color', 'review_render', 'review_stages', 'shape_analysis', 'asset_check', 'import_volume',
                'texture_parts'],

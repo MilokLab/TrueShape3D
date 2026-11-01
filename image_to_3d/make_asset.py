@@ -62,7 +62,7 @@ GEO_PY = paths.GEO_PY       # VGGT / MapAnything (geo_cameras.py)
 # between needs the colour volume, so moving it changes no shape
 # the evidence flow (10-26, docs/OVERVIEW.md): generate → splat → integrate → regen, the integration the one decision
 # (10-27: the stage 2–6 path before it — stage4 and its acceptance by score — taken out)
-STEPS = ['panels', 'views', 'cameras', 'witness', 'struct', 'generate', 'splat', 'integrate', 'regen', 'parts', 'relations',
+STEPS = ['panels', 'views', 'cameras', 'witness', 'struct', 'generate', 'project', 'splat', 'integrate', 'regen', 'parts', 'relations',
          'repair', 'shape', 'solidify', 'rails', 'qem', 'tubes', 'lines', 'sheet', 'analysis', 'texture', 'bake', 'lod']
 # an imported glb's steps (--imported, 11-01): no sheet, no views — its shape closed and reduced, its own colours baked
 IMPORT_STEPS = ['solidify', 'rails', 'qem', 'tubes', 'analysis', 'texture', 'bake', 'lod']
@@ -292,7 +292,7 @@ def blender(args, log):
 # s6's shape and parts (the colour follows stage 6; the shape analysis reads the parts), integrate/ (the texture is fused
 # with its weights), the thin lines and railings.
 # A run started again from an earlier step makes them anew. POST_CLEAN=0: all kept
-CLEAN_DIRS = ['s0', 's1', 's3', 'g2', 'g2s3', 's5', 's5d', 's5x', 'splat', 'witness', 'mask_cache', 'qem_probes',
+CLEAN_DIRS = ['s0', 's1', 's3', 'g2', 'g2s3', 's5', 's5d', 's5x', 'splat', 'witness', 'witness_proj', 'mask_cache', 'qem_probes',
               'gen_generate', 'gen_tex', 'views_geo']
 CLEAN_FILES = ['dense.ply', 'dense_nr.ply', 'qem.ply', 'hull.ply', 'final_gen.ply', 'final.blend', 'lod1.blend', 'lod2.blend',
                'lod1.ply', 'lod2.ply', 'proxy.ply', 'proxy_cull.ply', 'proxy_nr.ply', 'proxy_nr_removed.ply', 'post_mesh.json']
@@ -584,6 +584,31 @@ def main():
     def VD():
         return P(rec.get('views_dir', 'views'))
 
+    def WD():
+        # (11-01) the depth witnesses on the views as the steps after 'project' read them — redrawn with the views
+        return P(rec.get('witness_dir', 'witness'))
+
+    def project():
+        """The drawn views' own projection judged by the first shape; when clearly a narrow one (orthographic
+        drawings), the views and the depth witnesses' maps redrawn for the rig by the first shape's depth — every
+        later step reads those (camera/projection.py; 11-01 user)."""
+        src = rec.get('views_drawn') if rec.get('views_dir') == 'views_proj' else rec.get('views_dir', 'views')
+        rec['views_drawn'] = src
+        rec['views_dir'] = src
+        rec.pop('witness_dir', None)
+        # ('-': the witnesses not moved with the pictures — estimated again on the redrawn ones below. 11-01, the
+        # wrecking ball's four views, the witnesses' fit share to the first shape, mean over views: as drawn VGGT 0.862,
+        # MapAnything 0.784, DA3 0.865, MoGe-2 0.875; their maps moved 0.810 / 0.695 / 0.808 / 0.837; estimated again
+        # 0.855 / 0.738 / 0.857 / 0.876 — and 3DGS 0.744 → 0.784 on the redrawn views. ~3 min more.)
+        run([PY, *M('projection'), P(src), P('s1/raw.pt'), '-', o], log)
+        pj = json.load(open(P('projection.json')))
+        rec['projection'] = {k: pj.get(k) for k in ('verdict_deg', 'why', 'redrawn', 'spread', 'outline_iou_vs_first_shape') if k in pj}
+        if pj.get('redrawn'):
+            rec['views_dir'] = 'views_proj'
+            rec['witness_dir'] = 'witness_proj'
+            shutil.rmtree(P('witness_proj'), ignore_errors=True)
+            witness(P('witness_proj'))
+
     def struct():
         """Stage S: the views' structures matched and laid on the shared axes (struct_stage.py) — before generating."""
         run([PY, *M('struct_stage'), VD(), P('witness'), P('s0')], log)
@@ -596,10 +621,11 @@ def main():
         run([PY, *M('part_split'), os.path.join(d, 'raw.pt'), os.path.join(d, 'feat.npz'), VD(), d, P('sam3_parts.npz')],
             log, env={'HF_HUB_OFFLINE': '1'})
 
-    def witness():
+    def witness(w=None):
         """Stage 3's depth witnesses on the drawn views (CPU for VGGT — one view at a time; the others on the GPU,
-        one model at a time): VGGT-1B-Commercial, MapAnything, DA3, MoGe-2 (10-26: DA3 mono out)."""
-        w = P('witness')
+        one model at a time): VGGT-1B-Commercial, MapAnything, DA3, MoGe-2 (10-26: DA3 mono out). w: their folder
+        (the 'project' step's redrawn views: witness_proj)."""
+        w = w or P('witness')
         os.makedirs(os.path.join(w, 'single'), exist_ok=True)
         todo_ = [f for f in json.load(open(os.path.join(VD(), 'views.json')))['real']
                  if not os.path.exists(os.path.join(w, 'single', f[:-4] + '_geo.npz'))]
@@ -651,7 +677,7 @@ def main():
     def integrate():
         """The one decision: each view's patch against the first pass in that view's camera, weighed
         once into the structure and the weights the second pass takes (evidence/integrate.py)."""
-        run([PY, *M('integrate'), VD(), P('splat'), P('witness'), P('s1/raw.pt'), P('integrate'), P('s0/s_fuse.npz')], log)
+        run([PY, *M('integrate'), VD(), P('splat'), WD(), P('s1/raw.pt'), P('integrate'), P('s0/s_fuse.npz')], log)
         rec['integrate'] = {k: v for k, v in json.load(open(P('integrate/integrate.json'))).items() if k != 'views'}
 
     def regen():
@@ -677,7 +703,7 @@ def main():
         """Relations against the drawn views (witness votes, parts re-organised, place checks, frame and
         body line)."""
         d = rec.get('regen_used', 's1')
-        run([PY, *M('relations'), P(d), VD(), P('witness'), P('sam3_parts.npz'), P('g2s3' if d == 'g2' else 's3')], log,
+        run([PY, *M('relations'), P(d), VD(), WD(), P('sam3_parts.npz'), P('g2s3' if d == 'g2' else 's3')], log,
             env={'REL_STRUCT': P('s0/structure.json')})
 
     def texture():
@@ -867,6 +893,10 @@ def main():
             cc['depth_fit_share'] = {v: {k: x.get('fit_share') for k, x in d.items()} for v, d in iv.items()}
         if os.path.exists(P(rec.get('views_dir', 'views') + '/pitch_fit.json')):
             cc['pitch'] = json.load(open(P(rec.get('views_dir', 'views') + '/pitch_fit.json')))
+        if os.path.exists(P('projection.json')):
+            # (11-01) the drawings' own projection by the first shape and whether the views were redrawn for the rig
+            pj = json.load(open(P('projection.json')))
+            cc['projection'] = {k: pj.get(k) for k in ('verdict_deg', 'why', 'redrawn', 'outline_iou_vs_first_shape') if k in pj}
         rec['camera_corrections'] = cc
 
     def shape_env():
@@ -959,6 +989,10 @@ def main():
         scene.export(P('shape.glb'))
 
     for name in STEPS:
+        if rec.get('views_dir') == 'views_proj' and STEPS.index(name) < STEPS.index('project') and name in todo:
+            # (a rerun from before 'project': those steps read the views as drawn)
+            rec['views_dir'] = rec.get('views_drawn', 'views_fit')
+            rec.pop('witness_dir', None)
         step(name, locals()[name])
         if a.until and name == a.until:
             json.dump(rec, open(rec_path, 'w'), indent=1, ensure_ascii=False)

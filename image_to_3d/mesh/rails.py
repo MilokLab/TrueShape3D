@@ -36,6 +36,7 @@ import numpy as np
 import torch
 import trimesh
 import cumesh
+from image_to_3d.mesh.bvh import BVH
 from scipy.sparse import coo_matrix
 from scipy.sparse.csgraph import connected_components
 
@@ -221,7 +222,7 @@ def main():
     f = torch.tensor(F, dtype=torch.int32, device='cuda')
     c = torch.tensor(np.asarray(m.triangles_center), dtype=torch.float32, device='cuda')
     n = torch.tensor(np.asarray(m.face_normals), dtype=torch.float32, device='cuda')
-    bvh0 = cumesh.cuBVH(v, f)
+    bvh0 = BVH(v, f)
     if solid:
         _, fid, t = bvh0.ray_trace(c - n * 1e-5, -n)
         t = torch.where(fid >= 0, t, torch.full_like(t, 9.0)).cpu().numpy()
@@ -230,12 +231,12 @@ def main():
         t = thickness(bvh0, c, n)
         thin = t < THIN
     print(f'[rails] thin (tube) faces: {thin.sum():,} of {len(F):,}', flush=True)
-    dist, _, _ = cumesh.cuBVH(v, torch.tensor(F[~thin], dtype=torch.int32, device='cuda')).unsigned_distance(c, return_uvw=True)
+    dist, _, _ = BVH(v, torch.tensor(F[~thin], dtype=torch.int32, device='cuda')).unsigned_distance(c, return_uvw=True)
     free = thin & (dist.cpu().numpy() > (m2u(0.06) if solid else FREE))
     adj = m.face_adjacency
     at = adj[thin[adj[:, 0]] & thin[adj[:, 1]]]
     _, tlab = connected_components(coo_matrix((np.ones(len(at)), (at[:, 0], at[:, 1])), shape=(len(F), len(F))), directed=False)
-    bvh_all = cumesh.cuBVH(v, f)
+    bvh_all = BVH(v, f)
     area = m.area_faces
     ctr_xz = V[:, [0, 2]].mean(0)
     rail = np.zeros(len(F), bool)

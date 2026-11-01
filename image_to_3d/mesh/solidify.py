@@ -32,6 +32,7 @@ import numpy as np
 import torch
 import trimesh
 import cumesh
+from image_to_3d.mesh.bvh import BVH
 from PIL import Image
 from scipy import ndimage
 from scipy.sparse import coo_matrix
@@ -313,7 +314,7 @@ def dual_contour(inside, dist, lo, h, th, bvh, lv=None):
     near = None                                       # (after the first pass only the faces near what moved are cast)
     edges = np.unique(np.sort(np.concatenate([F[:, [0, 1]], F[:, [1, 2]], F[:, [2, 0]]]), axis=1), axis=0, return_inverse=True)
     for _ in range(6):
-        _, bad = crossings(Xv, F, cumesh.cuBVH(torch.tensor(Xv, dtype=torch.float32, device='cuda'), Ft), near, edges)
+        _, bad = crossings(Xv, F, BVH(torch.tensor(Xv, dtype=torch.float32, device='cuda'), Ft), near, edges)
         vs = np.unique(F[sorted(bad)]) if bad else np.zeros(0, np.int64)
         vs = vs[held[vs] < 2]
         if not len(vs):
@@ -359,7 +360,7 @@ def main():
     global BVH_V, BVH_F
     BVH_V = torch.tensor(V, dtype=torch.float32, device='cuda')
     BVH_F = torch.tensor(np.asarray(m.faces), dtype=torch.int32, device='cuda')
-    bvh = cumesh.cuBVH(BVH_V, BVH_F)
+    bvh = BVH(BVH_V, BVH_F)
     dist = np.zeros(n, np.float32)
     xs = torch.arange(n[1], device='cuda', dtype=torch.float32)
     zs = torch.arange(n[2], device='cuda', dtype=torch.float32)

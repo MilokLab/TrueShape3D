@@ -107,11 +107,12 @@ def ambient_occlusion(V, F, N, rays=32, radius=0.015, chunk=1 << 21):
     shut; at 0.015 0.7–0.9) — 1 open, 0 shut (11-01 user, with the cast shadows taken out of the base colour the engine's
     ambient occlusion is what darkens the gaps and insides)."""
     import cumesh
+    from image_to_3d.mesh.bvh import BVH
     V = np.asarray(V, np.float64)
     N = np.asarray(N, np.float64)
     N = N / np.maximum(np.linalg.norm(N, axis=1, keepdims=True), 1e-12)
     size = float(np.ptp(V, 0).max())
-    bvh = cumesh.cuBVH(torch.tensor(V, dtype=torch.float32, device='cuda'), torch.tensor(np.asarray(F), dtype=torch.int32, device='cuda'))
+    bvh = BVH(torch.tensor(V, dtype=torch.float32, device='cuda'), torch.tensor(np.asarray(F), dtype=torch.int32, device='cuda'))
     k = np.arange(rays) + 0.5                                   # (cosine-weighted Fibonacci directions about +z)
     r_, th = np.sqrt(k / rays), np.pi * (1 + 5 ** 0.5) * k
     D = np.stack([r_ * np.cos(th), r_ * np.sin(th), np.sqrt(1 - r_ ** 2)], 1)

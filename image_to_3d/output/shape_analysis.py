@@ -131,7 +131,7 @@ def crossings(V, F, bvh, faces=None, edges=None):
     """Self-intersections: each edge cast from one end toward the other, its origin lifted off the surface by 1 % of
     its length along its two faces' mean normal (on the surface the ray only grazes its own faces), once outward and
     once inward; a hit short of the edge's length is a crossing when the edge's ends lie on opposite sides of the
-    hit face's plane and the face holds neither end. bvh: cumesh.cuBVH of (V, F); faces (indices): only their edges
+    hit face's plane and the face holds neither end. bvh: image_to_3d.mesh.bvh.BVH of (V, F); faces (indices): only their edges
     cast — against every face; edges: (unique edges, each face edge's index into them), when called again on one F.
     → (the number of edges crossing a face, the set of faces crossing or crossed) — the analysis's count; solidify.py
     holds the closing's vertices by it (11-01)"""
@@ -204,9 +204,10 @@ def main():
     out_dir = os.path.join(job, 'analysis')
     os.makedirs(out_dir, exist_ok=True)
     import cumesh
+    from image_to_3d.mesh.bvh import BVH
     Vt = torch.tensor(V, dtype=torch.float32, device='cuda')
     Ft = torch.tensor(F, dtype=torch.int32, device='cuda')
-    bvh = cumesh.cuBVH(Vt, Ft)
+    bvh = BVH(Vt, Ft)
     res = dict(job=os.path.abspath(job), units='metres, the delivered glb frame (Y up)', metres_per_unit=mpu,
                density_kg_m3=density, faces=int(len(F)), vertices=int(len(V)))
 

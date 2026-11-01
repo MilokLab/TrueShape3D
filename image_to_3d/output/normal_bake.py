@@ -67,6 +67,7 @@ def bake(V, F, UV, N, HV, HF, H, W, chunk=1 << 21):
     """The normal map (uint8 [H, W, 3], rows as the texture image) of the low mesh (V, F, UV, N) from the dense one
     (HV, HF), both in the same frame; and the share of covered texels that took the flat value."""
     import cumesh
+    from image_to_3d.mesh.bvh import BVH
     import trimesh
     from image_to_3d.output import texture_color as TC
     dr, rast, ft = TC._uv_raster(UV, F, H, W)
@@ -86,7 +87,7 @@ def bake(V, F, UV, N, HV, HF, H, W, chunk=1 << 21):
     if rr > 0:
         HN = round_normals(np.asarray(HV), HN, rr)
     HFt = torch.tensor(np.asarray(HF), dtype=torch.int64, device='cuda')
-    bvh = cumesh.cuBVH(torch.tensor(np.asarray(HV), dtype=torch.float32, device='cuda'),
+    bvh = BVH(torch.tensor(np.asarray(HV), dtype=torch.float32, device='cuda'),
                        torch.tensor(np.asarray(HF), dtype=torch.int32, device='cuda'))
     out = torch.zeros(len(p), 3, device='cuda')
     flat = torch.zeros(len(p), dtype=torch.bool, device='cuda')

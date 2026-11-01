@@ -326,8 +326,9 @@ def shadows(W, F, cen, nw_v, seen_v, light_w, eps):
     shadows (3-1; a shade by the normal is the diffuse fit's). nw_v [nV, nF, 3] the faces' normals towards each camera
     (world), light_w [nV] the light's world direction or None. → [nV] bool [nF]"""
     import cumesh
+    from image_to_3d.mesh.bvh import BVH
     import torch
-    bvh = cumesh.cuBVH(torch.tensor(W, dtype=torch.float32, device='cuda'), torch.tensor(F, dtype=torch.int32, device='cuda'))
+    bvh = BVH(torch.tensor(W, dtype=torch.float32, device='cuda'), torch.tensor(F, dtype=torch.int32, device='cuda'))
     out = []
     for nw, seen, L in zip(nw_v, seen_v, light_w):
         m = np.zeros(len(F), bool)

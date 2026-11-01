@@ -279,12 +279,13 @@ def main():
             return np.ones(len(fs), bool)
         import torch
         import cumesh
+        from image_to_3d.mesh.bvh import BVH
         tri = V[F[fs]]
         nn_ = np.cross(tri[:, 1] - tri[:, 0], tri[:, 2] - tri[:, 0])
         nn_ /= np.maximum(np.linalg.norm(nn_, axis=1, keepdims=True), 1e-12)
         skin = float(os.environ.get('ST_SKIN', '0.002'))
         o = torch.tensor(tri.mean(1) - nn_ * skin, dtype=torch.float32, device='cuda')
-        bvh = cumesh.cuBVH(torch.tensor(V, dtype=torch.float32, device='cuda'), torch.tensor(F, dtype=torch.int32, device='cuda'))
+        bvh = BVH(torch.tensor(V, dtype=torch.float32, device='cuda'), torch.tensor(F, dtype=torch.int32, device='cuda'))
         depth = bvh.ray_trace(o, torch.tensor(-nn_, dtype=torch.float32, device='cuda'))[2].cpu().numpy()
         del bvh
         torch.cuda.empty_cache()

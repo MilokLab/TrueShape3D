@@ -38,7 +38,7 @@ STATE = os.path.join(JOBS, 'jobs.json')
 os.makedirs(JOBS, exist_ok=True)
 LOCK = threading.Lock()
 RUNNING = {}                      # job id → Popen of its make_asset run
-STEPS = ['panels', 'views', 'cameras', 'witness', 'struct', 'generate', 'splat', 'integrate', 'regen', 'parts', 'relations',
+STEPS = ['panels', 'views', 'cameras', 'witness', 'struct', 'generate', 'project', 'splat', 'integrate', 'regen', 'parts', 'relations',
          'repair', 'shape', 'solidify', 'rails', 'qem', 'tubes', 'lines', 'sheet', 'analysis', 'texture', 'bake', 'lod']   # (make_asset's order)
 # (the shape part runs through the shape analysis — 10-25 user: it is part of the run; 'analysis' alone: older jobs' part)
 PARTS = {'shape': STEPS[:STEPS.index('analysis') + 1], 'texture': STEPS[STEPS.index('texture'):], 'analysis': ['analysis']}
@@ -58,6 +58,8 @@ DIAG_MAX = 3_000_000
 SWITCHES = {
     'lines': (True, 'arg --lines'), 'mirror': (True, 'arg --mirror'), 'rails': (False, 'arg --rails'), 'lod2': (False, 'flag --lod2'),
     'sam3_batch': (True, 'env SAM3_BATCH=2 (off: 1)'),
+    # (11-01 user) the drawn views' projection judged by the first shape, redrawn for the rig when clearly orthographic
+    'proj': (True, 'env PROJ=1 (off: 0 — judged only)'),
     'hf_online': (False, 'env HF_ONLINE'),
     # (10-29 user: the texture trials, each to be tried in the page — all off: the bake as before)
     # (11-01 user) the texture per region of the 3D shape — the default; off: the projection as before (regions wins)
@@ -303,6 +305,7 @@ def command(j):
         cmd += ['--until', 'analysis']
     # the texture's colours: make_asset's one texture line (projection registered + blended, then matched) — no choice (10-18)
     env = {'TIME_DETAIL': '1', 'SAM3_BATCH': '2' if sw.get('sam3_batch', True) else '1'}
+    env['PROJ'] = '1' if sw.get('proj', True) else '0'
     env['TEX_MODE'] = 'regions' if sw.get('tex_regions') else 'parts' if sw.get('tex_parts', True) else 'project'
     if sw.get('tex_snap'):
         env['TEX_SNAP'] = '1'
@@ -841,7 +844,7 @@ label.sw{display:flex;gap:8px;align-items:flex-start;padding:5px 0;border-bottom
 </section>
 <script>
 const $=s=>document.querySelector(s),$$=s=>[...document.querySelectorAll(s)];
-const KO={analysis:'형상 분석',panels:'판별',views:'입력 준비',cameras:'카메라',witness:'깊이 증인',struct:'구조',generate:'1차 생성',splat:'3DGS 근거',integrate:'4단계 통합',regen:'4단계 재생성',parts:'부품',relations:'관계',
+const KO={analysis:'형상 분석',panels:'판별',views:'입력 준비',cameras:'카메라',witness:'깊이 증인',struct:'구조',generate:'1차 생성',project:'그림 투영',splat:'3DGS 근거',integrate:'4단계 통합',regen:'4단계 재생성',parts:'부품',relations:'관계',
  texture:'텍스처',repair:'5단계',shape:'6단계',solidify:'닫힌 표면',rails:'난간',qem:'면 줄이기',tubes:'관',lines:'가는 선',bake:'굽기',lod:'LOD',sheet:'요약'};
 const STATUS={check:'시점 확인 대기',queued:'대기',running:'실행 중',done:'완료',failed:'실패',cancelled:'취소'};
 const PART={shape:'형상',texture:'텍스처'};
@@ -854,7 +857,7 @@ function buttons(j){$('#go').disabled=j.imported?['queued','running'].includes(j
 const ROLE={front:'정면',side:'측면',rear:'후면',side_mirror:'대칭 측면',top:'평면도',off:'(없음)'};
 const SW={lines:['가는 선 복원','와이어·지지대를 실제 굵기로'],
  mirror:['좌우 대칭','6단계가 없을 때 상자 대칭'],rails:['곧은 난간','선박용'],lod2:['LOD2 만들기','8 %, 1024 텍스처'],
- sam3_batch:['SAM 3 묶음 질의','2개씩 (끄면 1개씩, 조금 느림)'],hf_online:['모델 내려받기 허용','새 PC 첫 실행'],
+ sam3_batch:['SAM 3 묶음 질의','2개씩 (끄면 1개씩, 조금 느림)'],proj:['그림 투영 보정','정사영 도면이 분명하면 1차 형상 깊이로 20° 리그에 맞춰 다시 그림 (끄면 판정만)'],hf_online:['모델 내려받기 허용','새 PC 첫 실행'],
  tex_parts:['텍스처: 부품 단위 칠하기','기본 — 3D 부품마다 여러 시점의 관측 색을 묶어, 영역마다 한 색·거칠기·금속성으로 칠함(가는 부재는 가까운 물체 픽셀을 읽음). 끄면 기존 붙이기, 영역 투표를 켜면 그쪽'],tex_regions:['텍스처: 영역 투표 방식','시험 — 영역별 여러 시점 투표로 다시 칠하기 (끄면 기존 붙이기)'],tex_snap:['텍스처: 팔레트 색으로 맞추기','시험 — 영역 투표 방식에서 색을 팔레트로 고정'],
  tex_gs:['텍스처: 3DGS 보조','영역 투표 방식에서 증거가 한 시점뿐인 영역만 다른 시점 3DGS 참고'],tex_repaint:['텍스처: 팔레트 다시 칠하기(T1·T1b)','시험 — 기존 붙이기 방식 위에 팔레트·패널 다수결'],
  normal_round:['모서리 음영 마감','노멀 맵에서 모서리를 약 1칸 둥글게'],

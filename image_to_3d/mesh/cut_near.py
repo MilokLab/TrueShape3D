@@ -13,13 +13,14 @@ import numpy as np
 import torch
 import trimesh
 import cumesh
+from image_to_3d.mesh.bvh import BVH
 
 src, near, out = sys.argv[1:4]
 dist = float(sys.argv[4]) if len(sys.argv) > 4 else 0.002
 t0 = time.time()
 m = trimesh.load(src, process=False)
 r = trimesh.load(near, process=False)
-bvh = cumesh.cuBVH(torch.tensor(r.vertices, dtype=torch.float32, device='cuda'), torch.tensor(r.faces, dtype=torch.int32, device='cuda'))
+bvh = BVH(torch.tensor(r.vertices, dtype=torch.float32, device='cuda'), torch.tensor(r.faces, dtype=torch.int32, device='cuda'))
 c = torch.tensor(m.triangles_center, dtype=torch.float32, device='cuda')
 d = torch.cat([bvh.unsigned_distance(c[i:i + 2000000], return_uvw=True)[0] for i in range(0, len(c), 2000000)]).cpu().numpy()
 cut = d < dist
