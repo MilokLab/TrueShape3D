@@ -146,7 +146,12 @@ def votes(d_src, valid, dep, mv, pm, c2w, fov, tol):
     # the biplane's thin rods after stage 4)
     thick = ndimage.distance_transform_edt(inside) >= EV_THIN
     should = inside & thick & (~mv | (dep > d_src + tol))
+    # (11-01) and "seen through" likewise only where the opening is wider than a line: the 3DGS face patch is speckled
+    # with pinholes onto the splats' far side (the wrecking ball: 9 105 px of the front, its depth 0.24 behind ours at
+    # the median) — scattered over a cell's footprint they passed MIN_PX and removed the ball's skin cells
     empty = inside & mv & (dep < d_src - tol)
+    core = ndimage.distance_transform_edt(empty) >= EV_THIN
+    empty &= ndimage.distance_transform_edt(~core) < EV_THIN
     out = {}
     for name, m in (('agree', agree), ('present', should)):
         vy, vx = np.nonzero(m)

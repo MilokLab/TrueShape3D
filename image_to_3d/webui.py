@@ -9,7 +9,8 @@ usage: runtime/envs/main/bin/python -m image_to_3d.webui [port, default 8765] �
        (setup/webui.sh starts it; setup/webui.cmd does the same from Windows and opens the browser)
 Standard library only (the 3D viewer is Google's <model-viewer>, loaded by the browser). Jobs live in jobs/<job>/ at
 the project root; when one ends its lod0/lod1.glb, summary.png, panels.png and make_asset.json are copied to the
-save folder (a Linux path, or under WSL a Windows path such as D:\\assets) under <name>_<job time>/.
+save folder (a Linux path, or under WSL a Windows path such as D:\\assets) under <name>_<job time>/, with the run's
+records (json, logs, stage pictures) under its diag/.
 
 Jobs run one at a time (the generator takes the GPU). Memory (10-15 user: it seemed to pile up across queued jobs):
 each job runs in its own process group — every process it started is ended with it (os.killpg, never pkill -f) —
@@ -44,6 +45,11 @@ PARTS = {'shape': STEPS[:STEPS.index('analysis') + 1], 'texture': STEPS[STEPS.in
 ANALYSIS = ('analysis.json', 'parts.glb', 'thickness.glb', 'seen.glb', 'boundary.glb', 'difference.glb', 'convex.glb',
             'volume.glb', 'mass.glb', 'com.glb')   # (shape_analysis.py's outputs)
 ROLES = ('front', 'side', 'rear', 'side_mirror', 'top')
+# the job's small records copied beside the asset under diag/ (11-01 user: a job folder is ~760 MB, not kept after a
+# test): every json, log and picture of a stage — its decisions, the sheet, the views, the evidence pictures (≈ 14 MB)
+DIAG_EXT = ('.json', '.log', '.png', '.out', '.txt')
+DIAG_SKIP = ('depth_cache', 'mask_cache', 'inputs')
+DIAG_MAX = 3_000_000
 # the optional switches (settings tab): name → (default, what it sets). (10-27 user: what the pipeline always does is no
 # switch — stages 2–6, the plan view (its box on or off is the choice), the hull fusion, the pitch, the structure stage's
 # camera, the material map, the memory clean-up and the time lines always on; the GPU pre-reduction, the
@@ -335,6 +341,15 @@ def finish(j, rc, jd):
             for f in ('analysis.json', 'convex.glb'):
                 if os.path.exists(os.path.join(jd, 'analysis', f)):
                     shutil.copy2(os.path.join(jd, 'analysis', f), dst)
+            # the run's records (DIAG_EXT): where it went wrong can be read without the job folder
+            for root, dirs, files in os.walk(jd):
+                dirs[:] = [d for d in dirs if d not in DIAG_SKIP]
+                for f in files:
+                    src = os.path.join(root, f)
+                    if f.endswith(DIAG_EXT) and os.path.getsize(src) <= DIAG_MAX:
+                        to = os.path.join(dst, 'diag', os.path.relpath(src, jd))
+                        os.makedirs(os.path.dirname(to), exist_ok=True)
+                        shutil.copy2(src, to)
             sep = '\\' if '\\' in j['outdir'] else '/'          # (shown the way it was typed: a Windows or a Linux path)
             j['copied_to'] = j['outdir'].rstrip(sep) + sep + os.path.basename(dst)
     except OSError as e:

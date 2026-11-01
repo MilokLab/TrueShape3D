@@ -85,7 +85,11 @@ def run_da3(vs, out):
     model = DepthAnything3.from_pretrained('depth-anything/DA3-BASE').to('cuda')
     tick('witness DepthAnything3 model load', key='w', sync=True)
     ext = np.stack([np.linalg.inv(v['c2w']) for v in vs])            # OpenCV world-to-camera
-    pr = model.inference([Image.fromarray(v['rgb']) for v in vs], extrinsics=ext, intrinsics=np.stack([v['K'] for v in vs]))
+    # (11-01) our cameras only from three views on: DA3 aligns its camera path to ours (Umeyama), and two camera centres
+    # leave the turn about their line free — "degenerate point set" (a two-view sheet, the wrecking ball). Its depth is
+    # fitted per view by scale and shift downstream either way
+    cams = dict(extrinsics=ext, intrinsics=np.stack([v['K'] for v in vs])) if len(vs) >= 3 else {}
+    pr = model.inference([Image.fromarray(v['rgb']) for v in vs], **cams)
     for k, v in enumerate(vs):
         save(out, v['file'], pr.depth[k], pr.conf[k] if pr.conf is not None else None)
 
