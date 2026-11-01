@@ -263,7 +263,10 @@ class Meter:
         self.th.join(timeout=10)
         cpu_s = self._cpu_s(psutil.Process()) - self.c0
         wall = max(time.time() - self.t0, 1e-6)
-        return dict(vramPeakMiB=self.vram, vramBeforeMiB=self.base, ramPeakGB=round(self.ram / 1e9, 2),
+        # (11-01 user: peaks over 7 GB) the whole card's use is what nvidia-smi says — the desktop's, a browser's, a game's
+        # share in it; the run's own is the peak over what was in use when the step began (others may change meanwhile)
+        return dict(vramPeakMiB=self.vram, vramBeforeMiB=self.base,
+                    vramOwnMiB=self.vram - self.base if self.vram >= 0 and self.base >= 0 else -1, ramPeakGB=round(self.ram / 1e9, 2),
                     cpuSeconds=round(cpu_s, 1), cpuCoresMean=round(cpu_s / wall, 2), cpuCoresPeak=round(self.cpu_peak, 1))
 
 
@@ -391,7 +394,8 @@ def main():
             pk = rec.setdefault('peaks', {})[name] = meter.stop()
         rec['steps'][name] = round(time.time() - t, 1)
         json.dump(rec, open(rec_path, 'w'), indent=1, ensure_ascii=False)
-        print(f'[make_asset] {name} {rec["steps"][name]} s · VRAM peak {pk["vramPeakMiB"]} MiB (before {pk["vramBeforeMiB"]}) · '
+        print(f'[make_asset] {name} {rec["steps"][name]} s · VRAM peak {pk["vramPeakMiB"]} MiB (before {pk["vramBeforeMiB"]}, '
+              f'the run\'s own {pk["vramOwnMiB"]}) · '
               f'RAM peak {pk["ramPeakGB"]} GB · CPU {pk["cpuSeconds"]} s, {pk["cpuCoresMean"]} cores mean / {pk["cpuCoresPeak"]} peak',
               flush=True)
 

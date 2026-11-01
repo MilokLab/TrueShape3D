@@ -481,11 +481,13 @@ class H(BaseHTTPRequestHandler):
                 jd = os.path.join(JOBS, j['id'])
                 cur, steps, peaks, ran = progress(jd)
                 vmax = max((v.get('vramPeakMiB', 0) for v in peaks.values()), default=0)
+                # (11-01 user) the run's own share apart from the card's whole use (older records: peak − before)
+                vown = max((v.get('vramOwnMiB', v.get('vramPeakMiB', 0) - v.get('vramBeforeMiB', 0)) for v in peaks.values()), default=0)
                 j = dict({'views': [], 'label': j.get('name', ''), 'status': 'check'}, **j)
                 ps = part_steps(j)
                 shape_ok, tex_ok = made(jd)
                 out.append(dict(j, step=cur, done=len([s for s in ran if s in ps]), total=len(ps),
-                                seconds=round(sum(steps.values())), vram=vmax, shape_ok=shape_ok, tex_ok=tex_ok,
+                                seconds=round(sum(steps.values())), vram=vmax, vram_own=vown, shape_ok=shape_ok, tex_ok=tex_ok,
                                 shape_glb=shape_ok and os.path.exists(os.path.join(jd, 'shape.glb')), lods=lods_of(jd),
                                 ana_ok=analysed(jd),
                                 eta=eta(j, cur, steps, ran) if j['status'] == 'running' else None))
@@ -955,7 +957,7 @@ function drawSettings(d){const p=$('#p_settings');p.innerHTML='<h3>선택 스위
 function drawJobs(){$('#p_jobs').innerHTML=J.map(j=>{const pct=j.status==='done'?100:Math.round(100*j.done/j.total);
  return `<div class="card ${j.id===sel?'sel':''} ${topWait(j)?'need':''}" onclick="pick('${j.id}')"><b>${j.label||j.name}</b> <span class="st ${j.status}">${stLabel(j)}</span>
  ${j.status==='running'?`<div class="st">${KO[j.step]||j.step||''} · ${j.done}/${j.total} 단계${j.eta!=null?' · 남은 시간 약 '+mmss(j.eta):''}</div><div class="bar"><i style="width:${pct}%"></i></div>`:''}
- ${j.status==='done'?`<div class="st">${j.seconds} s · VRAM 최대 ${j.vram} MiB ${j.copied_to?'· 저장: '+j.copied_to:''}</div>`:''}
+ ${j.status==='done'?`<div class="st">${j.seconds} s · ${vramTxt(j)} ${j.copied_to?'· 저장: '+j.copied_to:''}</div>`:''}
  ${j.error?`<div class="st failed">${j.error.slice(-160).replace(/</g,'&lt;')}</div>`:''}
  <div class="row" style="margin-top:6px">${['queued','running','check'].includes(j.status)?`<button onclick="event.stopPropagation();act('${j.id}','cancel')">취소</button>`:''}
  ${['failed','cancelled'].includes(j.status)?`<button onclick="event.stopPropagation();act('${j.id}','resume')">이어서 실행${j.step?' ('+(KO[j.step]||j.step)+'부터)':''}</button>`:''}
@@ -973,9 +975,11 @@ function result(j){const t=Date.now();shown=shownKey(j);
  <model-viewer id="mv" src="${src(first)}" camera-controls shadow-intensity="0.6" exposure="1.0"></model-viewer>`:'';
  const dl=[['shape.glb',j.shape_glb]].concat((j.tex_ok?(j.lods||[]):[]).map(f=>[f,true])).filter(x=>x[1]).map(x=>`<a href="/api/job/${j.id}/file/${x[0]}" download><button>${x[0]}</button></a>`).join('');
  const msg=!j.tex_ok?`<div class="st" style="margin:8px 0">형상만 만들어진 상태입니다 — 확인한 뒤 왼쪽의 [텍스처 생성]을 누르면 텍스처가 입혀집니다.</div>`:'';
- $('#res').innerHTML=top+msg+`<div class="row" style="margin:8px 0">${dl}<a href="/api/job/${j.id}/file/summary.png" target="_blank"><button>검토 그림 크게</button></a><span class="st">${j.seconds} s · VRAM 최대 ${j.vram} MiB</span></div>
+ $('#res').innerHTML=top+msg+`<div class="row" style="margin:8px 0">${dl}<a href="/api/job/${j.id}/file/summary.png" target="_blank"><button>검토 그림 크게</button></a><span class="st">${j.seconds} s · ${vramTxt(j)}</span></div>
  <img src="/api/job/${j.id}/file/summary.png?${t}" style="max-width:100%">`;}
 let resView='tex';
+// (11-01 user) the run's own VRAM apart from the card's whole use (the desktop, a browser, a game in it)
+function vramTxt(j){return `VRAM 작업 몫 최대 ${j.vram_own} MiB (GPU 전체 최대 ${j.vram} MiB — 다른 프로그램 사용량 포함)`}
 let anaShown='',anaView='volume';
 const f3=a=>a?a.map(x=>(+x).toFixed(3)).join(' × '):'-',fx=(x,d=3)=>x==null?'-':(+x).toFixed(d),sci=x=>x==null?'-':(+x).toPrecision(3);
 // the shape analysis tab (10-20 user): one row of buttons above the viewer — each item its own 3D view and only its
