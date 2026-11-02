@@ -247,9 +247,52 @@ def constraining(c2w, i, ids):
 PL_SYM = float(os.environ.get('PL_SYM', '0.8'))
 
 
+def side_tilt(a, window=15.0, conf=None):
+    """A side drawing's own tilt (image degrees, y up, mod 180; 0 = level), read as a scanned page's skew is: the
+    outline's points turned through −window…window (0.1° steps), their row and column profiles — straight edges, level
+    or upright, gather into sharp peaks at the drawing's own turn. A drawing turned on its sheet turns every edge (body,
+    wheels' bottoms, windows) alike; a raised boom adds one diagonal and does not move the peak. (11-02 user: the
+    outline's long axis (PCA), used before, leaned 2.6° / 3.0° on the grab truck's level sides — its boom raised at the
+    rear — and the shape was generated nose-down; the crane's 8.8°, from the same cause, the 1:3 check had stopped. The
+    edges' local gradient read a turned drawing as level: a 3° edge is a staircase of 19 px steps on the pixel grid.)
+    No clear peak — an owl, a stone: no straight edges — 0. conf: the level and the upright profiles' sharpness, each
+    over its median angle's, their geometric mean at the best angle at least (SIDE_TILT_CONF, 1.15)."""
+    from scipy import ndimage
+    conf = float(os.environ.get('SIDE_TILT_CONF', '1.15')) if conf is None else conf
+    a = np.asarray(a, bool)
+    edge = a & ~ndimage.binary_erosion(a)
+    ys, xs = np.nonzero(edge)
+    if len(xs) < 50:
+        return 0.0
+    x, y = xs.astype(float), -ys.astype(float)                 # (y up)
+    x -= x.mean()
+    y -= y.mean()
+    th = np.radians(np.arange(-window, window + 0.05, 0.1))
+    sh, sv = np.empty(len(th)), np.empty(len(th))
+    for k, t in enumerate(th):
+        c, s_ = np.cos(t), np.sin(t)
+        r = np.round(-x * s_ + y * c).astype(np.int64)          # level edges turned by t: one row each
+        q = np.round(x * c + y * s_).astype(np.int64)           # upright ones: one column each
+        sh[k] = (np.bincount(r - r.min()) ** 2).sum()
+        sv[k] = (np.bincount(q - q.min()) ** 2).sum()
+    # both families at once: a drawing turned on its sheet turns its level AND its upright edges; a raised boom is one
+    # family alone (the crane's long boom edges peaked alone at −12.6° on a level side)
+    sc = np.sqrt((sh / np.median(sh)) * (sv / np.median(sv)))
+    if os.environ.get('SIDE_TILT_DEBUG'):
+        print(f'[side_tilt] best {np.degrees(th[int(np.argmax(sc))]):+.1f}° sharpness {sc.max():.3f}', flush=True)
+    # of the peaks near the best (within SIDE_TILT_NEAR, 0.8, of it) the one nearest level: a drawing is more often
+    # level than turned, and a long diagonal (a boom) can still lift a peak of its own
+    pk = np.nonzero((sc >= np.maximum(np.roll(sc, 1), np.roll(sc, -1))) & (sc >= max(conf, float(os.environ.get('SIDE_TILT_NEAR', '0.8')) * sc.max())))[0]
+    if not len(pk):
+        return 0.0
+    k = int(pk[np.argmin(np.abs(th[pk]))])
+    return round(float(np.degrees(th[k])), 2) % 180.0
+
+
 def drawing_tilt(alpha, kind):
     """A drawing's own axis: (line angle in image degrees, mirror IoU or None). front / rear ('mirror'): the mirror axis
-    (−15…15° from the picture's vertical, through the outline's centre); side: the outline's long axis (PCA);
+    (−15…15° from the picture's vertical, through the outline's centre); side: its straight edges' dominant direction
+    (side_tilt, 11-02 — the outline's long axis before);
     plan: the mirror axis near the vertical OR near the horizontal, the better — a plan is drawn nose up or nose
     sideways (10-14: a shuttle's sideways plan searched only near the vertical hit the ±15° limit and got a false 15°
     roll on top of the 1:3 turn of 90°). The angle returned for a sideways plan is the axis turned by 90° (near the
@@ -259,16 +302,12 @@ def drawing_tilt(alpha, kind):
         l1, i1 = drawing_tilt(np.rot90(np.asarray(alpha, bool)), 'mirror')
         return (l1, i1) if i1 > i0 else (l0, i0)
     from scipy import ndimage
+    if kind == 'side':
+        return side_tilt(np.asarray(alpha, bool)), None           # (at the drawing's own resolution: 0.1° steps)
     a = np.asarray(alpha, bool)
     k = max(1, a.shape[0] // 256)
     a = a[::k, ::k]
     ys, xs = np.nonzero(a)
-    if kind == 'side':
-        P = np.stack([xs, -ys], 1).astype(float)
-        P -= P.mean(0)
-        ev, vec = np.linalg.eigh(P.T @ P)
-        v = vec[:, -1]
-        return float(np.degrees(np.arctan2(v[1], v[0]))) % 180, None
     cy, cx = ys.mean(), xs.mean()
     # (10-14) the axis's place searched too (the centroid leans with any one-sided piece), the outline widened 2 px
     # (a wire 1–2 px wide hardly overlaps its mirror image and pulled the front's mirror IoU to 0.62)

@@ -83,7 +83,7 @@ def bake(V, F, UV, N, HV, HF, H, W, chunk=1 << 21):
     b = torch.cross(n, t, dim=1) * torch.sign(a[:, 9:10] + 1e-9)
     hm = trimesh.Trimesh(HV, HF, process=False)
     HN = torch.tensor(np.asarray(hm.vertex_normals), dtype=torch.float32, device='cuda')
-    rr = float(__import__('os').environ.get('NORMAL_ROUND', '0'))
+    rr = float(__import__('os').environ.get('NORMAL_ROUND', '0.0013'))   # (11-02 user: on by default; 0 = off)
     if rr > 0:
         HN = round_normals(np.asarray(HV), HN, rr)
     HFt = torch.tensor(np.asarray(HF), dtype=torch.int64, device='cuda')

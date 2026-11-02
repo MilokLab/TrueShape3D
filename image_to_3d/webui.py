@@ -39,7 +39,7 @@ os.makedirs(JOBS, exist_ok=True)
 LOCK = threading.Lock()
 RUNNING = {}                      # job id → Popen of its make_asset run
 STEPS = ['panels', 'views', 'cameras', 'witness', 'struct', 'generate', 'project', 'splat', 'integrate', 'regen', 'parts', 'relations',
-         'repair', 'shape', 'solidify', 'rails', 'qem', 'tubes', 'lines', 'sheet', 'analysis', 'texture', 'bake', 'lod']   # (make_asset's order)
+         'repair', 'solidify', 'rails', 'qem', 'shape', 'tubes', 'lines', 'sheet', 'analysis', 'texture', 'bake', 'lod']   # (make_asset's order)
 # (the shape part runs through the shape analysis — 10-25 user: it is part of the run; 'analysis' alone: older jobs' part)
 PARTS = {'shape': STEPS[:STEPS.index('analysis') + 1], 'texture': STEPS[STEPS.index('texture'):], 'analysis': ['analysis']}
 ANALYSIS = ('analysis.json', 'parts.glb', 'thickness.glb', 'seen.glb', 'boundary.glb', 'difference.glb', 'convex.glb',
@@ -63,9 +63,11 @@ SWITCHES = {
     'hf_online': (False, 'env HF_ONLINE'),
     # (10-29 user: the texture trials, each to be tried in the page — all off: the bake as before)
     # (11-01 user) the texture per region of the 3D shape — the default; off: the projection as before (regions wins)
-    'tex_parts': (True, 'env TEX_MODE=parts (off: project)'),
-    'tex_regions': (False, 'env TEX_MODE=regions'), 'tex_snap': (False, 'env TEX_SNAP=1'), 'tex_gs': (True, 'env TEX_GS=1 (off: 0)'),
-    'tex_repaint': (False, 'env TEX_REPAINT=1'), 'normal_round': (False, 'env NORMAL_ROUND=0.0013'),
+    # (11-02 user) the texture is the drawings' pixels projected (bake.py's default, TEX_MODE=project) with the normal
+    # map's edges rounded (normal_bake's default) — the parts / regions / snap / 3DGS switches gone from the page: on the
+    # wrecking ball, the stone and both cranes only the projection kept the sheet's look; the palette repaint stays a
+    # choice (it cleaned the grab truck's deck, it spotted the ball)
+    'tex_repaint': (False, 'env TEX_REPAINT=1'),
 }
 
 
@@ -306,14 +308,8 @@ def command(j):
     # the texture's colours: make_asset's one texture line (projection registered + blended, then matched) — no choice (10-18)
     env = {'TIME_DETAIL': '1', 'SAM3_BATCH': '2' if sw.get('sam3_batch', True) else '1'}
     env['PROJ'] = '1' if sw.get('proj', True) else '0'
-    env['TEX_MODE'] = 'regions' if sw.get('tex_regions') else 'parts' if sw.get('tex_parts', True) else 'project'
-    if sw.get('tex_snap'):
-        env['TEX_SNAP'] = '1'
-    env['TEX_GS'] = '1' if sw.get('tex_gs', True) else '0'
     if sw.get('tex_repaint'):
         env['TEX_REPAINT'] = '1'
-    if sw.get('normal_round'):
-        env['NORMAL_ROUND'] = '0.0013'
     if sw.get('hf_online'):
         env['HF_ONLINE'] = '1'
     if j.get('mat_rough') is not None:
@@ -861,9 +857,7 @@ const ROLE={front:'정면',side:'측면',rear:'후면',side_mirror:'대칭 측�
 const SW={lines:['가는 선 복원','와이어·지지대를 실제 굵기로'],
  mirror:['좌우 대칭','6단계가 없을 때 상자 대칭'],rails:['곧은 난간','선박용'],lod2:['LOD2 만들기','8 %, 1024 텍스처'],
  sam3_batch:['SAM 3 묶음 질의','2개씩 (끄면 1개씩, 조금 느림)'],proj:['그림 투영 보정','정사영 도면이 분명하면 1차 형상 깊이로 20° 리그에 맞춰 다시 그림 (끄면 판정만)'],hf_online:['모델 내려받기 허용','새 PC 첫 실행'],
- tex_parts:['텍스처: 부품 단위 칠하기','기본 — 3D 부품마다 여러 시점의 관측 색을 묶어, 영역마다 한 색·거칠기·금속성으로 칠함(가는 부재는 가까운 물체 픽셀을 읽음). 끄면 기존 붙이기, 영역 투표를 켜면 그쪽'],tex_regions:['텍스처: 영역 투표 방식','시험 — 영역별 여러 시점 투표로 다시 칠하기 (끄면 기존 붙이기)'],tex_snap:['텍스처: 팔레트 색으로 맞추기','시험 — 영역 투표 방식에서 색을 팔레트로 고정'],
- tex_gs:['텍스처: 3DGS 보조','영역 투표 방식에서 증거가 한 시점뿐인 영역만 다른 시점 3DGS 참고'],tex_repaint:['텍스처: 팔레트 다시 칠하기(T1·T1b)','시험 — 기존 붙이기 방식 위에 팔레트·패널 다수결'],
- normal_round:['모서리 음영 마감','노멀 맵에서 모서리를 약 1칸 둥글게'],
+ tex_repaint:['텍스처: 팔레트 다시 칠하기','기본 끔 — 그림 투영 위에 시트의 색 팔레트로 면 묶음마다 다시 칠함. 배경 번짐·얼룩진 면은 깔끔해지고, 긁힘·결이 있는 표면(쇠공·돌)은 얼룩이 짐'],
  };
 let J=[],waitTop=new Set(),sel=null,q='low',sw={},views=[],edited=null,shown='',sure=false,topRot=null;
 const od=$('#outdir');

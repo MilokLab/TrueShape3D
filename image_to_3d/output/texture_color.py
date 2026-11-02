@@ -322,9 +322,13 @@ def repaint(img, cov, conf, pal, tid=None, panel=None):
     return torch.where(cov[..., None], out, img)
 
 
-def project(tex, uv, verts_glb, faces, normals_glb, views_dir, base_used):
+def project(tex, uv, verts_glb, faces, normals_glb, views_dir, base_used, master=None):
     """tex uint8 [H, W, 3] (the generator's bake), the to_glb mesh (pre-ROT) → (tex with the views' colours where they
-    see the surface, share of the used texels coloured from the views)."""
+    see the surface, share of the used texels coloured from the views).
+    master (11-02 user): dict(point [k, 3] the covered texels' points on the dense master and normal [k, 3] its face's,
+    both to_glb's frame, as torch; V, F the master in the generator's frame) — each texel projected from its master
+    point, seen or hidden by the master's depth: a cut LOD's own surface (10k faces from 700k) stands off the master and
+    read the pictures off it."""
     from image_to_3d.repair import zoom_check as ZC
     H, W = tex.shape[:2]
     dr, rast, ft = _uv_raster(uv, faces, H, W)
@@ -339,6 +343,12 @@ def project(tex, uv, verts_glb, faces, normals_glb, views_dir, base_used):
     nrm, _ = dr.interpolate(Nw[None].contiguous(), rast.contiguous(), ft)
     pos, nrm = pos[0][cov], torch.nn.functional.normalize(nrm[0][cov], dim=1)
     V_gen, F = P.cpu().numpy().astype(np.float64), np.asarray(faces)
+    V_dep, F_dep = V_gen, F                                               # (the mesh the views' depth is drawn from)
+    if master is not None:
+        q, qn = master['point'].float(), master['normal'].float()
+        pos = torch.stack([q[:, 0], -q[:, 1], -q[:, 2]], 1)                # (to_glb's (x, z, −y) → the cameras' frame)
+        nrm = torch.nn.functional.normalize(torch.stack([qn[:, 0], -qn[:, 1], -qn[:, 2]], 1), dim=1)
+        V_dep, F_dep = np.asarray(master['V'], np.float64), np.asarray(master['F'])
     extent = float((V_gen.max(0) - V_gen.min(0)).max())
     tol = float(os.environ.get('TEX_PROJ_TOL', '0.004')) * extent
     # (10-15 user: a tail plate took stripes from the views that see it nearly edge-on — the struts drawn in front of it)
@@ -351,7 +361,7 @@ def project(tex, uv, verts_glb, faces, normals_glb, views_dir, base_used):
     f = 1.0 / np.tan(fov / 2)
     tex_m = match(tex, cov.cpu().numpy(), views_dir)                      # the generator's colours as the sheet's
     for name, src, c2w, S, off, placed in views:
-        _, dep, _ = ZC.render(V_gen, F, c2w, fov, S)                        # this view's depth buffer (rows top-down)
+        _, dep, _ = ZC.render(V_dep, F_dep, c2w, fov, S)                    # this view's depth buffer (rows top-down)
         dep = torch.tensor(dep, device='cuda')
         w2c = torch.tensor(np.linalg.inv(c2w), dtype=torch.float32, device='cuda')
         c = pos @ w2c[:3, :3].T + w2c[:3, 3]

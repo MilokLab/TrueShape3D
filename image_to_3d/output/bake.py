@@ -8,9 +8,11 @@ therefore made last, on the final shape, and nothing done in Blender breaks it. 
 
 Generic (10-15 user: the bake is for any object): the material is to_glb's own — the base colour and the generator's
 metallic / roughness predictions as their textures (one glTF material); no class rules (the vessel-era windows recess
-and glass / paint classes by colour are gone). With VIEWS_DIR the base colour comes from the drawn views: TEX_MODE=parts
-(default since 11-01, texture_parts.py: one colour, roughness and metallic per region of the 3D shape), regions
-(texture_regions.py) or project (texture_color.py: registered + blended). AO_MAP=1 (default since 11-01): ambient
+and glass / paint classes by colour are gone). With VIEWS_DIR the base colour comes from the drawn views: TEX_MODE=project
+(the default again since 11-02, texture_color.py: registered + blended — each texel from its point on the dense master;
+on the wrecking ball, a stone and two cranes, with the shape, cameras and LOD correspondence fixed, only it kept the
+sheet's look: parts (texture_parts.py, one colour per region of the 3D shape) painted the ball one flat grey, regions
+(texture_regions.py) in camouflage patches), parts or regions. AO_MAP=1 (default since 11-01): ambient
 occlusion in the metallic-roughness texture's R channel, also the occlusion texture. rails.ply (blender_fix.py's tubes, --rails) is added as polished steel, the thin-line tubes as they are.
 """
 import io
@@ -219,7 +221,7 @@ def main():
         rgba = np.asarray(glb.visual.material.baseColorTexture.convert('RGBA'))
         texI = np.ascontiguousarray(rgba[..., :3])
         uvs, Hh, Ww = np.asarray(glb.visual.uv), texI.shape[0], texI.shape[1]
-        mode = os.environ.get('TEX_MODE', 'parts')
+        mode = os.environ.get('TEX_MODE', 'project')    # (11-02 user: the projection the default again — see below)
         if mode == 'parts':
             # (11-01, the default) painted per region of the 3D shape — stage 6's parts, their observed colours
             # (texture_parts.py)
@@ -244,8 +246,16 @@ def main():
             texI, rough_map, _ = TR.paint(texI, uvs, np.asarray(glb.vertices), np.asarray(glb.faces),
                                           np.asarray(glb.vertex_normals), os.environ['VIEWS_DIR'])
         else:
+            mst = None
+            if corr is not None:
+                # (11-02) each texel from its point on the master, its face's normal; hidden or seen by the master
+                from image_to_3d.output import high_low as HL
+                HVg_t = torch.tensor(np.stack([HV[:, 0], HV[:, 2], -HV[:, 1]], 1), dtype=torch.float32, device='cuda')
+                fid_t = torch.tensor(corr['fid'], dtype=torch.int64, device='cuda')
+                mst = dict(point=corr['point'], normal=HL.face_normals(HVg_t, torch.tensor(HF, device='cuda'))[fid_t],
+                           V=HV, F=HF)
             texI, share = TC.project(texI, uvs, np.asarray(glb.vertices), np.asarray(glb.faces), np.asarray(glb.vertex_normals),
-                                     os.environ['VIEWS_DIR'], None)
+                                     os.environ['VIEWS_DIR'], None, master=mst)
         # (10-20: no colour match after the projection — texture_color.project calibrates the generator's colours on the
         # texels the views see; the old whole-texture match taken out 10-27)
         glb.visual.material.baseColorTexture = Image.fromarray(np.concatenate([texI, rgba[..., 3:]], -1))

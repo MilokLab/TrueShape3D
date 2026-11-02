@@ -24,6 +24,13 @@ No learned component.
 (runtime/envs/main/bin/python)
 usage: stage6_shape.py <stage-5 dir (merged.pt, merged_parts.npz, relations.json[, merge.json])> <views_fit dir> <out dir>
 → shape.pt, shape_parts.npz, shape.json
+       stage6_shape.py prepare <mesh.ply> <stage-5 shape.pt> <its shape_parts.npz> <relations.json> <dir>
+       stage6_shape.py export <shape.pt> <out.ply>
+       stage6_shape.py follow <shape.pt> <in.ply> <out.ply>
+(11-02 user) Stage 6 runs on the reduced closed surface (make_asset: after solidify and QEM — qem's hull.ply, one
+single-layer mesh of 0.5–0.7 M faces in place of the generator's 6.6 M double skin): `prepare` gives that mesh stage 5's
+part labels by the nearest stage-5 vertex and lays it out as a stage-5 dir; `export` writes the moved mesh; `follow`
+moves another surface of the same object (the normal map's source, smooth.ply) by its nearest vertex's move.
 """
 import json
 import os
@@ -95,7 +102,62 @@ def frame_xyz(fr):
     return p0, rt, up, fw
 
 
+def prepare(mesh_ply, s5_shape, s5_parts, relations, dest):
+    """mesh_ply as a stage-5 dir in dest: merged.pt (its vertices and faces), merged_parts.npz (stage 5's part of the
+    nearest stage-5 vertex; plate_id carried), relations.json (copied)."""
+    import shutil
+    import trimesh
+    from scipy.spatial import cKDTree
+    os.makedirs(dest, exist_ok=True)
+    m = trimesh.load(mesh_ply, force='mesh', process=False)
+    V, F = np.asarray(m.vertices, np.float64), np.asarray(m.faces, np.int64)
+    s = torch.load(s5_shape, weights_only=False)
+    pz = np.load(s5_parts)
+    vp = pz['vpart'].astype(np.int64)
+    d, j = cKDTree(s['vertices'].float().numpy()).query(V, workers=-1)
+    torch.save(dict(vertices=torch.tensor(V, dtype=torch.float32), faces=torch.tensor(F, dtype=torch.int32)),
+               os.path.join(dest, 'merged.pt'))
+    np.savez_compressed(os.path.join(dest, 'merged_parts.npz'), vpart=vp[j].astype(np.int32),
+                        plate_id=int(pz['plate_id']) if 'plate_id' in pz else -1)
+    shutil.copy2(relations, os.path.join(dest, 'relations.json'))
+    print(f'[stage6] prepared {len(V):,} vertices, {len(F):,} faces with stage 5\'s parts (nearest stage-5 vertex: '
+          f'p50 {float(np.median(d)):.5f}, p99 {float(np.quantile(d, 0.99)):.5f}) → {dest}', flush=True)
+
+
+def export(shape_pt, out_ply):
+    import trimesh
+    s = torch.load(shape_pt, weights_only=False)
+    trimesh.Trimesh(s['vertices'].float().numpy(), s['faces'].long().numpy(), process=False).export(out_ply)
+
+
+def follow_ply(shape_pt, in_ply, out_ply):
+    """in_ply moved as stage 6 moved its own mesh: each vertex by the move of the nearest of stage 6's vertices before it
+    moved (`source`). → the count of vertices moved over 1e-6."""
+    import trimesh
+    from scipy.spatial import cKDTree
+    s = torch.load(shape_pt, weights_only=False)
+    Vs, Ss = s['vertices'].float().numpy().astype(np.float64), s['source'].float().numpy().astype(np.float64)
+    m = trimesh.load(in_ply, force='mesh', process=False)
+    V = np.asarray(m.vertices, np.float64)
+    dv = Vs - Ss
+    mv = np.linalg.norm(dv, axis=1) > 1e-9
+    n = 0
+    if mv.any():
+        _, j = cKDTree(Ss).query(V, workers=-1)
+        V = V + dv[j]
+        n = int((np.linalg.norm(dv[j], axis=1) > 1e-6).sum())
+    trimesh.Trimesh(V, np.asarray(m.faces), process=False).export(out_ply)
+    print(f'[stage6] {os.path.basename(in_ply)} moved with stage 6: {n:,} vertices → {out_ply}', flush=True)
+    return n
+
+
 def main():
+    if sys.argv[1] == 'prepare':
+        return prepare(*sys.argv[2:7])
+    if sys.argv[1] == 'export':
+        return export(*sys.argv[2:4])
+    if sys.argv[1] == 'follow':
+        return follow_ply(*sys.argv[2:5])
     s5, views_dir, out = sys.argv[1:4]
     os.makedirs(out, exist_ok=True)
     from image_to_3d.camera import cameras as CAM

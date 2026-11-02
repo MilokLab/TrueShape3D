@@ -396,6 +396,8 @@ def op_members(V, F, fi, cmp=None, views_dir=None, sheets=None):
       what goes   the member itself only (member_core): faces far from its axis are other members passing the same
                   cells, and a stretch along it that a view sees alone inside its drawing stays; faces continuing a plate
                   beyond the group stay (sheet_faces).
+      no orphans  (11-02) a cut that would leave a piece floating is made only when that piece is absent too (cut with
+                  it); otherwise the member stays (orphans_of)
     → faces to drop, record"""
     from image_to_3d.repair import zoom_check as ZC
     G = 64
@@ -440,7 +442,7 @@ def op_members(V, F, fi, cmp=None, views_dir=None, sheets=None):
         in_c[fs] = True
     rest = ZC.compare(V, F[~in_c], views_dir, sheets=sheets)
     rest_bg = [ndimage.binary_erosion(r['tri'] < 0, iterations=2) for r in rest]      # where the rest of our shape is not
-    groups = []
+    groups, held = [], []
     for fs in cand:
         fm = np.zeros(len(F), bool)
         fm[fs] = True
@@ -460,11 +462,61 @@ def op_members(V, F, fi, cmp=None, views_dir=None, sheets=None):
             n0 = len(fs)
             fs, kept_seg = member_core(cen, fs, cmp, rest_bg)
             fs = fs[~sheet_faces(V, F, fs, fn_all, keep_mask=in_c)]
+            if not len(fs):
+                continue
+            # (11-02 user: the crane's side mirrors floated 0.6 m from the cab — their arm cut here as off the drawing,
+            # the heads it held left behind, and the loose-piece judgment had run before) a cut leaves no piece
+            # floating: what it would cut loose is judged as a loose piece is; all absent → cut with it, else the
+            # member stays
+            orph, o_words = orphans_of(V, F, keep, fs, cmp, views_dir, sheets)
+            if len(orph) and not all(cut_by_views(w) for w in o_words):
+                held.append(dict(faces=int(len(fs)), centre=cen[fs].mean(0).round(3).tolist(), would_free=int(len(orph)),
+                                 their_views=o_words))
+                continue
             keep[fs] = False
-            groups.append(dict(faces=int(len(fs)), of=int(n0), segments_kept=kept_seg, centre=cen[fs].mean(0).round(3).tolist() if len(fs) else None,
-                               views=verdict))
+            keep[orph] = False
+            groups.append(dict(faces=int(len(fs)), of=int(n0), segments_kept=kept_seg, centre=cen[fs].mean(0).round(3).tolist(),
+                               views=verdict, freed_and_cut=int(len(orph))))
     return keep, dict(candidates=len(cand), cut_groups=len(groups), skipped_plate_like=skipped_plates,
-                      cut_faces=int((~keep).sum()), where=groups[:20])
+                      cut_faces=int((~keep).sum()), where=groups[:20], held_for_what_they_hold=held[:20])
+
+
+def orphans_of(V, F, keep, fs, cmp, views_dir, sheets):
+    """The faces cutting fs (with keep) would leave in pieces under RM_PIECE of the faces that were part of a larger
+    piece before — and, per such piece, its views' words as op_pieces gives them (seen on its own against the rest).
+    → (faces, [words per piece])"""
+    from image_to_3d.repair import zoom_check as ZC
+    k0 = keep.copy()
+    lab0, size0 = components(F[k0], len(V))
+    k1 = k0.copy()
+    k1[fs] = False
+    idx1 = np.nonzero(k1)[0]
+    lab1, size1 = components(F[idx1], len(V))
+    big0 = np.zeros(len(F), bool)
+    big0[np.nonzero(k0)[0]] = size0[lab0] >= RM_PIECE * len(F)
+    small1 = size1[lab1] < RM_PIECE * len(F)
+    cand = idx1[small1 & big0[idx1]]
+    if not len(cand):
+        return cand, []
+    pieces = [cand[lab1[small1 & big0[idx1]] == lb] for lb in np.unique(lab1[small1 & big0[idx1]])]
+    rest = np.ones(len(F), bool)
+    rest[fs] = False
+    rest[cand] = False
+    rest &= k0
+    rest_bg = [ndimage.binary_erosion(r['tri'] < 0, iterations=2) for r in ZC.compare(V, F[rest], views_dir, sheets=sheets)]
+    words_all = []
+    for pf in pieces:
+        m = np.zeros(len(F), bool)
+        m[pf] = True
+        words = []
+        for k, v in enumerate(cmp):
+            t = v['tri']
+            mine = (t >= 0) & m[np.maximum(t, 0)]
+            al = mine & rest_bg[k]
+            n_al = int(al.sum())
+            words.append(view_verdict(float((al & v['off']).sum() / n_al)) if n_al >= 12 and n_al >= 0.5 * int(mine.sum()) else None)
+        words_all.append(words)
+    return cand, words_all
 
 def member_core(cen, fs, cmp, rest_bg):
     """Of a member-like group (or loose line-like piece) to be cut, what is the member (10-15: the rising strut's cut

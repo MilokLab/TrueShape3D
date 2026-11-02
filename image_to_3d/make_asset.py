@@ -31,11 +31,12 @@ The flow (docs/OVERVIEW.md, docs/STEPS.md): evidence gathered, decided in one pl
             whether it saw the place — seen, hidden, unknown)
   splat · integrate · regen   TripoSplat face patches per view; the integration layer (the one decision: cells added or
             removed); the second pass on that structure when it changed anything (same seed, voxel-keyed noise)
-  parts · relations · repair · shape   parts and relations of the kept shape; stage 5 detail (repairs, plates
-            re-made, face-on cut on two views); stage 6 check and alignment
-  solidify · rails · qem · tubes · lines   one closed surface (dual contouring); railings (--rails); the mesh
-            (post_mesh.py: cut once, even triangles, smoothed, repaired, remeshed adaptively); Blender's finish (merge,
-            mirror, normals, railing tubes); thin lines at their real width
+  parts · relations · repair   parts and relations of the kept shape; stage 5 detail (repairs, plates re-made,
+            face-on cut on two views)
+  solidify · rails · qem · shape · tubes · lines   one closed surface (dual contouring, the skins' hollows filled);
+            railings (--rails); the mesh (post_mesh.py: cut once, even triangles, smoothed, repaired, remeshed
+            adaptively); stage 6 check and alignment on that mesh (11-02 user); Blender's finish (merge, mirror, normals,
+            railing tubes); thin lines at their real width
   sheet · analysis   summary.png and the shape analysis
   texture · bake · lod   Pixal3D's texture on the kept shape, baked to lod0.glb (the master, or --lods' first target);
                          LOD1 on at --lods' targets (default 35 %; --lod2 adds 8 %) by Blender, each checked (post_mesh --guard)
@@ -63,7 +64,9 @@ GEO_PY = paths.GEO_PY       # VGGT / MapAnything (geo_cameras.py)
 # the evidence flow (10-26, docs/OVERVIEW.md): generate → splat → integrate → regen, the integration the one decision
 # (10-27: the stage 2–6 path before it — stage4 and its acceptance by score — taken out)
 STEPS = ['panels', 'views', 'cameras', 'witness', 'struct', 'generate', 'project', 'splat', 'integrate', 'regen', 'parts', 'relations',
-         'repair', 'shape', 'solidify', 'rails', 'qem', 'tubes', 'lines', 'sheet', 'analysis', 'texture', 'bake', 'lod']
+         'repair', 'solidify', 'rails', 'qem', 'shape', 'tubes', 'lines', 'sheet', 'analysis', 'texture', 'bake', 'lod']
+# (11-02 user) stage 6 after solidify and QEM: on the one closed single-layer surface (0.5–0.7 M faces), not the
+# generator's 6.6 M double skin; stage 5 stays before solidify (its repairs need the generator's separate pieces)
 # an imported glb's steps (--imported, 11-01): no sheet, no views — its shape closed and reduced, its own colours baked
 IMPORT_STEPS = ['solidify', 'rails', 'qem', 'tubes', 'analysis', 'texture', 'bake', 'lod']
 MONO_PY = paths.MONO_PY     # DA3 / MoGe-2 (geo_witness.py)
@@ -292,11 +295,14 @@ def blender(args, log):
 # s6's shape and parts (the colour follows stage 6; the shape analysis reads the parts), integrate/ (the texture is fused
 # with its weights), the thin lines and railings.
 # A run started again from an earlier step makes them anew. POST_CLEAN=0: all kept
-CLEAN_DIRS = ['s0', 's1', 's3', 'g2', 'g2s3', 's5', 's5d', 's5x', 'splat', 'witness', 'witness_proj', 'mask_cache', 'qem_probes',
+CLEAN_DIRS = ['s0', 's1', 's3', 'g2', 'g2s3', 's5x', 'splat', 'witness', 'witness_proj', 'mask_cache', 'qem_probes',
               'gen_generate', 'gen_tex', 'views_geo']
-CLEAN_FILES = ['dense.ply', 'dense_nr.ply', 'qem.ply', 'hull.ply', 'final_gen.ply', 'final.blend', 'lod1.blend', 'lod2.blend',
+CLEAN_FILES = ['dense.ply', 'dense_nr.ply', 'qem.ply', 'hull.ply', 'hull6.ply', 'final_gen.ply', 'final.blend', 'lod1.blend', 'lod2.blend',
                'lod1.ply', 'lod2.ply', 'proxy.ply', 'proxy_cull.ply', 'proxy_nr.ply', 'proxy_nr_removed.ply', 'post_mesh.json']
 S6_KEEP = {'shape.pt', 'shape_parts.npz', 'shape.json'}
+# (11-02) what a run again from solidify, qem or shape reads of stage 5: its shape (solidify's input) and parts, the
+# relations (stage 6's) — the rest of those folders goes
+KEEP_IN = {'s6': S6_KEEP, 's5d': {'shape.pt', 'shape_parts.npz', 'shape.json'}, 's5': {'relations.json'}}
 
 
 def lod_files(o, exts):
@@ -322,13 +328,14 @@ def clean_intermediate(o):
         if os.path.exists(p):
             freed += size(p)
             os.remove(p)
-    s6 = os.path.join(o, 's6')
-    if os.path.isdir(s6):
-        for f in os.listdir(s6):
-            if f not in S6_KEEP:
-                p = os.path.join(s6, f)
-                freed += size(p)
-                shutil.rmtree(p, ignore_errors=True) if os.path.isdir(p) else os.remove(p)
+    for d, keep in KEEP_IN.items():
+        dd = os.path.join(o, d)
+        if os.path.isdir(dd):
+            for f in os.listdir(dd):
+                if f not in keep:
+                    p = os.path.join(dd, f)
+                    freed += size(p)
+                    shutil.rmtree(p, ignore_errors=True) if os.path.isdir(p) else os.remove(p)
     print(f'[make_asset] intermediates removed: {freed / 2 ** 20:.0f} MB (POST_CLEAN=0 keeps them)', flush=True)
     return round(freed / 2 ** 20)
 
@@ -755,18 +762,24 @@ def main():
         run([PY, *M('candidates'), s2_, s3_, VD(), P('s5')], log)
         run([PY, *M('repair_merge'), s2_, s3_, VD(), P('s5/candidates.json'), P('s5')], log)
         run([PY, *M('stage6_shape'), P('s5'), VD(), P('s5d')], log, env={'ST_SKIP': 'pair,centre'})
+        rec['mesh_in'] = 's5d/shape.pt'                  # (11-02: solidify's input; stage 6 comes after the QEM)
 
     def shape():
         """Stage 6, the check and alignment: pairs and centre parts moved with a smooth falloff, symmetry from the
-        drawings (1:3) — the post-process's box mirror off."""
-        # stage 6 = the check and alignment: pairs, centre parts, mirror — on stage 5's shape
+        drawings (1:3) — the post-process's box mirror off. (11-02 user) On qem's hull.ply — the closed single-layer
+        surface, 0.5–0.7 M faces — with stage 5's part labels carried by the nearest stage-5 vertex; its result hull6.ply
+        (Blender's input) and smooth6.ply (the normal map's source, moved alike); s6/shape.pt keeps each vertex's place
+        before the moves (`source`: the colour volume follows them, bake.py)."""
+        for f in ('hull6.ply', 'smooth6.ply'):
+            if os.path.exists(P(f)):
+                os.remove(P(f))
         src = P('s5x')
-        os.makedirs(src, exist_ok=True)
-        for a_, b_ in (('s5d/shape.pt', 'merged.pt'), ('s5d/shape_parts.npz', 'merged_parts.npz'), ('s5/relations.json', 'relations.json')):
-            shutil.copy2(P(a_), os.path.join(src, b_))
+        run([PY, *M('stage6_shape'), 'prepare', P('hull.ply'), P('s5d/shape.pt'), P('s5d/shape_parts.npz'),
+             P('s5/relations.json'), src], log)
         run([PY, *M('stage6_shape'), src, VD(), P('s6')], log, env={'ST_SKIP': 'face-on'})
         rec['stage6'] = json.load(open(P('s6/shape.json')))
-        rec['mesh_in'] = 's6/shape.pt'
+        run([PY, *M('stage6_shape'), 'export', P('s6/shape.pt'), P('hull6.ply')], log)
+        run([PY, *M('stage6_shape'), 'follow', P('s6/shape.pt'), P('smooth.ply'), P('smooth6.ply')], log)
 
     def mirror():
         """The post-process's box mirror: off when stage 6 has decided the symmetry; otherwise only on the drawings'
@@ -804,7 +817,10 @@ def main():
         ref = 1024 if a.imported else max(1024, shape_res())
         g = solid_grid()
         # (10-29) the holes a drawn view sees through where its picture has the object, patched from its 3DGS
-        run([PY, *M('solidify'), P(rec.get('mesh_in', 'raw.pt')), P('dense.ply'), str(g), f'{0.75 * g / ref:.4f}'], log,
+        mi = rec.get('mesh_in', 'raw.pt')
+        if mi == 's6/shape.pt' and os.path.exists(P('s5d/shape.pt')):
+            mi = 's5d/shape.pt'                          # (a job made before 11-02, run again: stage 6 now comes after)
+        run([PY, *M('solidify'), P(mi), P('dense.ply'), str(g), f'{0.75 * g / ref:.4f}'], log,
             env={'MIRROR': str(mirror())} if a.imported else
             {'MIRROR': str(mirror()), 'SOLID_PATCH_VIEWS': VD(), 'SOLID_PATCH_SPLAT': P('splat')})
 
@@ -830,6 +846,9 @@ def main():
         triangles (CuMesh), smoothed over 3 voxels (rolling guidance), repaired, remeshed adaptively (pmp) → hull.ply;
         smooth.ply the normal map's source. The faces no outside view sees are kept (10-18: removing them opened holes in
         concave places once solidify.py made one closed skin)."""
+        for f in ('hull6.ply', 'smooth6.ply'):            # (stage 6's of the mesh before: stale now)
+            if os.path.exists(P(f)):
+                os.remove(P(f))
         run([PY, *M('post_mesh'), P('dense_nr.ply'), o, str(1.0 / solid_grid())], log)
         rec['qem'] = json.load(open(P('post_mesh.json')))
 
@@ -838,7 +857,8 @@ def main():
         # AT the lines step) is stale now (10-15: a restart from an earlier step put the first run's mesh back)
         if os.path.exists(P('final_gen.ply')):
             os.remove(P('final_gen.ply'))
-        blender([winpath(P('hull.ply')), winpath(P('final.ply')), winpath(P('final.blend')), '99999999', 'holes=0',
+        hull = P('hull6.ply') if os.path.exists(P('hull6.ply')) else P('hull.ply')   # (stage 6's, 11-02)
+        blender([winpath(hull), winpath(P('final.ply')), winpath(P('final.blend')), '99999999', 'holes=0',
                  'rails=' + winpath(P('rails.json')), f'mpu={mpu()}', f'sym={mirror()}'], log)
         if a.imported:
             shape_glb()                                # (the sheet step, which makes it otherwise, needs views)
@@ -895,7 +915,7 @@ def main():
         if os.path.exists(P('paint_master.npz')):         # (a new texture: the master's regions decided again)
             os.remove(P('paint_master.npz'))
         run([PY, *M('bake'), P('raw.pt'), reduced(0, t0) if t0 else P('final.ply'), P('lod0.glb'), str(a.tex), rails_ply, '0'], log,
-            env=dict({'MIRROR': str(mirror()), 'MPU': str(mpu()), 'NORMAL_HIGH': P('smooth.ply'),
+            env=dict({'MIRROR': str(mirror()), 'MPU': str(mpu()), 'NORMAL_HIGH': normal_high(),
                       'TEX_RECORD': P('texture_parts.json')}, **lines_env(), **tex_env(), **shape_env(), **master_env()))
         corrections()
 
@@ -924,8 +944,15 @@ def main():
             cc['projection'] = {k: pj.get(k) for k in ('verdict_deg', 'why', 'redrawn', 'outline_iou_vs_first_shape') if k in pj}
         rec['camera_corrections'] = cc
 
+    def normal_high():
+        # the normal map's source: stage 6's moved copy when stage 6 ran after the QEM (11-02), else qem's
+        return P('smooth6.ply') if os.path.exists(P('smooth6.ply')) else P('smooth.ply')
+
     def shape_env():
         # stage 6's moves for the colour volume to follow (bake.py follow; shape.pt's `source`)
+        # (11-02: stage 6 after the QEM — its shape.pt is s6's while solidify's input is stage 5's)
+        if not a.imported and os.path.exists(P('s6/shape.pt')):
+            return {'SHAPE': P('s6/shape.pt')}
         mi = rec.get('mesh_in', '')
         return {'SHAPE': P(mi)} if mi.endswith('shape.pt') else {}
 
@@ -951,7 +978,7 @@ def main():
             tx, rl = min(2048, max(512, a.tex >> i)), rails_ply if i == 1 else 'none'
             run([PY, *M('bake'), P('raw.pt'), reduced(i, t) if t else P('final.ply'), P(f'lod{i}.glb'), str(tx), rl, '0'], log,
                 env=dict({'MIRROR': str(mirror()), 'MPU': str(mpu()),
-                          'NORMAL_HIGH': P('smooth.ply')}, **lines_env(), **tex_env(), **shape_env(), **master_env()))
+                          'NORMAL_HIGH': normal_high()}, **lines_env(), **tex_env(), **shape_env(), **master_env()))
         check()
 
     def sheet():
