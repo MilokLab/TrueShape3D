@@ -691,17 +691,79 @@ def face_parts(V_gen, F, shape_pt):
 
 # ---- the whole (GPU: the views' depth and the texel raster) ----
 
-def paint(gen, uv, verts_glb, faces, normals_glb, views_dir, shape_pt=None):
+def paint(gen, uv, verts_glb, faces, normals_glb, views_dir, shape_pt=None, master=None):
     """gen uint8 [H, W, 3] (the generator's bake) → (base colour uint8 [H, W, 3], (roughness, metallic) float [H, W],
-    record) — bake.py's TEX_MODE=parts."""
+    record) — bake.py's TEX_MODE=parts.
+
+    master (11-02 user): dict(V the dense master's vertices in the generator's frame, F, gen_rgb its faces' generator
+    colour 0–1, cov / fid the texels' master faces — high_low.texels —, cache a file or None) → the regions decided
+    on the master's faces (once: the cache keeps them for the next LOD) and each texel its master face's region. Without
+    it the regions are this mesh's own faces' (a cut mesh's large triangles one colour each)."""
+    from image_to_3d.output import texture_color as TC
+    H, W = gen.shape[:2]
+    if master is None:
+        G = np.asarray(verts_glb, np.float64)
+        V_gen = np.stack([G[:, 0], -G[:, 2], G[:, 1]], 1)        # (to_glb's (x, z, −y) back to the generator's)
+        F = np.asarray(faces, np.int64)
+        dr, rast, ft = TC._uv_raster(uv, F, H, W)
+        cov = (rast[0, ..., 3] > 0).cpu().numpy()
+        tid = (rast[0, ..., 3].long() - 1).cpu().numpy()[cov]
+        # the generator's colour per face (for a part no view saw)
+        gl = lab_of(gen[cov].astype(np.float32) / 255)
+        gsum = np.zeros((len(F), 3))
+        np.add.at(gsum, tid, gl)
+        gcnt = np.bincount(tid, minlength=len(F))
+        gen_lab = np.where(gcnt[:, None] > 0, gsum / np.maximum(gcnt, 1)[:, None], np.nan)
+        flab, col, rough_k, metal_k, rec = paint_faces(V_gen, F, views_dir, shape_pt, gen_lab)
+    else:
+        cov, tid = master['cov'], master['fid']
+        got = load_cache(master.get('cache'), master['key'])
+        if got is None:
+            flab, col, rough_k, metal_k, rec = paint_faces(np.asarray(master['V'], np.float64), np.asarray(master['F'], np.int64),
+                                                           views_dir, shape_pt, lab_of(np.asarray(master['gen_rgb'], np.float32)))
+            save_cache(master.get('cache'), master['key'], flab, col, rough_k, metal_k, rec)
+        else:
+            flab, col, rough_k, metal_k, rec = got
+            print(f'[texture] parts: the master\'s regions from {master["cache"]}', flush=True)
+        rec = dict(rec, painted_on='master', master_faces=int(len(master['F'])))
+    out = np.zeros((H, W, 3), np.uint8)
+    out[cov] = (rgb_of(col)[flab[tid]] * 255).round().astype(np.uint8)
+    rough = np.full((H, W), 0.5, np.float32)
+    metal = np.zeros((H, W), np.float32)
+    rough[cov], metal[cov] = rough_k[flab[tid]], metal_k[flab[tid]]
+    if (~cov).any():                                             # the gutters padded with the nearest covered texel
+        _, (iy, ix) = ndimage.distance_transform_edt(~cov, return_indices=True)
+        out[~cov] = out[iy[~cov], ix[~cov]]
+        rough[~cov] = rough[iy[~cov], ix[~cov]]
+        metal[~cov] = metal[iy[~cov], ix[~cov]]
+    return out, (rough, metal), rec
+
+
+def load_cache(path, key):
+    """(flab, col, rough, metal, record) a run before left for this key, or None."""
+    if not path or not os.path.exists(path):
+        return None
+    try:
+        z = np.load(path, allow_pickle=False)
+        if str(z['key']) != key:
+            return None
+        return z['flab'], z['col'], z['rough'], z['metal'], json.loads(str(z['rec']))
+    except Exception:
+        return None
+
+
+def save_cache(path, key, flab, col, rough, metal, rec):
+    if path:
+        np.savez(path, key=key, flab=flab, col=col, rough=rough, metal=metal, rec=json.dumps(rec, ensure_ascii=False))
+
+
+def paint_faces(V_gen, F, views_dir, shape_pt, gen_lab):
+    """The regions on a mesh's faces (V_gen the generator's frame): (face label [nF], palette Lab [k, 3], roughness [k],
+    metallic [k], record). gen_lab the generator's colour per face (Lab, nan none)."""
     import torch
     from image_to_3d.output import texture_color as TC
     from image_to_3d.output import texture_regions as TR
     from image_to_3d.repair import zoom_check as ZC
-    H, W = gen.shape[:2]
-    G = np.asarray(verts_glb, np.float64)
-    V_gen = np.stack([G[:, 0], -G[:, 2], G[:, 1]], 1)            # (to_glb's (x, z, −y) back to the generator's)
-    F = np.asarray(faces, np.int64)
     nF = len(F)
     Wv = np.stack([V_gen[:, 0], -V_gen[:, 2], V_gen[:, 1]], 1)   # the cameras' world (zoom_check.render's)
     fn = np.cross(Wv[F[:, 1]] - Wv[F[:, 0]], Wv[F[:, 2]] - Wv[F[:, 0]])
@@ -767,15 +829,6 @@ def paint(gen, uv, verts_glb, faces, normals_glb, views_dir, shape_pt=None):
             rec['light_span'][views[vi][0]] = sp_
     fobs, fw, fspread = face_colour(lab_v, w_v)
     adj = face_adjacency(F, V_gen)
-    dr, rast, ft = TC._uv_raster(uv, F, H, W)
-    cov = (rast[0, ..., 3] > 0).cpu().numpy()
-    tid = (rast[0, ..., 3].long() - 1).cpu().numpy()[cov]
-    # the generator's colour per face (for a part no view saw)
-    gl = lab_of(gen[cov].astype(np.float32) / 255)
-    gsum = np.zeros((nF, 3))
-    np.add.at(gsum, tid, gl)
-    gcnt = np.bincount(tid, minlength=nF)
-    gen_lab = np.where(gcnt[:, None] > 0, gsum / np.maximum(gcnt, 1)[:, None], np.nan)
     flab, col, rough_k, metal_k, r2 = regions(fobs, fw, fspread, farea, adj, part, pts[:, 0], gen_lab)
     # each view's light, its paints the regions' (before the light is taken out): its direction, for the gloss and
     # the shadows
@@ -805,17 +858,7 @@ def paint(gen, uv, verts_glb, faces, normals_glb, views_dir, shape_pt=None):
     r2['gloss'] = [None if np.isnan(g) else round(float(g), 3) for g in gl_k]
     r2['metal_colours'] = int(metal_k.sum())
     rec.update(r2, parts_from=how)
-    out = np.zeros((H, W, 3), np.uint8)
-    out[cov] = (rgb_of(col)[flab[tid]] * 255).round().astype(np.uint8)
-    rough = np.full((H, W), 0.5, np.float32)
-    metal = np.zeros((H, W), np.float32)
-    rough[cov], metal[cov] = rough_k[flab[tid]], metal_k[flab[tid]]
-    if (~cov).any():                                             # the gutters padded with the nearest covered texel
-        _, (iy, ix) = ndimage.distance_transform_edt(~cov, return_indices=True)
-        out[~cov] = out[iy[~cov], ix[~cov]]
-        rough[~cov] = rough[iy[~cov], ix[~cov]]
-        metal[~cov] = metal[iy[~cov], ix[~cov]]
     print(f'[texture] parts: {json.dumps(rec, ensure_ascii=False)}', flush=True)
     if os.environ.get('TEX_RECORD'):                               # (make_asset's camera_corrections read it)
         json.dump(rec, open(os.environ['TEX_RECORD'], 'w'), indent=1, ensure_ascii=False)
-    return out, (rough, metal), rec
+    return flab, col, rough_k, metal_k, rec

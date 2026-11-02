@@ -9,7 +9,10 @@ remeshing assume one closed surface: on the double skin they push the two sheets
 shading) and wipe thin parts as noise. So the mesh is turned into a solid first:
   1 unsigned distance from the points of a voxel grid over the model's box (GPU BVH) — a voxel within `thickness`
     voxels of the surface is solid: every sheet becomes a slab at least one voxel thick, the two skins one slab
-  2 enclosed cavities filled (binary fill holes): a closed hull becomes solid; and (SOLID_FILL=close, default) the
+  2 enclosed cavities filled (binary fill holes): a closed hull becomes solid; then (SOLID_ESCAPE, 11-02) the hollows
+    the generator left as skins — seeing out along few of the 26 lattice directions, bounded mostly by wall (escape_fill);
+    and
+    (SOLID_FILL=close, default) the
     inside a closing by SOLID_CLOSE voxels encloses filled too (its bridges not kept — 11-02: they joined separate
     parts; it does not close a hole through a thin skin); filled again after the thicker slab and the diagonal fix
   3 (SOLID_EXTRACT=dc, default since 10-28) dual contouring (dual_contour): the topology from the slab SOLID_LEVEL
@@ -180,6 +183,92 @@ def well_composed(g):
         g |= fix
         added += n
     return g, added
+
+
+def escape_share(g):
+    """Per grid point: the share of the 26 lattice directions along which a straight line reaches the grid's border
+    through empty points only (an occupied point blocks — itself too). One sweep per direction, slice by slice along its
+    leading axis: a point escapes when it is empty and the next point along the direction escapes (past the border: out).
+    → float32 [same shape] 0…1 (GPU when there is one)."""
+    import torch
+    dev = 'cuda' if torch.cuda.is_available() else 'cpu'
+    emp = torch.from_numpy(~np.asarray(g, bool)).to(dev)
+    cnt = torch.zeros(emp.shape, dtype=torch.uint8, device=dev)
+    dirs = [(dx, dy, dz) for dx in (-1, 0, 1) for dy in (-1, 0, 1) for dz in (-1, 0, 1) if (dx, dy, dz) != (0, 0, 0)]
+    for d in dirs:
+        ax = next(i for i in range(3) if d[i])
+        oth = [d[i] for i in range(3) if i != ax]
+        e = emp.movedim(ax, 0)
+        esc = torch.empty_like(e)
+        n = e.shape[0]
+        prev = None
+        for i in (range(n - 1, -1, -1) if d[ax] > 0 else range(n)):
+            if prev is None:
+                esc[i] = e[i]
+            else:
+                pp = torch.nn.functional.pad(prev[None, None].to(torch.uint8), (1, 1, 1, 1), value=1)[0, 0].bool()
+                esc[i] = e[i] & pp[1 + oth[0]:1 + oth[0] + e.shape[1], 1 + oth[1]:1 + oth[1] + e.shape[2]]
+            prev = esc[i]
+        cnt += esc.movedim(0, ax).to(torch.uint8)
+        del esc
+    out = (cnt.float() / len(dirs)).cpu().numpy()
+    del emp, cnt
+    if dev == 'cuda':
+        torch.cuda.empty_cache()
+    return out
+
+
+def hollow_ratio(g, es, see):
+    """The hollows (connected empty points seeing out along under `see` of the 26 directions) and, per hollow, the share
+    of its boundary faces that are open (an empty point outside it, or the grid's border) rather than wall (a solid
+    point). → (labels int32 [shape], open share per label [n + 1], points per label [n + 1])"""
+    cand = ~g & (es < see)
+    lab, n = ndimage.label(cand)
+    del cand
+    wall = np.zeros(n + 1)
+    opn = np.zeros(n + 1)
+    for ax in range(3):
+        for sh in (1, -1):
+            nb_lab = np.roll(lab, -sh, axis=ax)
+            nb_g = np.roll(g, -sh, axis=ax)
+            edge = [slice(None)] * 3
+            edge[ax] = slice(-1, None) if sh == 1 else slice(0, 1)
+            nb_g[tuple(edge)] = False                       # (past the grid's border: open)
+            nb_lab[tuple(edge)] = 0
+            m = lab > 0
+            wall += np.bincount(lab[m & nb_g], minlength=n + 1)
+            opn += np.bincount(lab[m & ~nb_g & (nb_lab != lab)], minlength=n + 1)
+            del nb_lab, nb_g, m
+    size = np.bincount(lab.ravel(), minlength=n + 1)
+    return lab, opn / np.maximum(opn + wall, 1), size
+
+
+def escape_fill(g, see=None, open_max=None):
+    """(11-02 user) The hollows the generator left as skins filled — the iron ball's inside (a gap 0.075 × 0.038 of its
+    size at the top joined it to the outside, too wide for the closing above; the master was a closed skin 0.16 % of the
+    size thick, volume 0.0017 where the solid ball of its radius is ~0.065), a box boom open at one end, a cab through
+    its windows, a hollow tyre. The user's call: a game or physics asset is solid there; a thin pipe filled matters to
+    a high-precision simulation only, and a pipe that is the object itself is wide open.
+      hollow  connected empty points that see out along under SOLID_ESCAPE (0.2) of the 26 lattice directions
+      filled  when under SOLID_OPEN (0.21) of its boundary faces are open (an empty point outside it) rather than wall
+    Synthetic grids (11-02, open share at 0.2): the ball with its gap 0.002, a deep narrow bore 0.05, a box boom open at
+    one end 0.076, a hollow tyre 0.14, a pipe r 20 × 180 open at both ends 0.161, a cab with four windows 0.194 — filled;
+    a mug 0.237 (the nearest kept: the margin is the cab's 0.194), a cup 0.354, a pipe r 40 × 120 0.444, a truck's bed
+    0.453 — kept; a lattice boom and two plates 8 apart have no hollow. SOLID_ESCAPE=0: off. → (g, points filled, see)"""
+    see = float(os.environ.get('SOLID_ESCAPE', '0.2')) if see is None else see
+    open_max = float(os.environ.get('SOLID_OPEN', '0.21')) if open_max is None else open_max
+    if see <= 0:
+        return g, 0, see
+    lab, ratio, size = hollow_ratio(g, escape_share(g), see)
+    big = np.argsort(-size[1:])[:6] + 1
+    print('[solidify] the largest hollows (points, open share): '
+          + ', '.join(f'{int(size[k]):,} {ratio[k]:.3f}' for k in big if size[k]), flush=True)
+    fill = np.nonzero(ratio < open_max)[0]
+    fill = fill[fill > 0]
+    if not len(fill):
+        return g, 0, see
+    g2 = ndimage.binary_fill_holes(g | np.isin(lab, fill))
+    return g2, int((g2 & ~g).sum()), see
 
 
 DC_HELD = {}                  # (the last dual_contour's vertices held in their cells, at their centres; faces still crossing)
@@ -411,6 +500,11 @@ def main():
         # final mesh had faces inside it facing the wrong way and the analysis's volume +2.67 m³) the grid filled again
         # after each change, until the diagonal fix adds nothing — no cavity is left to contour
         g, n_wc, n_cav = filled | (dist < lv * h), 0, 0
+        te = time.time()
+        g, n_esc, esc_t = escape_fill(g)
+        print(f'[solidify] the hollows left as skins filled (seeing out along under {esc_t:.0%} of the 26 directions, '
+              f'mostly walled): +{n_esc:,} voxels '
+              f'({time.time() - te:.0f} s)', flush=True)
         for _ in range(4):
             g_ = ndimage.binary_fill_holes(g)
             n_cav += int((g_ & ~g).sum())

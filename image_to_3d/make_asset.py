@@ -355,6 +355,10 @@ def main():
     ap.add_argument('--boxes')
     ap.add_argument('--from', dest='start', default='panels')
     ap.add_argument('--lod2', action='store_true', help='one more level at 8 %% (after --lods)')
+    ap.add_argument('--lod-protect', type=float, default=float(os.environ.get('LOD_PROTECT', '0')),
+                    help='how strongly a LOD\'s collapse spares the thin walls, folds and boundaries (lod_weights.py; '
+                         '0 = a plain collapse, the default: on the 11-02 masters — closed skins ~0.16 %% of the size thick, '
+                         'the iron ball\'s volume 0.0017 — 97 %% of the vertices read as thin at a 10k target; 1 = on)')
     ap.add_argument('--imported', action='store_true',
                     help='the sheet argument is an imported glb (webui.import_glb made the job: source.glb, source.ply, its '
                          'mpu): only IMPORT_STEPS run — its shape closed, reduced, analysed, checked; its own colours as '
@@ -866,18 +870,33 @@ def main():
         """lod<i>.ply: the master cut to t faces (Blender's collapse — 10-27: fast-simplification's made 260 non-manifold
         edges on the car's LOD1 and CuMesh's hole filling in the bake failed on it), then kept as the master is
         (post_mesh --guard: flat shells out, crossings untangled; 11-01 user) — its checks in the record."""
+        # (11-02 user) the collapse spares the thin walls, folds and open / part boundaries (lod_weights.py, weighed for
+        # this target's edge length); how far the cut lies from the master is measured after (…ply.json 'deviation')
+        wz = P(f'lod{i}_weights.npz') if a.lod_protect > 0 else ''
+        if wz:
+            run([PY, *M('lod_weights'), 'weights', P('final.ply'), str(t), wz] + list(shape_env().values()), log)
         blender([winpath(P('final.ply')), winpath(P(f'lod{i}.ply')), winpath(P(f'lod{i}.blend')), str(t), 'holes=0',
-                 f'sym={mirror()}'], log)
+                 f'sym={mirror()}'] + (['weights=' + winpath(wz), f'protect={a.lod_protect}'] if wz else []), log)
         run([PY, *M('post_mesh'), '--guard', P(f'lod{i}.ply'), P(f'lod{i}.ply'), str(1.0 / solid_grid())], log)
-        rec.setdefault('lods', {})[f'lod{i}'] = json.load(open(P(f'lod{i}.ply') + '.json'))
+        run([PY, *M('lod_weights'), 'deviation', P('final.ply'), P(f'lod{i}.ply'), wz, P(f'lod{i}_deviation.json'),
+             str(mpu())], log)
+        r_ = json.load(open(P(f'lod{i}.ply') + '.json'))
+        r_['deviation'] = json.load(open(P(f'lod{i}_deviation.json')))
+        json.dump(r_, open(P(f'lod{i}.ply') + '.json', 'w'), indent=1)
+        for f in (wz, P(f'lod{i}_deviation.json')):
+            if f and os.path.exists(f):
+                os.remove(f)
+        rec.setdefault('lods', {})[f'lod{i}'] = r_
         return P(f'lod{i}.ply')
 
     def bake():
         rails_ply = P('final_rails.ply') if os.path.exists(P('final_rails.ply')) else 'none'
         t0 = lod_levels()[0][1]
+        if os.path.exists(P('paint_master.npz')):         # (a new texture: the master's regions decided again)
+            os.remove(P('paint_master.npz'))
         run([PY, *M('bake'), P('raw.pt'), reduced(0, t0) if t0 else P('final.ply'), P('lod0.glb'), str(a.tex), rails_ply, '0'], log,
             env=dict({'MIRROR': str(mirror()), 'MPU': str(mpu()), 'NORMAL_HIGH': P('smooth.ply'),
-                      'TEX_RECORD': P('texture_parts.json')}, **lines_env(), **tex_env(), **shape_env()))
+                      'TEX_RECORD': P('texture_parts.json')}, **lines_env(), **tex_env(), **shape_env(), **master_env()))
         corrections()
 
     def corrections():
@@ -915,6 +934,11 @@ def main():
         # volume is its own colours
         return {} if a.imported else {'VIEWS_DIR': P(rec.get('views_dir', 'views'))}
 
+    def master_env():
+        # (11-02 user) every level's texture read on the dense master (final.ply) through each texel's point on it
+        # (bake.py HIGH → high_low.py); the regions decided on the master once, kept for the next levels (PAINT_CACHE)
+        return {'HIGH': P('final.ply'), 'PAINT_CACHE': P('paint_master.npz')}
+
     def lod():
         """LOD1 on (--lods): each cut from the master, its texture half the one before (at most 2048, at least 512), the
         railings on LOD1 only; a level the master has no more faces than is the master's."""
@@ -927,7 +951,7 @@ def main():
             tx, rl = min(2048, max(512, a.tex >> i)), rails_ply if i == 1 else 'none'
             run([PY, *M('bake'), P('raw.pt'), reduced(i, t) if t else P('final.ply'), P(f'lod{i}.glb'), str(tx), rl, '0'], log,
                 env=dict({'MIRROR': str(mirror()), 'MPU': str(mpu()),
-                          'NORMAL_HIGH': P('smooth.ply')}, **lines_env(), **tex_env(), **shape_env()))
+                          'NORMAL_HIGH': P('smooth.ply')}, **lines_env(), **tex_env(), **shape_env(), **master_env()))
         check()
 
     def sheet():

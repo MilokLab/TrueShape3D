@@ -165,8 +165,16 @@ def main():
     n0 = len(coords)
     coords, attrs = dilate(coords, attrs, g, int(__import__('os').environ.get('DILATE', 2)))
     print(f'[bake] colour volume {n0:,} → {len(coords):,} voxels (widened for a surface off the generated one)', flush=True)
+    # HIGH (11-02 user): the dense master this mesh was cut from (make_asset's final.ply, the generator frame) — the
+    # texels read their colour where they fall on it (high_low.py), not on this mesh's own surface
+    high = os.environ.get('HIGH')
+    HV = HF = None
+    if high and os.path.exists(high):
+        hm_ = trimesh.load(high, force='mesh', process=False)
+        HV, HF = np.asarray(hm_.vertices, np.float64), np.asarray(hm_.faces)
+        del hm_
     if os.environ.get('NO_BLACK', '1') == '1':
-        coords, attrs, share = no_black(coords, attrs, g, V, F)
+        coords, attrs, share = no_black(coords, attrs, g, *((HV, HF) if HV is not None else (V, F)))
         print(f'[bake] surface reading only empty voxels: {share:.3f} → filled from the nearest held colour', flush=True)
     f = torch.tensor(F, dtype=torch.int32)
     glb = o_voxel.postprocess.to_glb(
@@ -180,6 +188,28 @@ def main():
         from image_to_3d.output import shade_normals as SN
         glb, st = SN.shade(glb, float(os.environ.get('SHADE_SHARP', '30')), float(os.environ.get('SHADE_POW', '1')))
         print(f'[bake] shading normals: {st}', flush=True)
+    corr = None
+    if HV is not None:
+        from image_to_3d.output import high_low as HL
+        tc = time.time()
+        Hh, Ww = np.asarray(glb.visual.material.baseColorTexture).shape[:2]
+        HVg = np.stack([HV[:, 0], HV[:, 2], -HV[:, 1]], 1)            # (to_glb's frame: (x, z, −y))
+        corr = HL.texels(glb.visual.uv, glb.faces, glb.vertices, glb.vertex_normals, Hh, Ww, HVg, HF)
+        # the generator's volume read at the master points (to_glb read it on this mesh's own surface)
+        q = corr['point']
+        a_ = sample(attrs, coords, g, torch.stack([q[:, 0], -q[:, 2], q[:, 1]], 1).contiguous()).float().cpu().numpy()
+        lay, cov_ = r['layout'], corr['cov']
+        mat_ = glb.visual.material
+        bc = np.asarray(mat_.baseColorTexture.convert('RGBA')).copy()
+        mr_ = np.asarray(mat_.metallicRoughnessTexture.convert('RGB')).copy()
+        u8 = lambda x: np.clip(x * 255, 0, 255).astype(np.uint8)
+        bc[cov_, :3] = u8(a_[:, lay['base_color']])
+        if 'alpha' in lay:
+            bc[cov_, 3] = u8(a_[:, lay['alpha']])[:, 0]
+        mr_[cov_, 1], mr_[cov_, 2] = u8(a_[:, lay['roughness']])[:, 0], u8(a_[:, lay['metallic']])[:, 0]
+        mat_.baseColorTexture = Image.fromarray(HL.fill_gutters(bc, cov_))
+        mat_.metallicRoughnessTexture = Image.fromarray(HL.fill_gutters(mr_, cov_))
+        print(f'[bake] texels on the master ({len(HF):,} faces): {corr["record"]} ({time.time() - tc:.0f} s)', flush=True)
     # with VIEWS_DIR: the base colour from the drawn views' pixels, registered and blended with the generator's
     # (texture_color.py project), then the colour distribution matched (match) — the one texture line (user 10-18);
     # without it the generator's colour volume alone
@@ -194,8 +224,20 @@ def main():
             # (11-01, the default) painted per region of the 3D shape — stage 6's parts, their observed colours
             # (texture_parts.py)
             from image_to_3d.output import texture_parts as TP
+            master = None
+            if corr is not None:
+                # the regions on the master's faces (once per master — PAINT_CACHE keeps them for the next LOD), each
+                # texel its master face's
+                cen = torch.tensor(HV[HF].mean(1), dtype=torch.float32, device='cuda')
+                grgb = sample(attrs, coords, g, cen).float().cpu().numpy()[:, r['layout']['base_color']]
+                tex_env = sorted((k, v) for k, v in os.environ.items() if k.startswith('TEX_') and k != 'TEX_RECORD')
+                st_ = lambda f: (os.path.getsize(f), os.stat(f).st_mtime_ns) if f and os.path.exists(f) else None
+                key = repr((os.path.abspath(high), st_(high), os.path.abspath(os.environ['VIEWS_DIR']), st_(shape_path),
+                            st_(raw_path), tex_env, os.environ.get('MIRROR', '1')))
+                master = dict(V=HV, F=HF, gen_rgb=np.clip(grgb, 0, 1), cov=corr['cov'], fid=corr['fid'],
+                              cache=os.environ.get('PAINT_CACHE'), key=key)
             texI, rough_map, _ = TP.paint(texI, uvs, np.asarray(glb.vertices), np.asarray(glb.faces),
-                                          np.asarray(glb.vertex_normals), os.environ['VIEWS_DIR'], shape_path)
+                                          np.asarray(glb.vertex_normals), os.environ['VIEWS_DIR'], shape_path, master=master)
         elif mode == 'regions':
             # (10-29) painted again from the views' material regions (texture_regions.py)
             from image_to_3d.output import texture_regions as TR

@@ -1,7 +1,7 @@
 """Blender clean-up of a prepared mesh (run by Windows Blender: blender.exe -b --python blender_fix.py -- <args>).
 
 args: <in.ply> <out.ply> <out.blend> <faces target> [sub=<levels, 0>] [crease=<°, 35>] [planar=<°, 0>] [rails=<rails.json>]
-      [holes=<edges, 64; 0 = none — rails.py fills them on the GPU>] [sym=<1 | 0>]
+      [holes=<edges, 64; 0 = none — rails.py fills them on the GPU>] [sym=<1 | 0>] [weights=<lod_weights.npz> protect=<1>]
 
   1 merge by distance (vertices closer than 1e-5 of the unit cube)
   2 symmetrize from +X: the side the side view saw (its camera sits at +X of the generator's frame) is copied onto the
@@ -12,7 +12,7 @@ args: <in.ply> <out.ply> <out.blend> <faces target> [sub=<levels, 0>] [crease=<�
     the surface densified and rounded where it curves, the creased edges kept sharp
   6 decimate (collapse = QEM, symmetric about X, triangulated) to the face target: an edge collapses where it changes
     the shape least — flat and straight runs end up in few large triangles, curves and folds keep dense ones (the
-    adaptive density of a hand-made or Meshy mesh)
+    adaptive density of a hand-made or Meshy mesh); with weights= the vertices lod_weights.py protects are spared
   7 (planar > 0) neighbouring faces within that angle of each other dissolved into one polygon and re-triangulated:
     what QEM left of a flat panel becomes a handful of long triangles
   8 (rails) the straight railing paths of rails.py built as tubes (top rail r = 2.4 cm, stanchions r = 1.8 cm every
@@ -96,6 +96,27 @@ if faces() > target:
     md = ob.modifiers.new('decimate', 'DECIMATE')
     md.decimate_type = 'COLLAPSE'
     md.ratio = target / faces()
+    if opt.get('weights'):
+        # (11-02 user) lod_weights.py's per-vertex protection (thin walls, folds, open and part boundaries), matched by
+        # position (the clean-up above renumbered the vertices), read inverted: a weight spares the vertex — measured on
+        # Blender 5.0: exactly 1 locks it, under 1 a graded sparing; factor = protect=<…, 1>
+        from mathutils import kdtree
+        z = np.load(opt['weights'])
+        P_, W_ = z['pos'].astype(np.float64), z['w'].astype(np.float64)
+        P_[:, 0] -= cx
+        kd = kdtree.KDTree(len(P_))
+        for i_, p_ in enumerate(P_):
+            kd.insert(p_, i_)
+        kd.balance()
+        q_ = np.round(np.array([W_[kd.find(v.co)[1]] for v in ob.data.vertices]) * 20) / 20
+        vg = ob.vertex_groups.new(name='protect')
+        for lv in np.unique(q_[q_ > 0]):
+            vg.add(np.nonzero(q_ == lv)[0].tolist(), float(lv), 'REPLACE')
+        md.vertex_group = 'protect'
+        md.invert_vertex_group = True
+        md.vertex_group_factor = float(opt.get('protect', 1.0))
+        print(f'[blender] protection: {int((q_ > 0.45).sum()):,} of {len(q_):,} vertices over 0.45, factor '
+              f'{md.vertex_group_factor} ({time.time() - t0:.0f} s)', flush=True)
     md.use_symmetry = sym
     md.symmetry_axis = 'X'
     md.use_collapse_triangulate = True

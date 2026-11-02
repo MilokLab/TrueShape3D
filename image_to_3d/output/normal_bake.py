@@ -3,7 +3,7 @@ asset had a colour texture alone — Meshy's carries a normal map too; the 4.6M-
 ~0.5M by QEM, and what QEM takes off comes back on screen through this map).
 
   per texel   the low mesh's point, normal and tangent frame (interpolated in UV space, texture_color._uv_raster),
-              the nearest point of the dense surface (cumesh BVH) and its normal (the dense mesh's vertex normals
+              its point on the dense surface (high_low.correspond: the nearest, or along the low normal) and its normal (the dense mesh's vertex normals
               by the hit's barycentrics), written in the tangent frame: (t, b, n) → RGB 0.5 + 0.5 · xyz
   tangents    per vertex from the UVs (each face's dP/du, dP/dv, summed, made orthogonal to the normal), the sign in
               w: glTF's bitangent = cross(normal, tangent) · w. They go into the glb as TANGENT, so a viewer uses the
@@ -91,8 +91,16 @@ def bake(V, F, UV, N, HV, HF, H, W, chunk=1 << 21):
                        torch.tensor(np.asarray(HF), dtype=torch.int32, device='cuda'))
     out = torch.zeros(len(p), 3, device='cuda')
     flat = torch.zeros(len(p), dtype=torch.bool, device='cuda')
+    # (11-02 user) the dense point as the colour's: the nearest when the low surface lies on it, else along the low
+    # normal (high_low.correspond — on a cut thin part the nearest point can be the far side's, which gave a flat texel)
+    from image_to_3d.output import high_low as HL
+    HVt = torch.tensor(np.asarray(HV), dtype=torch.float32, device='cuda')
+    size = float((HVt.max(0).values - HVt.min(0).values).max())
+    fi_all, uvw_all, _, _ = HL.correspond(p.contiguous(), n.contiguous(), bvh, HVt, HFt, HL.face_normals(HVt, HFt),
+                                          float(__import__('os').environ.get('BAKE_CAGE', '0.02')) * size,
+                                          float(__import__('os').environ.get('BAKE_SNAP', '0.001')) * size)
     for s in range(0, len(p), chunk):
-        _, fi, uvw = bvh.unsigned_distance(p[s:s + chunk].contiguous(), return_uvw=True)
+        fi, uvw = fi_all[s:s + chunk], uvw_all[s:s + chunk]
         hn = torch.nn.functional.normalize((HN[HFt[fi]] * uvw[..., None]).sum(1), dim=1)
         ns, ts, bs = n[s:s + chunk], t[s:s + chunk], b[s:s + chunk]
         bad = (hn * ns).sum(1) < 0.2                        # (the far side of a thin part, or no normal)
