@@ -818,6 +818,9 @@ label.sw{display:flex;gap:8px;align-items:flex-start;padding:5px 0;border-bottom
   <span class="tog" id="multi" title="단일: 턴어라운드 시트 한 장 · 멀티: 시점마다 그림 한 장"></span><span id="m_multi" class="st">멀티 이미지</span></div>
   <div id="drop"></div>
   <input type="file" id="file" accept="image/*,.glb" multiple hidden><div id="thumb" class="st" style="margin-top:6px"></div></div>
+ <div class="blk"><h3>3D 모델 불러오기</h3><div class="row"><button id="glbbtn">glb 불러오기</button>
+  <small class="st">다른 도구로 만든 glb — 형상 정리·분석과 텍스처를 이 파이프라인으로</small></div>
+  <input type="file" id="glbfile" accept=".glb" multiple hidden></div>
  <div class="blk"><h3>이름 · 실제 크기</h3><div class="row"><input id="label" class="w" placeholder="이름"></div>
   <div class="row" style="margin-top:6px"><input id="length" type="number" step="0.01" min="0" style="width:90px" placeholder="m"> m <small class="st">가장 긴 변</small></div></div>
  <div class="blk"><h3>해상도</h3><div class="seg"><button data-q="low" class="sel">저해상도</button><button data-q="high">고해상도</button></div></div>
@@ -883,6 +886,8 @@ $('#multi').onclick=()=>{multi=!multi;try{localStorage.setItem('multi',multi?'1'
 const drop=$('#drop');drop.onclick=()=>$('#file').click();$('#file').onchange=e=>up([...e.target.files]);
 drop.ondragover=e=>{e.preventDefault();drop.classList.add('on')};drop.ondragleave=()=>drop.classList.remove('on');
 drop.ondrop=e=>{e.preventDefault();drop.classList.remove('on');up([...e.dataTransfer.files])};
+// (11-02 user) a glb's own button: the import was only the picture box taking a .glb, not to be found
+$('#glbbtn').onclick=()=>$('#glbfile').click();$('#glbfile').onchange=async e=>{await up([...e.target.files]);e.target.value='';};
 function thumb(src,name){$('#thumb').innerHTML=src?`<img src="${src}" style="max-width:100%;max-height:110px;border:1px solid var(--line);border-radius:4px;display:block"><div>${name||''}</div>`:'';}
 const strip=(srcs,note)=>$('#thumb').innerHTML=`<div class="strip">${srcs.map(s=>`<img src="${s}">`).join('')}</div><div>${note}</div>`;
 async function up(fs){if(!fs.length)return;

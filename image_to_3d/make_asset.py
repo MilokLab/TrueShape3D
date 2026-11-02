@@ -299,6 +299,12 @@ CLEAN_FILES = ['dense.ply', 'dense_nr.ply', 'qem.ply', 'hull.ply', 'final_gen.pl
 S6_KEEP = {'shape.pt', 'shape_parts.npz', 'shape.json'}
 
 
+def lod_files(o, exts):
+    """The pipeline's own lod<i>.<ext> in o — only those names: a copy the user put beside them (11-02: "lod0(1만면).glb")
+    is neither removed nor read as a level (its name stopped the LOD step with an IndexError)."""
+    return sorted(f for f in os.listdir(o) if re.fullmatch(r'lod\d+\.(%s)' % '|'.join(exts), f))
+
+
 def clean_intermediate(o):
     """The job folder's intermediates removed (CLEAN_*) → MB freed."""
     freed = 0
@@ -311,7 +317,7 @@ def clean_intermediate(o):
         if os.path.isdir(p):
             freed += size(p)
             shutil.rmtree(p, ignore_errors=True)
-    for f in CLEAN_FILES + [os.path.basename(x) for x in glob.glob(os.path.join(o, 'lod*.ply')) + glob.glob(os.path.join(o, 'lod*.blend'))]:
+    for f in CLEAN_FILES + lod_files(o, ('ply', 'blend')):
         p = os.path.join(o, f)
         if os.path.exists(p):
             freed += size(p)
@@ -914,9 +920,9 @@ def main():
         railings on LOD1 only; a level the master has no more faces than is the master's."""
         rails_ply = P('final_rails.ply') if os.path.exists(P('final_rails.ply')) else 'none'
         levels = lod_levels()
-        for f in glob.glob(P('lod*.glb')):                # (a run before with more levels)
-            if int(re.findall(r'lod(\d+)\.glb$', f)[0]) >= len(levels):
-                os.remove(f)
+        for f in lod_files(o, ('glb',)):                  # (a run before with more levels)
+            if int(re.match(r'lod(\d+)', f).group(1)) >= len(levels):
+                os.remove(P(f))
         for i, t in levels[1:]:
             tx, rl = min(2048, max(512, a.tex >> i)), rails_ply if i == 1 else 'none'
             run([PY, *M('bake'), P('raw.pt'), reduced(i, t) if t else P('final.ply'), P(f'lod{i}.glb'), str(tx), rl, '0'], log,
