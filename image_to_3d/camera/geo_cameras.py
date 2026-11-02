@@ -25,6 +25,7 @@ import numpy as np
 
 import torch  # noqa: E402
 from PIL import Image  # noqa: E402
+from image_to_3d import paths as i3d_paths  # noqa: E402  (the models' fp16 copies, 11-02; `paths` is the image list here)
 
 # no autocast weight cache (10-15 VRAM): the models run bf16 autocast over fp32 weights and the cache keeps a bf16 copy
 # of every weight beside them — MapAnything peaked at 7.65 GB with it; uncached each layer's copy is made for its op and
@@ -69,7 +70,7 @@ def run_vggt(paths, dev):
         # angles within 1.2° and points within 0.1 % of the object of the CPU fp32 run, 160 s → 3 s)
         wdt = torch.bfloat16 if (dev == 'cuda' and os.environ.get('VGGT_DTYPE', 'bf16') == 'bf16') else None
         if key not in _MODELS:
-            m_ = VGGT.from_pretrained('facebook/VGGT-1B-Commercial')
+            m_ = VGGT.from_pretrained(i3d_paths.model('facebook/VGGT-1B-Commercial'))
             m_.track_head = None        # (only used with query points, never given here — its weights not carried)
             if wdt:
                 # the aggregator's linear and conv weights only (most of the model): its heads run part of their work
@@ -109,7 +110,7 @@ def run_vggt(paths, dev):
 def run_mapanything(paths, dev):
     from mapanything.models import MapAnything
     from mapanything.utils.image import load_images
-    model = MapAnything.from_pretrained('facebook/map-anything-apache').to(dev).eval()
+    model = MapAnything.from_pretrained(i3d_paths.model('facebook/map-anything-apache')).to(dev).eval()
     views = load_images(paths)
     with torch.no_grad():
         preds = model.infer(views, memory_efficient_inference=True, use_amp=dev == 'cuda', amp_dtype='bf16',

@@ -7,6 +7,7 @@ import os
 import time
 
 import torch
+from image_to_3d import paths  # noqa: E402  (the models' fp16 copies, 11-02)
 
 THRESHOLD = 0.3
 
@@ -16,8 +17,10 @@ class Sam3Parts:
 
     def __init__(self):
         from transformers import Sam3Model, Sam3Processor
-        self.proc = Sam3Processor.from_pretrained('facebook/sam3')
-        self.model = Sam3Model.from_pretrained('facebook/sam3').to('cuda').eval()
+        self.proc = Sam3Processor.from_pretrained(paths.model('facebook/sam3'))
+        # (11-02) fp32 parameters whatever the stored dtype (its fp16 copy, paths.model): transformers otherwise keeps the
+        # stored fp16 and computes in it — one view's query found 17 lights in place of 16
+        self.model = Sam3Model.from_pretrained(paths.model('facebook/sam3'), dtype=torch.float32).to('cuda').eval()
         self.text = {}
 
     @torch.no_grad()

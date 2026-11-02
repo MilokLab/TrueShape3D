@@ -45,7 +45,8 @@ def _moge2():
     # and no forked child could use CUDA after that; XFORMERS_ENABLE_TRITON=1, set in main, gives its answer for the
     # GPUs this project runs on (8.0+, Triton installed) without asking. Checked: a forked child's depth equal to 0.0)
     from moge.model.v2 import MoGeModel
-    return MoGeModel.from_pretrained('Ruicheng/moge-2-vitl-normal').eval()
+    from image_to_3d import paths
+    return MoGeModel.from_pretrained(paths.model('Ruicheng/moge-2-vitl-normal', 'model.pt')).eval()
 
 
 MODEL_LOADERS = {'birefnet': _birefnet, 'dinov3': _dinov3, 'moge2': _moge2}

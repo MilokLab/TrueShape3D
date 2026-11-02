@@ -1,3 +1,4 @@
+# (11-02 user: the install's size) left out — open3d, gradio, gradio_client, hf-gradio, pandas: the model repositories' demos, benchmarks and data scripts; the witnesses' outputs identical without them
 # envs/mono: Depth Anything 3, MoGe-2 (flex_gemm is built from source: install.sh sets CUDA_HOME) — frozen from the tested environment (pip freeze, 2026-10-19); setup/install.sh installs it with --no-deps.
 --extra-index-url https://download.pytorch.org/whl/cu124
 addict==2.4.0
@@ -36,11 +37,8 @@ flex_gemm @ git+https://github.com/JeffreyXiang/FlexGEMM.git@b2fadb29d41846c7981
 fonttools==4.65.0
 fsspec==2026.7.0
 glcontext==3.0.0
-gradio==6.29.1
-gradio_client==2.7.2
 groovy==0.1.2
 h11==0.16.0
-hf-gradio==0.4.1
 hf-xet==1.6.0
 httpcore==1.0.9
 httpcore2==2.13.1
@@ -95,7 +93,6 @@ nvidia-nccl-cu12==2.21.5
 nvidia-nvjitlink-cu12==12.4.127
 nvidia-nvtx-cu12==12.4.127
 omegaconf==2.3.1
-open3d==0.20.0
 opencv-python==4.11.0.86
 opencv-python-headless==5.0.0.93
 opentelemetry-api==1.45.0
@@ -103,7 +100,6 @@ opt-einsum-fx==0.1.4
 opt_einsum==3.4.0
 orjson==3.12.0
 packaging==26.3
-pandas==2.3.3
 parso==0.8.7
 pexpect==4.9.0
 pillow==12.3.0

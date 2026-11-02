@@ -9,7 +9,8 @@ Everything sits under one folder, I3D_HOME (default: runtime/ beside the package
     runtime/weights/    Pixal3D (pipeline_mv.json, ckpts/, ckpts_native/), DINOv3, BiRefNet
     runtime/syslib/     OpenGL libraries unpacked without root (only when the system has none)
 
-The Hugging Face models (SAM 3, VGGT, MapAnything, DA3, MoGe-2) stay in the usual Hugging Face cache (HF_HOME).
+The Hugging Face models (SAM 3, VGGT, MapAnything, DA3, MoGe-2) come through the usual Hugging Face cache (HF_HOME);
+set-up keeps fp16 copies of them in runtime/weights/native/ and drops the fp32 originals (model(), tools/native_hf.py).
 Each path can be moved alone by its environment variable. Standard library only: every environment imports this.
 """
 import glob
@@ -28,7 +29,10 @@ MONO_PY = os.environ.get('MONO_PY', os.environ.get('I3D_MONO_PY', os.path.join(H
 
 PIXAL3D = os.environ.get('I3D_PIXAL3D', os.path.join(SRC, 'Pixal3D'))
 P3D_WEIGHTS = os.environ.get('P3D_WEIGHTS', os.path.join(WEIGHTS, 'Pixal3D'))
-DINO = os.environ.get('DINO_WEIGHTS', os.path.join(WEIGHTS, 'dinov3-vitl16-pretrain-lvd1689m'))
+# (11-02) its fp16 copy (tools/native_hf.py) when set-up made one — the loaders ask for fp32 parameters
+_DINO_NATIVE = os.path.join(os.environ.get('I3D_NATIVE', os.path.join(WEIGHTS, 'native')), 'facebook--dinov3-vitl16-pretrain-lvd1689m')
+DINO = os.environ.get('DINO_WEIGHTS', _DINO_NATIVE if os.path.exists(os.path.join(_DINO_NATIVE, 'model.safetensors'))
+                      else os.path.join(WEIGHTS, 'dinov3-vitl16-pretrain-lvd1689m'))
 BIREFNET = os.environ.get('BIREFNET_DIR', os.path.join(WEIGHTS, 'birefnet_general'))
 # TripoSplat (VAST-AI, MIT; 10-26 evidence flow: one 3DGS per drawn view, its view-facing patch as stage 4's evidence) —
 # the official code with its ckpts/ beside it (docs/SETUP.md)
@@ -36,6 +40,24 @@ TRIPOSPLAT = os.environ.get('I3D_TRIPOSPLAT', os.path.join(SRC, 'TripoSplat'))
 SYSLIB = os.environ.get('I3D_SYSLIB', os.path.join(HOME, 'syslib', 'root', 'usr', 'lib', 'x86_64-linux-gnu'))
 
 WSL = shutil.which('wsl.exe') is not None and os.path.exists('/proc/sys/fs/binfmt_misc/WSLInterop')
+
+
+NATIVE = os.environ.get('I3D_NATIVE', os.path.join(WEIGHTS, 'native'))
+
+
+def native_dir(repo):
+    """Where tools/native_hf.py puts a Hugging Face model's fp16 copy (11-02 user: the install's size)."""
+    return os.path.join(NATIVE, repo.replace('/', '--'))
+
+
+def model(repo, file=None):
+    """What a loader's from_pretrained takes for `repo`: its fp16 copy's folder (or `file` in it) when the copy is
+    there, else the repo id — the Hugging Face cache, as before. The models build their parameters in fp32 and cast
+    the stored tensors into them, so they compute as before."""
+    d = native_dir(repo)
+    if os.path.isdir(d) and any(f.endswith(('.safetensors', '.pt')) for f in os.listdir(d)):
+        return os.path.join(d, file) if file else d
+    return repo
 
 
 def hf_hub_cache():

@@ -1,5 +1,6 @@
 """The model weights, at the revisions the pipeline was tested with (setup/install.sh runs it; again after a failure:
-what is there is kept). About 34 GB when done (TripoSplat's 3.6 GB included). The Pixal3D fp32 originals (24 GB) come one file at a time: each is
+what is there is kept). About 27 GB when done (TripoSplat's 3.6 GB included; 11-02: the Hugging Face models and DINOv3
+as fp16 copies, −7.7 GB). The Pixal3D fp32 originals (24 GB) come one file at a time: each is
 turned into the native-dtype copy the generator reads (tools/native_weights.py) and removed before the next one.
 
 usage: PYTHONPATH=. runtime/envs/main/bin/python setup/download_weights.py
@@ -56,6 +57,9 @@ def gated(repo, err):
 def hf_cache():
     for repo, rev, files in HF_CACHE:
         print(f'-- {repo}')
+        if paths.model(repo) != repo:
+            print('   its fp16 copy there (runtime/weights/native) — not downloaded again')
+            continue
         try:
             for f in files:
                 hf_hub_download(repo, f, revision=rev)
@@ -99,7 +103,7 @@ def birefnet():
 
 def dinov3():
     print(f'-- {DINO}')
-    if os.path.exists(os.path.join(paths.DINO, 'model.safetensors')):
+    if os.path.exists(os.path.join(paths.DINO, 'model.safetensors')):   # (the original or, after native(), its copy)
         return
     pth = os.path.join(paths.WEIGHTS, DINO_PTH)
     if os.path.exists(pth):
@@ -132,6 +136,10 @@ if __name__ == '__main__':
     birefnet()
     dinov3()
     torch_hub()
+    # (11-02 user: the install's size) the fp32 Hugging Face models and DINOv3 kept as fp16 copies, the originals
+    # removed (tools/native_hf.py: the models still build fp32 parameters — checked against the originals' outputs)
+    subprocess.run([sys.executable, os.path.join(ROOT, 'tools', 'native_hf.py'), '--remove'], check=True,
+                   env=dict(os.environ, PYTHONPATH=ROOT))
     sizes = sum(os.path.getsize(f) for f in glob.glob(os.path.join(paths.WEIGHTS, '**'), recursive=True) if os.path.isfile(f))
     print(f'\nweights in {paths.WEIGHTS}: {sizes / 1e9:.1f} GB (+ the Hugging Face cache, {paths.hf_hub_cache()})')
     if missing:

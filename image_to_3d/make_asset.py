@@ -80,7 +80,10 @@ def weight_files():
     the loads were disk-bound after the cache drops, MapAnything 39 s, SAM 3 27 s, VGGT 10–25 s, Pixal3D 13–20 s a run)."""
     import glob
     H = paths.hf_hub_cache()
-    hf = lambda m, f: sorted(glob.glob(f'{H}/models--{m}/snapshots/*/{f}'))[:1]
+    # (11-02) the model's fp16 copy when set-up made one (paths.model), else its file in the Hugging Face cache
+    hf = lambda m, f: ([os.path.join(paths.native_dir(m.replace('--', '/', 1)), f)]
+                       if os.path.exists(os.path.join(paths.native_dir(m.replace('--', '/', 1)), f))
+                       else sorted(glob.glob(f'{H}/models--{m}/snapshots/*/{f}'))[:1])
     nat = lambda *n: [f'{paths.P3D_WEIGHTS}/ckpts_native/{x}.safetensors' for x in n]
     dino = glob.glob(f'{paths.DINO}/*.safetensors')
     shape = nat('slat_flow_img2shape_dit_1_3B_512_bf16_mv', 'slat_flow_img2shape_dit_1_3B_1024_bf16_mv', 'shape_dec_next_dc_f16c32_fp16')

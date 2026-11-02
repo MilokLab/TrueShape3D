@@ -23,6 +23,7 @@ import time
 import numpy as np
 import torch
 from PIL import Image
+from image_to_3d import paths  # noqa: E402  (the models' fp16 copies, 11-02)
 
 # no autocast weight cache (10-15 VRAM): the models run bf16 autocast over fp32 weights and the cache keeps a bf16 copy
 # of every weight beside them — MapAnything peaked at 7.65 GB with it; uncached each layer's copy is made for its op and
@@ -64,7 +65,7 @@ def run_mapanything(vs, out):
     # (336) instead: a third of the tokens
     from image_to_3d import tick
     tick('witness MapAnything imports', key='w')
-    model = MapAnything.from_pretrained('facebook/map-anything-apache').to('cuda').eval()
+    model = MapAnything.from_pretrained(paths.model('facebook/map-anything-apache')).to('cuda').eval()
     tick('witness MapAnything model load', key='w', sync=True)
     views = [dict(img=torch.tensor(v['rgb']), intrinsics=torch.tensor(v['K']), camera_poses=torch.tensor(v['c2w']),
                   is_metric_scale=torch.tensor([False])) for v in vs]
@@ -82,7 +83,7 @@ def run_da3(vs, out):
     from depth_anything_3.api import DepthAnything3
     from image_to_3d import tick
     tick('witness DepthAnything3 imports', key='w')
-    model = DepthAnything3.from_pretrained('depth-anything/DA3-BASE').to('cuda')
+    model = DepthAnything3.from_pretrained(paths.model('depth-anything/DA3-BASE')).to('cuda')
     tick('witness DepthAnything3 model load', key='w', sync=True)
     ext = np.stack([np.linalg.inv(v['c2w']) for v in vs])            # OpenCV world-to-camera
     # (11-01) our cameras only from three views on: DA3 aligns its camera path to ours (Umeyama), and two camera centres
@@ -98,7 +99,7 @@ def run_moge2(vs, out):
     from moge.model.v2 import MoGeModel
     from image_to_3d import tick
     tick('witness MoGeModel imports', key='w')
-    model = MoGeModel.from_pretrained('Ruicheng/moge-2-vitl-normal').to('cuda').eval()
+    model = MoGeModel.from_pretrained(paths.model('Ruicheng/moge-2-vitl-normal', 'model.pt')).to('cuda').eval()
     tick('witness MoGeModel model load', key='w', sync=True)
     for v in vs:
         x = torch.tensor(v['rgb'], dtype=torch.float32, device='cuda').permute(2, 0, 1) / 255

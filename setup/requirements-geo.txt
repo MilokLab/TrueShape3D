@@ -1,3 +1,4 @@
+# (11-02 user: the install's size) left out — gradio, gradio_client, hf-gradio, rerun-sdk, pyarrow, pandas: the model repositories' demos, benchmarks and data scripts; the witnesses' outputs identical without them
 # envs/geo: VGGT-1B-Commercial, MapAnything — frozen from the tested environment (pip freeze, 2026-10-19); setup/install.sh installs it with --no-deps.
 --extra-index-url https://download.pytorch.org/whl/cu124
 absl-py==2.5.0
@@ -22,12 +23,9 @@ fastapi==0.142.2
 filelock==3.32.3
 fonttools==4.65.0
 fsspec==2026.7.0
-gradio==6.29.1
-gradio_client==2.7.2
 groovy==0.1.2
 grpcio==1.84.0
 h11==0.16.0
-hf-gradio==0.4.1
 hf-xet==1.6.0
 httpcore==1.0.9
 httpcore2==2.13.1
@@ -71,11 +69,9 @@ opencv-python-headless==4.10.0.84
 opentelemetry-api==1.45.0
 orjson==3.12.0
 packaging==26.3
-pandas==2.3.3
 pillow==12.3.0
 pillow_heif==1.8.0
 protobuf==7.36.2
-pyarrow==25.0.1
 pycparser==3.0
 pycryptodome==3.23.0
 pydantic==2.13.5
@@ -90,7 +86,6 @@ python-multipart==0.0.32
 pytz==2026.4
 PyYAML==6.0.3
 requests==2.34.2
-rerun-sdk==0.24.1
 rich==15.0.0
 roma==1.6.1
 safehttpx==0.1.7

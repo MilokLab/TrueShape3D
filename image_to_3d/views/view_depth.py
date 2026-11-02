@@ -8,6 +8,7 @@ import sys
 
 import numpy as np
 import torch
+from image_to_3d import paths  # noqa: E402  (the models' fp16 copies, 11-02)
 
 
 def depth(model, rgb, m):
@@ -21,7 +22,7 @@ def depth(model, rgb, m):
 def main():
     from moge.model.v2 import MoGeModel
     from image_to_3d import held
-    model = held('moge2', lambda: MoGeModel.from_pretrained('Ruicheng/moge-2-vitl-normal')).to('cuda').eval()
+    model = held('moge2', lambda: MoGeModel.from_pretrained(paths.model('Ruicheng/moge-2-vitl-normal', 'model.pt'))).to('cuda').eval()
     src, out = sys.argv[1:3]
     z = np.load(src)
     res = {k[:-4]: depth(model, z[k], z[k[:-4] + '_m']) for k in z.files if k.endswith('_rgb')}

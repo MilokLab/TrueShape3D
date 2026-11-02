@@ -44,14 +44,19 @@ BASE_PY=${I3D_BASE_PY:-$(command -v python3.10 || true)}
   || die "$BASE_PY is not a Python 3.10 with venv (sudo apt install python3.10-venv)"
 FREE=$(df -BG --output=avail "$H" | tail -1 | tr -dc 0-9)
 echo "free space at $H: ${FREE} GB"
-[ "$FREE" -ge 45 ] || echo "!! less than 45 GB free — about 34 GB stays, and the install peaks near 40 GB (the CUDA toolkit for the build)"
+[ "$FREE" -ge 40 ] || echo "!! less than 40 GB free — about 38 GB stays (environments 12, weights 27), and the install peaks a few GB above (the CUDA toolkit for the build, one fp32 original at a time)"
 
 # --------------------------------------------------------------------------------------------- outside sources (pinned)
-clone() {  # url dir commit
-  [ -d "$SRC/$2/.git" ] || git clone -q "$1" "$SRC/$2"
-  git -C "$SRC/$2" fetch -q origin "$3" 2>/dev/null || true
-  git -C "$SRC/$2" checkout -q "$3"
-  git -C "$SRC/$2" submodule update -q --init --recursive
+clone() {  # url dir commit — that commit alone (11-02: the full histories took 1.1 GB, TRELLIS.2's 0.8)
+  if [ ! -d "$SRC/$2/.git" ]; then
+    git init -q "$SRC/$2" && git -C "$SRC/$2" remote add origin "$1"
+  fi
+  if git -C "$SRC/$2" fetch -q --depth 1 origin "$3" 2>/dev/null; then
+    git -C "$SRC/$2" checkout -q FETCH_HEAD
+  else                                      # (a server that will not hand over one commit: the history, as before)
+    git -C "$SRC/$2" fetch -q origin && git -C "$SRC/$2" checkout -q "$3"
+  fi
+  git -C "$SRC/$2" submodule update -q --init --recursive --depth 1
 }
 if ! done_ sources; then
   say "sources"
