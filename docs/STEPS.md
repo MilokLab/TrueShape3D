@@ -2,13 +2,13 @@
 
 각 단계는 따로 된 프로세스로 돕니다: `python -m image_to_3d.<폴더>.<모듈>` (프로젝트 루트가 PYTHONPATH, `image_to_3d/__init__.py`의 `step()`).
 중간부터 다시 돌릴 때는 `--from <단계>`, 거기서 멈출 때는 `--until <단계>`. 각 단계가 왜 있는지는 [OVERVIEW.md](OVERVIEW.md).
-웹 화면의 두 버튼은 형상(`--until sheet`)과 텍스처(`--from texture`)입니다.
+웹 화면의 두 버튼은 형상(`--until analysis`)과 텍스처(`--from texture`)입니다.
 
 | 단계 | 모듈 | 하는 일 |
 |---|---|---|
 | panels | `views/panels.py` (+ `views/mask.py`, `views/view_depth.py`(envs/mono)) | 시트에서 시점 그림 찾기(`--boxes`로 손 지정 가능), 역할·측면 방향 판별 |
 | views | `views/prepare_views.py` (+ `views/thin.py`) | 배경 제거·바닥 그림자 제거·리그(`camera/rig_4views.json`)에 맞춰 배치 |
-| cameras | `camera/cameras.py`, `camera/view_pitch.py` | 0단계: 그림 자체 기울기, 1:3 평면도·후면 90° 돌림(근거가 약하면 리그 유지, 평면도 돌림의 판정 여유가 0.02 미만이면 웹 화면이 멈추고 방향을 물음 — `--ask-plan`, 고르면 `top_rot`·`CAM_FIXED`), 내려본 각도(`CAM_PITCH`) |
+| cameras | `camera/cameras.py`, `camera/view_pitch.py` | 0단계: 그림 자체 기울기(측면은 곧은 윤곽선의 수평·수직이 함께 가장 날카롭게 모이는 각도 — 11-02 전의 긴 축 방식은 붐이 솟은 차를 기울였음), 1:3 평면도·후면 90° 돌림(근거가 약하면 리그 유지, 평면도 돌림의 판정 여유가 0.02 미만이면 웹 화면이 멈추고 방향을 물음 — `--ask-plan`, 고르면 `top_rot`·`CAM_FIXED`), 내려본 각도(`CAM_PITCH`) |
 | witness | `camera/geo_cameras.py`, `camera/geo_witness.py`(envs/geo, envs/mono) | 깊이 증인 넷(VGGT 시점별·MapAnything·DA3·MoGe-2) — 깊이만 쓰고 카메라 추정은 쓰지 않음. RAM이 `WITNESS_OVERLAP_GB`(32) 이상이면 VGGT(CPU)를 GPU 증인과 동시에 |
 | struct | `structure/struct_stage.py` (+ `structure/structure_map.py`) | S단계: 시점별 구조 대응·공유 치수(기본 경로에서는 기록·검사용) |
 | generate | `generation/generate_mv.py` (+ `generation/diag.py`, `generation/decoder_chunks.py`) | 투표함 + 1차 생성: Pixal3D 다중 시점 생성, 복셀마다 시점별 특징을 가시성 3상태(보임·가려짐·모름, `FUSE_VIS`)로 섞음(`ballot.png`), 형상만 — low 32³→512→1536, high 64³→1536(둘 다 토큰 상한에 맞춰 128씩 낮춤, high는 최저 1024). 형상 잠재의 시작 노이즈는 칸 좌표로 정해짐(`KEYED_NOISE`). 시드: 후보(`SEED_PICK`, 웹 화면 「시드 후보 수」, 기본 5)의 32³ 뼈대만 12스텝으로 뽑아 하나를 고르고(약 75초), 고른 시드를 `make_asset.json`의 `seed_used`에 기록해 4단계 재생성·텍스처까지 같은 시드로. `--seed`로 고정하면 고르기 없음 |
@@ -18,18 +18,18 @@
 | regen | `generation/generate_mv.py` (`SS_COORDS`) | 4단계 재생성: 바뀐 칸이 있을 때만 그 구조로 다시 생성(없으면 1차 형상 그대로) |
 | parts | `parts/part_split.py` (+ `parts/parts.py`) | 부품 라벨(DINOv3 과잉 분할 → SAM 3 부품 단어 증거로 병합) |
 | relations | `parts/relations.py` | 증인·관계·제자리 검사, 기준틀·몸통선·구조 이름 |
-| repair | `repair/candidates.py`, `repair/repair_merge.py`, `repair/stage6_shape.py` | 5단계 디테일: 티끌 지우기(크기 기준), 떨어진 조각·가는 부재는 홀로 보이는 두 시점이 그림에 없다고 하고 반대가 없을 때만 지우기, 중복 합침, 정면으로 보이는 판 면은 그림이 빈 시점이 `ST_FACECUT_VIEWS`(2)개 이상일 때만 자름 → `s5d/` |
-| shape | `repair/stage6_shape.py` | 6단계 검사·정렬: 짝 부품·중심선·높이 정렬을 부드러운 감쇠로 옮기고(`ST_FADE`), 면 찢어짐·계단이 없을 때만(`ST_SHEAR`) 채택 → `s6/` |
-| solidify | `mesh/solidify.py` | 이중 껍질 → 닫힌 단일 면. 표면은 듀얼 컨투어링으로 뽑음(`SOLID_EXTRACT=dc`, 기본) — 칸마다 꼭짓점을 생성기 평면(두께만큼 띄움)이 만나는 곳에 두어 곧은 모서리와 꼭짓점을 지킴(마칭 큐브는 `SOLID_EXTRACT=mc`) |
+| repair | `repair/candidates.py`, `repair/repair_merge.py`, `repair/stage6_shape.py` | 5단계 디테일: 티끌 지우기(크기 기준), 떨어진 조각·가는 부재는 홀로 보이는 두 시점이 그림에 없다고 하고 반대가 없을 때만 지우기, 중복 합침, 정면으로 보이는 판 면은 그림이 빈 시점이 `ST_FACECUT_VIEWS`(2)개 이상일 때만 자름. 부재를 자르면 떠 버리는 조각은 같은 조건으로 판정해 모두 없음이면 함께 지우고 아니면 부재를 남김 → `s5d/`(solidify의 입력) |
+| solidify | `mesh/solidify.py` | 이중 껍질 → 닫힌 단일 면. 표면은 듀얼 컨투어링으로 뽑음(`SOLID_EXTRACT=dc`, 기본) — 칸마다 꼭짓점을 생성기 평면(두께만큼 띄움)이 만나는 곳에 두어 곧은 모서리와 꼭짓점을 지킴(마칭 큐브는 `SOLID_EXTRACT=mc`). 밀폐 공동과 함께, 바깥이 보이는 격자 방향이 20 % 미만(`SOLID_ESCAPE`)이고 경계의 21 % 미만(`SOLID_OPEN`)만 열린 빈 공간(틈으로만 이어진 속 빈 껍질)을 채움 |
 | rails | `mesh/simplify.py`, `mesh/cull_hidden.py`, `mesh/rails.py`, `mesh/cut_near.py` | GPU QEM 대리 메시에서 난간 검출·직선 경로, 원 메시에서 잘라냄 |
 | qem | `mesh/post_mesh.py` | 닫힌 표면 → 납품 메시, 단계마다 역할 하나: fast-simplification으로 절반 한 번 자르기 → CuMesh GPU로 고른 삼각형(변 약 2.8칸이 되는 면 수, `POST_EDGE`) → 2.5칸 다듬기(Rolling Guidance, 이동 상한 3칸, `POST_SIGMA`) → 위상 정리(중복·퇴화 면, 비다양체, 작은 구멍, 면 방향) → 적응형 리메싱(pmp-library, `runtime/bin/pmp_remesh` — 곡면·모서리는 촘촘, 평평한 곳은 크게, 30° 꺾임은 특징선으로 유지, 곡률 오차 0.1칸). `smooth.ply`(다듬은 면)가 노멀 맵 원본, `hull.ply`가 결과 |
+| shape | `repair/stage6_shape.py` (`prepare` / `export` / `follow`) | 6단계 검사·정렬(11-02부터 QEM 뒤): `hull.ply`에 5단계 부품 라벨을 가장 가까운 정점으로 옮겨, 짝 부품·중심선·높이 정렬을 부드러운 감쇠로 옮기고(`ST_FADE`), 면 찢어짐·계단이 없을 때만(`ST_SHEAR`) 채택 → `s6/`, `hull6.ply`(Blender 입력), `smooth6.ply`(노멀 맵 원본도 같은 이동) |
 | tubes | `blender/blender_fix.py`(Blender) | 최종 메시 만들기: 가까운 꼭짓점 합치기·대칭·법선 정리, 직선 난간을 실제 굵기 관으로 |
 | lines | `mesh/lines.py` (+ `camera/geo_cameras.py`) | 가는 선·빠진 부재를 시점이 동의하는 곳만 실제 굵기로(1:3) |
 | sheet | `camera/cameras.py`(check), `camera/verify.py`, `output/review_stages.py` (+ `output/review_render.py`) | 시점별 IoU 기록, `verify.json` = 구조물 보존율·구조물 재투영·접지/대칭/조각 수(실루엣은 보조, 보고만), `summary.png` = 입력 시점·1차 형상(투표함)·4단계·5단계·6단계·최종을 맞춘 카메라 + 비스듬히 두 각도로 |
 | analysis | `output/shape_analysis.py`, `output/asset_check.py` | 형상 분석: 최종 메시에서 질량 특성(부피·질량·무게중심·관성)과 충돌 경계(볼록 조각과 보이는 면과의 차이) 두 그룹 → `analysis/`. 웹 화면 「형상 분석」 탭은 보여 주기만(밀도 `ANA_DENSITY`, 기본 1000 kg/m³). 이어서 용도별 검증(3D 프린팅·PC/WebGL·모바일·물리; glTF 구조, 수밀·비다양체·중복·퇴화·감김, UV 겹침·늘어남·텍셀 밀도·섬 간격, 삼각형·드로콜·텍스처 메모리, LOD 편차) → `asset_check.json`, 「검증」 탭. 실패해도 작업은 계속 |
 | texture | `generation/generate_mv.py` (`TEX_FROM`) | 4단계가 채택한 형상의 잠재 위에 1024 텍스처 흐름 → 색·재질 볼륨 |
-| bake | `output/bake.py` (+ `output/texture_parts.py`, `output/texture_color.py`, `output/normal_bake.py`) | 음영 법선을 30° 넘는 꺾임에서 나누고 큰 면 쪽으로 가중(`output/shade_normals.py`, `SHADE_SHARP`, 꼭짓점 위치는 그대로), 기본색은 3D 부품 단위로 칠함(`TEX_MODE=parts`, 기본: 시점마다 그림 속 빛을 선형 RGB 곱으로 보고 면 방향으로 맞춰 뺀 뒤(`TEX_UNSHADE`), 6단계 부품마다 여러 시점의 관측 색을 묶어 영역마다 한 색·거칠기·금속성, 흩어진 얼룩과 같은 색조의 그늘은 주 칠로 합침, 가는 부재는 가까운 물체 픽셀을 읽음. 시점마다 광원 방향을 찾아(`light_of`) 형상이 빛을 가리는 면의 드리운 그림자를 되돌리고(`TEX_SHADOWS`), 반사 로브·하늘 반사와의 상관으로 영역마다 광택→거칠기, 무채색 광택 영역은 금속; `project`·`regions`는 이전 방식). 굽기 끝에 AO(반구 광선 32개, 반경 물체의 1.5 %, `AO_MAP`·`AO_RADIUS`)를 금속성·거칠기 텍스처 R 채널과 오클루전 텍스처로. 시점마다 각 단계가 그림을 맞춘 보정량(텍스처 정렬·3DGS 카메라·증인 맞춤)은 `make_asset.json`의 `camera_corrections`, 다듬은 표면(`smooth.ply`)에서 노멀 맵 굽기(glb에 TANGENT 포함) |
-| lod | `blender/blender_fix.py`, `mesh/post_mesh.py --guard`, `output/bake.py` | `--lods`(웹 「LOD 면 수」, 기본 `full,35%`; LOD0부터 `full`·면 수·비율)대로 최종 메시를 Blender로 줄이고, 단계마다 무결성 정리(납작한 셸 제거·교차 풀기)와 기록(`make_asset.json`의 `lods`) 뒤 굽기. 텍스처는 LOD0 `--tex`, 그 뒤 절반씩(최대 2048, 최소 512). 끝에 검증 다시 |
+| bake | `output/bake.py` (+ `output/texture_color.py`, `output/high_low.py`, `output/normal_bake.py`, `output/texture_parts.py`) | 텍셀마다 원본 메시(`final.ply`) 위의 점을 찾음(`high_low.py`: 원본 위면 가장 가까운 점, 아니면 법선 방향 양쪽 광선이 같은 쪽을 향한 면에 닿는 곳) — 색 볼륨·그림 투영·가려짐·노멀 맵 모두 그 점에서(줄인 LOD의 자기 표면에서 읽지 않음). 음영 법선을 30° 넘는 꺾임에서 나누고 큰 면 쪽으로 가중(`output/shade_normals.py`, `SHADE_SHARP`, 꼭짓점 위치는 그대로), 기본색은 그린 그림의 픽셀 투영(`TEX_MODE=project`, 11-02부터 기본: 시점마다 형상·그림 정합 흐름, 정면 쪽 시점들 혼합, 못 본 텍셀은 그림 색에 맞춘 생성기 색; `TEX_REPAINT=1`이면 시트 팔레트로 면 묶음마다 다시 칠함). `parts`(부품 영역마다 한 색 — 원본 면에서 한 번 정하고 `paint_master.npz`로 LOD가 재사용)·`regions`는 코드로 남음. 노멀 맵 모서리 마감(`NORMAL_ROUND`, 기본 0.0013). 굽기 끝에 AO(반구 광선 32개, 반경 물체의 1.5 %, `AO_MAP`·`AO_RADIUS`)를 금속성·거칠기 텍스처 R 채널과 오클루전 텍스처로. 시점마다 각 단계가 그림을 맞춘 보정량(텍스처 정렬·3DGS 카메라·증인 맞춤)은 `make_asset.json`의 `camera_corrections`, 다듬은 표면(`smooth.ply`)에서 노멀 맵 굽기(glb에 TANGENT 포함) |
+| lod | `blender/blender_fix.py`, `mesh/post_mesh.py --guard`, `mesh/lod_weights.py`, `output/bake.py` | `--lods`(웹 「LOD 면 수」, 기본 `full,35%`; LOD0부터 `full`·면 수·비율)대로 최종 메시를 Blender로 줄이고, 단계마다 무결성 정리(납작한 셸 제거·교차 풀기)와 기록(`make_asset.json`의 `lods`, 원본과의 거리 오차 `deviation` m) 뒤 원본 기준으로 굽기. `--lod-protect`(기본 0=끔)는 얇은 벽·꺾임·열린/부품 경계를 덜 지우는 가중치. 텍스처는 LOD0 `--tex`, 그 뒤 절반씩(최대 2048, 최소 512). 끝에 검증 다시 |
 
 웹 화면 `image_to_3d/webui.py`: 작업 파일은 `jobs/<작업>/`(`I3D_JOBS`로 바꿈). 단계 서버 `image_to_3d/serve.py`는
 무거운 라이브러리를 한 번 불러 두고 단계마다 fork해 기동 시간을 줄입니다(`STEP_SERVER=0`이면 끔).
@@ -48,8 +48,8 @@
 | 재질 맵(`output/bake.py`) | 모델 없이 색에서 부위별 거칠기·금속성 맵. 「재질 거칠기」 값이 있으면 그 값이 중심 |
 | 작업 전후 메모리 비우기, 구간 시간 기록(`[time]` 줄) | 웹 화면 작업마다 |
 
-웹 화면 설정 탭에 남은 선택: 가는 선 복원, 좌우 대칭, 곧은 난간(선박용), LOD2, LOD 면 수, 텍스처 방식(부품 단위 칠하기 기본), SAM 3 묶음 질의, 모델 내려받기 허용, 시드 후보 수(1~10), 재질 거칠기·금속성 강도.
+웹 화면 설정 탭에 남은 선택: 가는 선 복원, 좌우 대칭, 곧은 난간(선박용), LOD2, LOD 면 수, SAM 3 묶음 질의, 그림 투영 보정, 모델 내려받기 허용, 팔레트 다시 칠하기(기본 끔), 시드 후보 수(1~10), 재질 거칠기·금속성 강도. 텍스처 방식은 투영으로 정해져 있습니다(11-02).
 
-**불러온 glb (`--imported`):** 웹 입력 칸에 `.glb`를 넣으면 작업이 되고, [형상 생성] = 닫기·면 줄이기·마무리·분석·검증(`solidify` … `analysis`), [텍스처 생성] = 원본의 색·금속성·거칠기를 색 볼륨으로(`output/import_volume.py`) 만들어 새 UV에 굽고 LOD까지. 시점 그림이 필요한 단계는 건너뜀.
+**불러온 glb (`--imported`):** 웹 입력 칸에 `.glb`를 넣거나 [glb 불러오기] 버튼으로 고르면 작업이 되고, [형상 생성] = 닫기·면 줄이기·마무리·분석·검증(`solidify` … `analysis`), [텍스처 생성] = 원본의 색·금속성·거칠기를 색 볼륨으로(`output/import_volume.py`) 만들어 새 UV에 굽고 LOD까지. 시점 그림이 필요한 단계는 건너뜀.
 
 측정·진단 도구와 파이프라인 안의 진단 코드(`MEM_TRACE`, `DEC_COMPARE`, 검토 그림 `REVIEW_PICS` 등)는 개발 환경에만 있습니다(공개본에는 없음).

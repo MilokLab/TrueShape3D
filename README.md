@@ -19,7 +19,7 @@
 | OS | Linux x86_64, 또는 Windows 10/11의 WSL2 (검증: WSL2 Ubuntu 22.04) |
 | GPU | NVIDIA RTX 30 시리즈 이상, VRAM 8 GB 이상 (검증: RTX 3060 Ti 8 GB). FlashAttention 2 때문에 20 시리즈 이하는 안 됩니다 |
 | RAM | 16 GB 이상 (32 GB 권장). 작업 중 최대 약 11 GB를 씁니다 |
-| 디스크 | 설치 후 약 34 GB(`runtime/` 18 GB + `~/.cache`의 모델 캐시 16 GB, 10-29 실측), 설치 중 최대 약 40 GB, 작업 하나에 1 GB 안팎(끝나면 중간 파일을 지움) |
+| 디스크 | 설치 후 약 37 GB(실행 환경 약 10.5 GB + 가중치 약 26 GB — 받은 모델은 fp16 사본으로 바꾸고 원본은 지움, 부분별 실측의 합산 추정), 설치 중 그보다 몇 GB 더, 작업 하나에 1 GB 안팎(끝나면 중간 파일을 지움) |
 | 프로그램 | git, gcc/g++ 11~13, Python 3.10(venv 포함), [Blender](https://www.blender.org/download/) (5.0에서 검증) |
 | 계정 | Hugging Face 계정. 승인이 필요한 모델 세 개를 받는 데 씁니다(아래 2번) |
 
@@ -46,7 +46,7 @@ cd TrueShape3D
 그다음 [Access Tokens](https://huggingface.co/settings/tokens)에서 **Read** 권한 토큰을 만들어 둡니다. 설치할 때
 환경변수로 넘기거나(`HF_TOKEN=hf_...`), 설치 뒤 `runtime/envs/main/bin/hf auth login`으로 로그인합니다.
 
-**3. 설치 스크립트** — 실행 환경 세 개(PyTorch 등 세 환경이 같은 버전으로 쓰는 패키지는 `envs/shared`에 한 번만), 외부 소스, CUDA 확장 빌드, 가중치를 `runtime/`과 모델 캐시에 받습니다(합계 약 34 GB).
+**3. 설치 스크립트** — 실행 환경 세 개(PyTorch 등 세 환경이 같은 버전으로 쓰는 패키지는 `envs/shared`에 한 번만), 외부 소스, CUDA 확장 빌드, 가중치를 `runtime/`에 받습니다(합계 약 37 GB).
 네트워크와 CPU에 따라 1~2시간 걸립니다. 중간에 실패하면 다시 실행하세요. 끝난 단계는 건너뜁니다.
 
 ```bash
@@ -64,7 +64,7 @@ HF_TOKEN=hf_... setup/install.sh
 
 시트를 끌어다 놓으면 시점 그림을 찾아 상자로 보여 줍니다. 역할(정면·측면·후면·평면)을 확인하고 형상 생성을 누르고,
 형상을 본 뒤 텍스처를 누릅니다. 작업은 `jobs/<작업>/`에 쌓이고, 저장 폴더를 지정하면 끝난 결과(`lod0.glb`·`lod1.glb`·`shape.glb`·`summary.png`, 형상 분석 수치 `analysis.json`과 충돌용 볼록 조각 `convex.glb`)가 거기에 복사됩니다. 입력 칸에 `.glb`를 넣으면 다른 도구의 에셋도 작업으로 불러와, 작업 목록의 [형상 분석]으로 같은 항목을 분석·검증할 수 있습니다(미터·Y 위로 읽음, 그림이 본 곳 항목은 없음). 불러온 glb도 [형상 생성]으로 닫고 줄이고 다듬을 수 있고, [텍스처 생성]으로 원본 색을 새 UV에 다시 구워 LOD까지 만듭니다. 분석이 없는 예전 작업도 같은 버튼으로 만듭니다. 「검증」 탭은 3D 프린팅·PC/WebGL·모바일·물리 용도별로 필요한 항목(수밀·비다양체·자기교차, UV 겹침·늘어남, 삼각형·텍스처 메모리, 충돌체·질량 특성 등)의 통과 여부를 보여 주고(`asset_check.json`), 설정의 「LOD 면 수」로 LOD 단계와 면 수를 정합니다(예: `100000,30000,5000`).
-화면은 한국어입니다.
+glb는 입력 칸 아래의 [glb 불러오기] 버튼으로도 넣을 수 있습니다. 화면은 한국어입니다.
 
 **셸에서**
 
@@ -107,7 +107,7 @@ runtime/envs/main/bin/python -m image_to_3d.make_asset samples/biplane_4v_v2.png
 | `image_to_3d/parts/`, `repair/` | 부품 나누기·관계, 원본 대조 수리 |
 | `image_to_3d/mesh/`, `blender/`, `output/` | 메시 마감(면 줄이기, Blender 마무리), 텍스처 굽기·검토 그림·형상 분석 |
 | `docs/` | `OVERVIEW.md` 단계 설명, `STEPS.md` 단계별 모듈, `SETUP.md` 설치 상세 |
-| `tools/` | 가중치 변환(DINOv3·Pixal3D) |
+| `tools/` | 가중치 변환(DINOv3·Pixal3D, 받은 모델의 fp16 사본 `native_hf.py`) |
 | `samples/` | 입력 시트 예시 두 장 |
 
 ## 라이선스
@@ -137,7 +137,7 @@ one TripoSplat 3DGS per view, of which only the patch facing that view is kept �
 decides in one place only (a view that did not see a spot never says it is absent). Then detail fixes and alignment
 against the drawing. The web page is in Korean.
 
-**Requirements:** Linux x86_64 or WSL2, NVIDIA RTX 30 series or newer with 8 GB+ VRAM, 16 GB+ RAM, about 34 GB of disk (40 GB during the install),
+**Requirements:** Linux x86_64 or WSL2, NVIDIA RTX 30 series or newer with 8 GB+ VRAM, 16 GB+ RAM, about 37 GB of disk (a few GB more during the install),
 git, gcc/g++ 11–13, Python 3.10 with venv, Blender (tested with 5.0), and a Hugging Face account with access to
 `facebook/sam3`, `facebook/VGGT-1B-Commercial` and `facebook/dinov3-vitl16-pretrain-lvd1689m`.
 

@@ -44,7 +44,7 @@ BASE_PY=${I3D_BASE_PY:-$(command -v python3.10 || true)}
   || die "$BASE_PY is not a Python 3.10 with venv (sudo apt install python3.10-venv)"
 FREE=$(df -BG --output=avail "$H" | tail -1 | tr -dc 0-9)
 echo "free space at $H: ${FREE} GB"
-[ "$FREE" -ge 40 ] || echo "!! less than 40 GB free — about 38 GB stays (environments 12, weights 27), and the install peaks a few GB above (the CUDA toolkit for the build, one fp32 original at a time)"
+[ "$FREE" -ge 40 ] || echo "!! less than 40 GB free — about 37 GB stays (environments ~10.5, weights ~26), and the install peaks a few GB above (the CUDA toolkit for the build, one fp32 original at a time)"
 
 # --------------------------------------------------------------------------------------------- outside sources (pinned)
 clone() {  # url dir commit — that commit alone (11-02: the full histories took 1.1 GB, TRELLIS.2's 0.8)

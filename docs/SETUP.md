@@ -8,18 +8,19 @@
 | 순서 | 내용 | 시간·용량(대략) |
 |---|---|---|
 | 확인 | x86_64, NVIDIA 드라이버, GPU 연산 능력 8.0 이상, git, g++, Python 3.10(venv), 빈 공간 | — |
-| 외부 소스 | Pixal3D, TRELLIS.2(o-voxel), CuMesh, FlexGEMM을 검증한 커밋으로 `runtime/src/`에 받기 | 수 분 |
+| 외부 소스 | Pixal3D, TRELLIS.2(o-voxel), CuMesh, FlexGEMM, TripoSplat을 검증한 커밋 하나만(이력 없이, `--depth 1`) `runtime/src/`에 받기 | 수 분 |
 | CUDA 툴킷 | 시스템에 CUDA 12.4가 없으면 NVIDIA 툴킷을 root 없이 `runtime/cuda-12.4`에 설치(빌드 전용, 끝나면 지움) | 4.3 GB 다운로드 |
 | `envs/main` | 생성기 본체 환경. 고정 목록(`setup/requirements-main.txt`)을 그대로 설치 | 8.7 GB |
 | CUDA 확장 | CuMesh, FlexGEMM, o-voxel을 이 GPU의 연산 능력에 맞춰 빌드 | 20~60분 |
-| `envs/geo` | VGGT-1B-Commercial, MapAnything | 6.3 GB |
-| `envs/mono` | Depth Anything 3, MoGe-2 (FlexGEMM 한 벌을 소스에서 빌드) | 7.3 GB |
+| `envs/geo` | VGGT-1B-Commercial, MapAnything | 5.9 GB |
+| `envs/mono` | Depth Anything 3, MoGe-2 (FlexGEMM 한 벌을 소스에서 빌드) | 6.3 GB |
 | OpenGL | 시스템에 `libOpenGL.so.0`이 없을 때만 root 없이 `runtime/syslib`에 풀기 | 수 MB |
-| 가중치 | `setup/download_weights.py` — 아래 표 | 약 31 GB |
+| 가중치 | `setup/download_weights.py` — 아래 표 | 약 26 GB |
 
 환경을 세 개로 나눈 것은 각 모델이 요구하는 패키지 버전이 서로 부딪치기 때문입니다. 세 환경 모두 PyTorch 2.6.0 + CUDA
 12.4, Python 3.10입니다. 고정 목록은 검증한 환경을 `pip freeze`한 것이고, 설치는 의존성 해석 없이(`--no-deps`) 목록
-그대로 합니다.
+그대로 합니다. 환경 크기는 세 환경이 함께 쓰는 `envs/shared`(약 5.2 GB, PyTorch·CUDA 라이브러리)를 각각에 더한 값이고, 실제로는 한 번만 설치됩니다.
+모델 저장소들의 데모·벤치마크용 패키지(open3d, gradio, rerun, pyarrow, pandas)는 넣지 않습니다(11-02: 빼고 돌린 증인 넷의 출력이 같았음).
 
 중간에 실패하면 그냥 다시 실행하면 됩니다. 끝난 단계는 `runtime/.done_*` 표시로 건너뜁니다. 환경 하나를 처음부터 다시
 만들려면 `runtime/envs/<이름>`과 `runtime/.done_env_<이름>`을 지우고 실행합니다.
@@ -29,18 +30,23 @@
 | 모델 | 받는 곳 | 크기 | 승인 |
 |---|---|---|---|
 | Pixal3D 다중 시점(흐름 모델 4개 + 디코더) | `runtime/weights/Pixal3D` | 12.7 GB(받을 때는 fp32 원본을 한 파일씩 받아 변환) | — |
-| DINOv3 ViT-L/16 | `runtime/weights/dinov3-vitl16-pretrain-lvd1689m` | 1.2 GB | 필요 |
+| DINOv3 ViT-L/16 | `runtime/weights/native/facebook--dinov3-vitl16-pretrain-lvd1689m` | 0.6 GB | 필요 |
 | BiRefNet | `runtime/weights/birefnet_general` | 0.4 GB | — |
-| SAM 3 | Hugging Face 캐시 | 3.4 GB | 필요 |
-| VGGT-1B-Commercial | Hugging Face 캐시 | 5.0 GB | 필요 |
-| MapAnything (apache) | Hugging Face 캐시 | 4.9 GB | — |
-| DA3-BASE | Hugging Face 캐시 | 0.5 GB | — |
-| MoGe-2 | Hugging Face 캐시 | 1.3 GB | — |
+| SAM 3 | `runtime/weights/native/facebook--sam3` | 1.6 GB | 필요 |
+| VGGT-1B-Commercial | `runtime/weights/native/facebook--VGGT-1B-Commercial` | 2.3 GB | 필요 |
+| MapAnything (apache) | `runtime/weights/native/facebook--map-anything-apache` | 2.3 GB | — |
+| DA3-BASE | `runtime/weights/native/depth-anything--DA3-BASE` | 0.25 GB | — |
+| MoGe-2 | `runtime/weights/native/Ruicheng--moge-2-vitl-normal` | 0.6 GB | — |
 | NAF, DINOv2 | torch 허브 캐시 | 1.2 GB | — |
 | TripoSplat (4단계 근거) | `runtime/src/TripoSplat/ckpts` | 3.6 GB | — |
 
-Hugging Face 캐시는 기본으로 `~/.cache/huggingface`입니다. 다른 디스크에 두려면 설치와 실행 모두에서 `HF_HOME`을
-지정하세요. 실행할 때는 모델을 오프라인으로 읽습니다(`HF_HUB_OFFLINE=1`). 받는 일은 설치 때만 합니다.
+SAM 3, VGGT, MapAnything, DA3, MoGe-2는 Hugging Face 캐시(기본 `~/.cache/huggingface`, 다른 디스크면 설치와 실행 모두에서
+`HF_HOME`)로 받은 뒤, DINOv3와 함께 fp16 사본으로 바꿔 `runtime/weights/native/`에 두고 fp32 원본은 지웁니다
+(`tools/native_hf.py`, 크기 절반). 모델은 매개변수를 fp32로 만들고 저장된 값을 그 안에 올려 담으므로 계산은 그대로이고,
+값의 반올림만 달라집니다(11-02 검증: 깊이 차이 중앙값 0.02~0.23 %, VGGT 카메라 0.001° 이내, SAM 3 같은 인스턴스·마스크
+IoU 0.998 이상, DINOv3 특징 코사인 0.999996 이상). 범위를 벗어나거나 아주 작은 상수뿐인 텐서는 fp32로 남깁니다.
+같은 Hugging Face 캐시를 다른 설치와 함께 쓰는 PC라면 `I3D_KEEP_ORIGINALS=1`로 원본을 남기세요(지우면 그쪽에서도 사라짐).
+실행할 때는 모델을 오프라인으로 읽습니다(`HF_HUB_OFFLINE=1`). 받는 일은 설치 때만 합니다.
 
 ### DINOv3를 Meta에서 받기
 
@@ -60,6 +66,8 @@ Hugging Face의 DINOv3는 Meta가 직접 승인합니다. 승인이 오지 않�
 | `I3D_PY`, `I3D_GEO_PY`, `I3D_MONO_PY` | `runtime/envs/{main,geo,mono}/bin/python` | 환경을 따로 둔 경우 |
 | `I3D_PIXAL3D` | `runtime/src/Pixal3D` | Pixal3D 소스 |
 | `P3D_WEIGHTS`, `DINO_WEIGHTS`, `BIREFNET_DIR` | `runtime/weights/…` | 가중치 폴더 |
+| `I3D_NATIVE` | `runtime/weights/native` | 받은 모델의 fp16 사본 폴더(없는 모델은 Hugging Face 캐시에서 읽음) |
+| `I3D_KEEP_ORIGINALS` | 없음 | 1이면 fp16 사본을 만든 뒤에도 원본을 지우지 않음 |
 | `I3D_JOBS` | `<저장소>/jobs` | 웹 화면의 작업 폴더 |
 | `I3D_RESIDENT`, `I3D_MODEL_IDLE` | 1, 900 | 웹 화면이 켜져 있는 동안 시트 판별 모델(BiRefNet·DINOv3·MoGe-2)을 CPU 메모리에 올려 둠(약 3 GB). 업로드가 이 초만큼 없으면 내려놓음. 0이면 업로드마다 새로 읽음 |
 | `BLENDER` | 자동 | Blender 실행 파일. 없으면 `PATH`의 `blender`, WSL에서는 Windows의 `C:\Program Files\Blender Foundation\Blender *` 중 가장 새 버전 |

@@ -1,6 +1,6 @@
 """The model weights, at the revisions the pipeline was tested with (setup/install.sh runs it; again after a failure:
-what is there is kept). About 27 GB when done (TripoSplat's 3.6 GB included; 11-02: the Hugging Face models and DINOv3
-as fp16 copies, −7.7 GB). The Pixal3D fp32 originals (24 GB) come one file at a time: each is
+what is there is kept). About 26 GB when done (TripoSplat's 3.6 GB included; 11-02: the Hugging Face models and DINOv3
+as fp16 copies, −8.6 GB). The Pixal3D fp32 originals (24 GB) come one file at a time: each is
 turned into the native-dtype copy the generator reads (tools/native_weights.py) and removed before the next one.
 
 usage: PYTHONPATH=. runtime/envs/main/bin/python setup/download_weights.py
