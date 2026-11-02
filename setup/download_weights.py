@@ -4,6 +4,7 @@ as fp16 copies, −7.7 GB). The Pixal3D fp32 originals (24 GB) come one file at 
 turned into the native-dtype copy the generator reads (tools/native_weights.py) and removed before the next one.
 
 usage: PYTHONPATH=. runtime/envs/main/bin/python setup/download_weights.py
+  I3D_KEEP_ORIGINALS=1   the fp32 originals of the fp16 copies kept (a Hugging Face cache other setups share)
 
 Gated models — request access on each page with the account you log in with (`hf auth login`) before running:
   facebook/sam3, facebook/VGGT-1B-Commercial, facebook/dinov3-vitl16-pretrain-lvd1689m
@@ -138,8 +139,11 @@ if __name__ == '__main__':
     torch_hub()
     # (11-02 user: the install's size) the fp32 Hugging Face models and DINOv3 kept as fp16 copies, the originals
     # removed (tools/native_hf.py: the models still build fp32 parameters — checked against the originals' outputs)
-    subprocess.run([sys.executable, os.path.join(ROOT, 'tools', 'native_hf.py'), '--remove'], check=True,
-                   env=dict(os.environ, PYTHONPATH=ROOT))
+    # I3D_KEEP_ORIGINALS=1: the originals stay — a machine whose Hugging Face cache other setups share (a development
+    # one: removing them there takes them from those too)
+    keep = os.environ.get('I3D_KEEP_ORIGINALS') == '1'
+    subprocess.run([sys.executable, os.path.join(ROOT, 'tools', 'native_hf.py')] + ([] if keep else ['--remove']),
+                   check=True, env=dict(os.environ, PYTHONPATH=ROOT))
     sizes = sum(os.path.getsize(f) for f in glob.glob(os.path.join(paths.WEIGHTS, '**'), recursive=True) if os.path.isfile(f))
     print(f'\nweights in {paths.WEIGHTS}: {sizes / 1e9:.1f} GB (+ the Hugging Face cache, {paths.hf_hub_cache()})')
     if missing:
