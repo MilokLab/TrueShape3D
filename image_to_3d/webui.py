@@ -205,15 +205,42 @@ def step_times(quality):
     return {k: sorted(v)[len(v) // 2] for k, v in acc.items()}
 
 
-def eta(j, cur, steps, ran):
+def skipped(j):
+    """The steps of this job's part before the one a resumed run started at (이어서 실행): done in an earlier run, not run
+    again — counted as done (11-03 user: a run resumed at the QEM showed 0/21 and never reached the end)."""
+    ps, rf = part_steps(j), j.get('resume_from')
+    return ps[:ps.index(rf)] if rf in ps else []
+
+
+def eta(j, cur, steps, ran, skip=()):
     """Seconds left for a running job: the expected times of its part's steps still to come plus what the current one
-    still needs (its expected time less the time spent in it so far); None while no finished job of this quality exists."""
+    still needs (its expected time less the time spent in it so far); None while no finished job of this quality exists.
+    `skip`: the steps a resumed run does not run again."""
     est = step_times(j.get('quality'))
     if not est or not j.get('started'):
         return None
     in_cur = max(time.time() - j['started'] - sum(steps.get(s, 0) for s in ran), 0)
-    left = sum(est.get(s, 0) for s in part_steps(j) if s not in ran and s != cur)
+    left = sum(est.get(s, 0) for s in part_steps(j) if s not in ran and s not in skip and s != cur)
     return round(left + max(est.get(cur, 0) - in_cur, 0))
+
+
+STALL_MIN = 600          # (s) the least silence called a stall
+STALL_UNKNOWN = 1200     # (s) the silence called a stall for a step no finished run of this quality has timed
+
+
+def stalled(j, jd, cur):
+    """Seconds since the running job last wrote to its logs (make_asset.log: every step's output, run.out: the step
+    lines) when that silence is past the stall mark — 3× the step's usual time, at least STALL_MIN; STALL_UNKNOWN for a
+    step without a usual time — else None. A warning only: the run is not ended (11-03 user: a QEM that ran 91 s sat
+    2 h 20 min without a line, only a cancel and 이어서 실행 told it)."""
+    last = max((os.path.getmtime(os.path.join(jd, f)) for f in ('make_asset.log', 'run.out')
+                if os.path.exists(os.path.join(jd, f))), default=None)
+    if last is None:
+        return None
+    quiet = time.time() - last
+    usual = step_times(j.get('quality')).get(cur)
+    mark = max(3 * usual, STALL_MIN) if usual else STALL_UNKNOWN
+    return round(quiet) if quiet >= mark else None
 
 
 _HW = {'t': 0, 'v': None}
@@ -505,11 +532,14 @@ class H(BaseHTTPRequestHandler):
                 j = dict({'views': [], 'label': j.get('name', ''), 'status': 'check'}, **j)
                 ps = part_steps(j)
                 shape_ok, tex_ok = made(jd)
-                out.append(dict(j, step=cur, done=len([s for s in ran if s in ps]), total=len(ps),
+                skip = skipped(j) if j['status'] == 'running' else []
+                running = j['status'] == 'running'
+                out.append(dict(j, step=cur, done=len(set(skip) | {s for s in ran if s in ps}), total=len(ps),
                                 seconds=round(sum(steps.values())), vram=vmax, vram_own=vown, shape_ok=shape_ok, tex_ok=tex_ok,
                                 shape_glb=shape_ok and os.path.exists(os.path.join(jd, 'shape.glb')), lods=lods_of(jd),
                                 ana_ok=analysed(jd), chk_ok=os.path.exists(os.path.join(jd, 'asset_check.json')),
-                                eta=eta(j, cur, steps, ran) if j['status'] == 'running' else None))
+                                eta=eta(j, cur, steps, ran, skip) if running else None,
+                                stalled=stalled(j, jd, cur) if running else None))
             g_ = chosen_gpu(st)
             return self.send(200, {'jobs': out, 'outdir': st.get('outdir', ''), 'steps': STEPS, 'gpus': gpus(),
                                    'gpu': g_['uuid'] if g_ else None,
@@ -885,7 +915,7 @@ en:{
  'status.check':'Waiting for view check','status.queued':'Queued','status.running':'Running','status.done':'Done','status.failed':'Failed','status.cancelled':'Cancelled',
  'part.shape':'Shape','part.texture':'Texture','status.top_wait':'Choose the top view direction',
  'job.progress':'{step} · {done}/{total} steps','job.eta':' · about {t} left','job.saved':'· saved to: ','job.cancel':'Cancel',
- 'job.resume':'Resume','job.resume_from':'Resume (from {step})','job.analyze':'Shape analysis','job.analyze_again':'Shape analysis again',
+ 'job.stalled':'No output for {t} — the step may be stuck. Cancel it and resume from that step.','job.resume':'Resume','job.resume_from':'Resume (from {step})','job.analyze':'Shape analysis','job.analyze_again':'Shape analysis again',
  'job.remove':'Remove from list','job.none':'No jobs.','job.remove_confirm':'Remove from the list? (The job\'s files are kept)',
  'time.ms':'{m} min {s} s','time.s':'{s} s',
  'gpu.title':'GPU','gpu.note':'New jobs run on this GPU. The shape token cap scales with VRAM (8 GB → 8,000).','gpu.none':'No NVIDIA GPU found (nvidia-smi).',
@@ -991,7 +1021,7 @@ ko:{
  'status.check':'시점 확인 대기','status.queued':'대기','status.running':'실행 중','status.done':'완료','status.failed':'실패','status.cancelled':'취소',
  'part.shape':'형상','part.texture':'텍스처','status.top_wait':'톱뷰 방향 선택 필요',
  'job.progress':'{step} · {done}/{total} 단계','job.eta':' · 남은 시간 약 {t}','job.saved':'· 저장: ','job.cancel':'취소',
- 'job.resume':'이어서 실행','job.resume_from':'이어서 실행 ({step}부터)','job.analyze':'형상 분석','job.analyze_again':'형상 분석 다시',
+ 'job.stalled':'{t}째 출력 없음 — 멈췄을 수 있습니다. 취소한 뒤 이어서 실행해 보세요.','job.resume':'이어서 실행','job.resume_from':'이어서 실행 ({step}부터)','job.analyze':'형상 분석','job.analyze_again':'형상 분석 다시',
  'job.remove':'목록에서 지우기','job.none':'작업이 없습니다.','job.remove_confirm':'목록에서 지울까요? (작업 파일은 남습니다)',
  'time.ms':'{m}분 {s}초','time.s':'{s}초',
  'gpu.title':'연산 GPU','gpu.note':'새로 만드는 작업부터 이 GPU로 계산합니다. 형상 토큰 상한은 VRAM에 비례(8 GB → 8,000)합니다.','gpu.none':'NVIDIA GPU를 찾지 못했습니다(nvidia-smi).',
@@ -1209,7 +1239,7 @@ function drawSettings(d){swDefaults=d;const p=$('#p_settings');p.innerHTML='<h3>
  const b=document.createElement('button');b.textContent=t('set.reset');b.style.marginTop='8px';b.onclick=()=>{sw={...d};try{localStorage.removeItem('switches')}catch(x){};drawSettings(d)};p.appendChild(b);}
 function drawJobs(){$('#p_jobs').innerHTML=J.map(j=>{const pct=j.status==='done'?100:Math.round(100*j.done/j.total);
  return `<div class="card ${j.id===sel?'sel':''} ${topWait(j)?'need':''}" onclick="pick('${j.id}')"><b translate="no">${esc(j.label||j.name)}</b> <span class="st ${j.status}">${stLabel(j)}</span>
- ${j.status==='running'?`<div class="st">${t('job.progress',{step:stepName(j.step),done:j.done,total:j.total})}${j.eta!=null?t('job.eta',{t:mmss(j.eta)}):''}</div><div class="bar"><i style="width:${pct}%"></i></div>`:''}
+ ${j.status==='running'?`<div class="st">${t('job.progress',{step:stepName(j.step),done:j.done,total:j.total})}${j.eta!=null?t('job.eta',{t:mmss(j.eta)}):''}</div><div class="bar"><i style="width:${pct}%"></i></div>${j.stalled!=null?`<div class="st failed">${t('job.stalled',{t:mmss(j.stalled)})}</div>`:''}`:''}
  ${j.status==='done'?`<div class="st">${j.seconds} s · ${vramTxt(j)} ${j.copied_to?t('job.saved')+NT(j.copied_to):''}</div>`:''}
  ${j.error?`<div class="st failed">${esc(errText(j.error,j.error_args).slice(-160))}</div>`:''}
  <div class="row" style="margin-top:6px">${['queued','running','check'].includes(j.status)?`<button onclick="event.stopPropagation();act('${j.id}','cancel')">${t('job.cancel')}</button>`:''}
@@ -1219,9 +1249,10 @@ function drawJobs(){$('#p_jobs').innerHTML=J.map(j=>{const pct=j.status==='done'
 async function act(id,a){if(a==='delete'&&!confirm(t('job.remove_confirm')))return;await fetch('/api/job/'+id+'/'+a,{method:'POST'});refresh();}
 // (10-20 user: the viewer reset every 4 s — the refresh compared a key without ':g'; one key for both now)
 const shownKey=j=>j.id+(j.tex_ok?':tex':':shape')+(j.shape_glb?':g':'');
-function result(j){const t=Date.now();shown=shownKey(j);
+// (11-03 user: no result, no analysis — a local `t` (the time) hid the text function t() since the page's two languages)
+function result(j){const now=Date.now();shown=shownKey(j);
  // two buttons above the viewer (10-20 user): the shape alone (shape.glb, grey) and the textured asset (lod0.glb)
- const src=f=>`/api/job/${j.id}/file/${f}?${t}`;
+ const src=f=>`/api/job/${j.id}/file/${f}?${now}`;
  const first=j.tex_ok&&!j.shape_glb?'lod0.glb':j.shape_glb&&(!j.tex_ok||resView==='shape')?'shape.glb':'lod0.glb';
  const vb=(f,label,ok)=>`<button id="vb_${f[0]}" class="${f===first?'pri':''}" ${ok?'':'disabled title="'+t('res.not_yet')+'"'} onclick="resView='${f==='shape.glb'?'shape':'tex'}';$('#mv').src='${src(f)}';$('#vb_s')&&$('#vb_s').classList.toggle('pri',${f==='shape.glb'});$('#vb_l')&&$('#vb_l').classList.toggle('pri',${f!=='shape.glb'})">${label}</button>`;
  const top=(j.shape_glb||j.tex_ok)?`<div class="row" style="margin-bottom:6px">${vb('shape.glb',t('res.shape_only'),j.shape_glb)}${vb('lod0.glb',t('res.texture'),j.tex_ok)}</div>
@@ -1229,7 +1260,7 @@ function result(j){const t=Date.now();shown=shownKey(j);
  const dl=[['shape.glb',j.shape_glb]].concat((j.tex_ok?(j.lods||[]):[]).map(f=>[f,true])).filter(x=>x[1]).map(x=>`<a href="/api/job/${j.id}/file/${x[0]}" download><button>${x[0]}</button></a>`).join('');
  const msg=!j.tex_ok?`<div class="st" style="margin:8px 0">${t('res.shape_only_msg')}</div>`:'';
  $('#res').innerHTML=top+msg+`<div class="row" style="margin:8px 0">${dl}<a href="/api/job/${j.id}/file/summary.png" target="_blank"><button>${t('res.review')}</button></a><span class="st">${j.seconds} s · ${vramTxt(j)}</span></div>
- <img src="/api/job/${j.id}/file/summary.png?${t}" style="max-width:100%">`;}
+ <img src="/api/job/${j.id}/file/summary.png?${now}" style="max-width:100%">`;}
 let resView='tex';
 // (11-01 user) the run's own VRAM apart from the card's whole use (the desktop, a browser, a game in it)
 function vramTxt(j){return t('vram',{own:j.vram_own,all:j.vram})}
@@ -1265,7 +1296,7 @@ async function analysis(j){const box=$('#ana');
  if(!j||!j.shape_ok){box.innerHTML='<div class="st">'+t('ana.pick')+'</div>';anaShown='';return;}
  if(!j.ana_ok){box.innerHTML='<div class="st">'+(['queued','running'].includes(j.status)?t('ana.pending'):t('ana.missing'))+'</div>';anaShown='';return;}
  const key=j.id+':'+anaView+':'+LANG;if(anaShown===key)return;anaShown=key;
- const a=await (await fetch('/api/job/'+j.id+'/analysis/analysis.json?'+Date.now())).json();const t=Date.now();
+ const a=await (await fetch('/api/job/'+j.id+'/analysis/analysis.json?'+Date.now())).json();const now=Date.now();
  if(!a.mass||!a.boundary||!a.files){box.innerHTML='<div class="st">'+t('ana.old')+'</div>';return;}
  if(!ANA.find(x=>x[0]===anaView))anaView='volume';
  const it=ANA.find(x=>x[0]===anaView);
@@ -1299,7 +1330,7 @@ async function analysis(j){const box=$('#ana');
   seen:()=>note(t('a.note_seen'))+tbl([t('a.item'),t('a.value')],[[t('a.area_seen'),pct(se.area_share_seen)],[t('a.area_guessed'),pct(se.area_share_guessed)]].concat(Object.entries(se.views).map(([k,v])=>[k,t('a.faces',{n:v})])))
  };
  box.innerHTML=`<div class="row" style="margin-bottom:6px;flex-wrap:wrap">${ANA.map(v=>`<button class="${v[0]===anaView?'pri':''}" onclick="anaView='${v[0]}';anaShown='';analysis(J.find(x=>x.id==='${j.id}'))">${t(v[1])}</button>`).join('')}</div>
- <model-viewer src="/api/job/${j.id}/analysis/${it[2]}?${t}" camera-controls exposure="1.0"></model-viewer>
+ <model-viewer src="/api/job/${j.id}/analysis/${it[2]}?${now}" camera-controls exposure="1.0"></model-viewer>
  <div class="st" style="margin:6px 0">${t('a.units',{s:a.seconds})}</div>${D[anaView]()}
  <div class="row" style="margin:8px 0"><a href="/api/job/${j.id}/analysis/${it[2]}" download><button>${it[2]}</button></a><a href="/api/job/${j.id}/analysis/analysis.json" download><button>analysis.json</button></a></div>`;}
 async function log(){if(!sel)return;const r=await fetch('/api/job/'+sel+'/log');$('#log').textContent=await r.text();}
