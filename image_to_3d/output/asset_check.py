@@ -22,7 +22,9 @@ Per glb of the job (shape.glb, lod0.glb, lod1.glb …):
   E physics    from the shape analysis: parts, convex pieces (convex.glb), volume, mass, centre of mass, inertia; the
                origin against the box (centre, base)
   F printing   from the above: watertight, manifold, crossing, the thinnest wall (the analysis's thickness)
-Verdicts per use (the spec's tables; 필수 / 권장 / 선택): pass, warn, fail, info (a value without a threshold the spec
+Verdicts per use (the spec's tables; need = required / recommended / optional / important / conditional /
+required_if — the spec's 필수 / 권장 / 선택 …, codes since 11-03 so the page can show them in its language; a note is a
+key of the page's chk.* texts or plain text): pass, warn, fail, info (a value without a threshold the spec
 gives), manual (a picture's judgment — the texture bake's stripes and seams).
 """
 import json
@@ -322,16 +324,16 @@ def verdicts(files, ana, has_convex, length):
 
     def geo(f):
         B, A = f['B'], f['A']
-        return [item('Watertight', B['watertight'], pf(B['watertight']), '필수'),
-                item('Manifold (non-manifold edges)', B['non_manifold_edges'], pf(B['non_manifold_edges'] == 0), '필수'),
-                item('Boundary edges', B['open_edges'], pf(B['open_edges'] == 0), '필수'),
+        return [item('Watertight', B['watertight'], pf(B['watertight']), 'required'),
+                item('Manifold (non-manifold edges)', B['non_manifold_edges'], pf(B['non_manifold_edges'] == 0), 'required'),
+                item('Boundary edges', B['open_edges'], pf(B['open_edges'] == 0), 'required'),
                 item('Self-intersection (faces)', A.get('self_intersecting_faces'),
-                     'info' if A.get('self_intersecting_faces') is None else pf(A['self_intersecting_faces'] == 0), '필수',
-                     '' if A.get('self_intersecting_faces') is not None else '이 파일은 실행 기록에 교차 수가 없음'),
-                item('Duplicate faces', B['duplicate_faces'], pf(B['duplicate_faces'] == 0), '필수'),
-                item('Degenerate faces', B['degenerate_faces'], pf(B['degenerate_faces'] == 0), '필수'),
+                     'info' if A.get('self_intersecting_faces') is None else pf(A['self_intersecting_faces'] == 0), 'required',
+                     '' if A.get('self_intersecting_faces') is not None else 'no_cross_count'),
+                item('Duplicate faces', B['duplicate_faces'], pf(B['duplicate_faces'] == 0), 'required'),
+                item('Degenerate faces', B['degenerate_faces'], pf(B['degenerate_faces'] == 0), 'required'),
                 item('Normal orientation (wound against / outward)', [B['wound_against'], B['outward']],
-                     pf(B['wound_against'] == 0 and B['outward']), '필수')]
+                     pf(B['wound_against'] == 0 and B['outward']), 'required')]
 
     def dims(f, need):
         d = max(f['A']['dimensions_m'])
@@ -341,68 +343,68 @@ def verdicts(files, ana, has_convex, length):
     def uv_items(f, need):
         c = f['C']['primitives']
         if not c:
-            return [item('UV mapping', None, 'fail', need, '텍스처가 있는 프리미티브 없음')]
+            return [item('UV mapping', None, 'fail', need, 'no_textured_prim')]
         ov = max(p['uv_overlap'] for p in c)
         return [item('UV mapping (outside 0–1)', max(p['uv_outside_01'] for p in c), pf(max(p['uv_outside_01'] for p in c) == 0), need),
                 item('UV overlap (texels twice)', ov, 'pass' if ov < 0.01 else 'warn' if ov < 0.05 else 'fail', need),
                 item('UV stretch (L2 mean / p95)', [c[0]['stretch_l2_mean'], c[0]['stretch_l2_p95']],
-                     'pass' if c[0]['stretch_l2_p95'] < 2 else 'warn', '권장'),
+                     'pass' if c[0]['stretch_l2_p95'] < 2 else 'warn', 'recommended'),
                 item('UV islands within 2 px', max(p['islands_within_2px'] for p in c),
-                     'pass' if max(p['islands_within_2px'] for p in c) < 0.02 else 'warn', '권장', '밉맵 번짐'),
-                item('Texture bake (holes, stripes, seams)', None, 'manual', need, '그림으로 확인')]
+                     'pass' if max(p['islands_within_2px'] for p in c) < 0.02 else 'warn', 'recommended', 'mip_bleed'),
+                item('Texture bake (holes, stripes, seams)', None, 'manual', need, 'by_pictures')]
 
     if master:
-        it = geo(master) + [dims(master, '필수'),
-                            item('Connected shells', master['B']['pieces'], 'info', '필수', '부품마다 닫힌 솔리드인지는 각 셸 확인'),
-                            item('Minimum wall thickness (m)', (ana or {}).get('thickness_range_m', [None])[0], 'info', '필수',
-                                 '출력 방식·재료마다 기준이 다름(스펙)')]
+        it = geo(master) + [dims(master, 'required'),
+                            item('Connected shells', master['B']['pieces'], 'info', 'required', 'shell_each'),
+                            item('Minimum wall thickness (m)', (ana or {}).get('thickness_range_m', [None])[0], 'info', 'required',
+                                 'wall_by_process')]
         out['print'] = dict(file='shape.glb' if 'shape.glb' in files else lods[0], items=it)
     if top:
         tri = top['D']['triangles']
         tex = max((max(s) for s in top['D']['textures']), default=0)
-        it = [item('GLB validation', top['A']['glb_problems'] or 'ok', pf(top['A']['glb_valid']), '필수'),
-              item('Normal consistency (wound against)', top['B']['wound_against'], pf(top['B']['wound_against'] == 0), '필수')]
-        it += uv_items(top, '필수')
-        it += [item('Material (PBR)', top['C']['materials_pbr'], pf(top['C']['materials_pbr']), '필수'),
+        it = [item('GLB validation', top['A']['glb_problems'] or 'ok', pf(top['A']['glb_valid']), 'required'),
+              item('Normal consistency (wound against)', top['B']['wound_against'], pf(top['B']['wound_against'] == 0), 'required')]
+        it += uv_items(top, 'required')
+        it += [item('Material (PBR)', top['C']['materials_pbr'], pf(top['C']['materials_pbr']), 'required'),
                item('Triangles (PC 10k–100k, high 100k–300k; WebGL 5k–50k, high 50k–150k)', tri,
-                    'pass' if tri <= 100_000 else 'warn' if tri <= 300_000 else 'fail', '권장'),
-               item('Texture (PC 2K–4K, WebGL 1K–2K)', tex, 'pass' if tex <= 2048 else 'warn', '권장', 'WebGL은 2K 이하 권장'),
-               item('LOD levels', len(lods), 'pass' if len(lods) >= 2 else 'warn', '권장'),
-               item('Watertight', top['B']['watertight'], 'info', '선택'),
-               item('GLB size (MB)', top['D']['file_mb'], 'info', '권장', 'WebGL은 특히 중요')]
+                    'pass' if tri <= 100_000 else 'warn' if tri <= 300_000 else 'fail', 'recommended'),
+               item('Texture (PC 2K–4K, WebGL 1K–2K)', tex, 'pass' if tex <= 2048 else 'warn', 'recommended', 'webgl_2k'),
+               item('LOD levels', len(lods), 'pass' if len(lods) >= 2 else 'warn', 'recommended'),
+               item('Watertight', top['B']['watertight'], 'info', 'optional'),
+               item('GLB size (MB)', top['D']['file_mb'], 'info', 'recommended', 'webgl_size')]
         out['pc_webgl'] = dict(file=lods[0] if lods else 'shape.glb', items=it)
     if low:
         tri = low['D']['triangles']
         tex = max((max(s) for s in low['D']['textures']), default=0)
-        it = [item('Triangles (small 0.5k–3k … main 50k–100k)', tri, 'pass' if tri <= 50_000 else 'warn' if tri <= 100_000 else 'fail', '필수'),
-              item('Vertices', low['D']['vertices'], 'info', '필수'),
-              item('Materials', low['D']['materials'], 'pass' if low['D']['materials'] <= 2 else 'warn', '중요'),
-              item('Draw calls', low['D']['draw_calls'], 'pass' if low['D']['draw_calls'] <= 3 else 'warn', '중요'),
-              item('Texture resolution (512–1024)', tex, 'pass' if tex <= 1024 else 'warn', '권장'),
-              item('Texture memory (MB, RGBA8 + mips)', low['D']['texture_memory_mb'], 'info', '중요', '압축(KTX2 등) 전 기준'),
-              item('Normal consistency (wound against)', low['B']['wound_against'], pf(low['B']['wound_against'] == 0), '필수')]
-        it += uv_items(low, '필수')
-        it += [item('LOD levels', len(lods), 'pass' if len(lods) >= 3 else 'warn', '중요')]
+        it = [item('Triangles (small 0.5k–3k … main 50k–100k)', tri, 'pass' if tri <= 50_000 else 'warn' if tri <= 100_000 else 'fail', 'required'),
+              item('Vertices', low['D']['vertices'], 'info', 'required'),
+              item('Materials', low['D']['materials'], 'pass' if low['D']['materials'] <= 2 else 'warn', 'important'),
+              item('Draw calls', low['D']['draw_calls'], 'pass' if low['D']['draw_calls'] <= 3 else 'warn', 'important'),
+              item('Texture resolution (512–1024)', tex, 'pass' if tex <= 1024 else 'warn', 'recommended'),
+              item('Texture memory (MB, RGBA8 + mips)', low['D']['texture_memory_mb'], 'info', 'important', 'before_compression'),
+              item('Normal consistency (wound against)', low['B']['wound_against'], pf(low['B']['wound_against'] == 0), 'required')]
+        it += uv_items(low, 'required')
+        it += [item('LOD levels', len(lods), 'pass' if len(lods) >= 3 else 'warn', 'important')]
         out['mobile'] = dict(file=lods[-1] if lods else 'shape.glb', items=it)
     if top:
         whole = (ana or {}).get('whole') or {}
         bd = (ana or {}).get('boundary') or {}
         parts = len((ana or {}).get('parts') or [])
-        it = [dims(top, '필수'),
-              item('Component separation (parts)', parts, 'warn' if parts > 1 else 'info', '필수',
-                   '부품은 분석(parts.glb)에 있고 납품 glb는 한 메시' if parts > 1 else ''),
-              item('Collision geometry (convex pieces)', bd.get('pieces'), pf(has_convex), '필수', 'convex.glb'),
+        it = [dims(top, 'required'),
+              item('Component separation (parts)', parts, 'warn' if parts > 1 else 'info', 'required',
+                   'parts_in_analysis' if parts > 1 else ''),
+              item('Collision geometry (convex pieces)', bd.get('pieces'), pf(has_convex), 'required', 'convex.glb'),
               item('Mass properties (volume m³, mass kg, centre of mass)', [whole.get('volume_m3'), whole.get('mass_kg'), whole.get('centre_of_mass')],
-                   pf(bool(whole.get('volume_m3'))), '필수'),
-              item('Inertia tensor', whole.get('inertia_kg_m2') is not None, pf(whole.get('inertia_kg_m2') is not None), '필수'),
-              item('Pivot / origin (box centre, base y, m)', [top['origin']['box_centre_m'], top['origin']['base_m']], 'info', '필수',
-                   '원점 = 상자 중심'),
-              item('Joint compatibility', None, 'manual', '해당 시 필수', '관절축은 수동 지정'),
-              item('Self-intersection (faces)', top['A'].get('self_intersecting_faces'), 'info', '필수'),
-              item('Watertight', top['B']['watertight'], 'info', '조건부', '유체·체적 계산이면 필요')]
+                   pf(bool(whole.get('volume_m3'))), 'required'),
+              item('Inertia tensor', whole.get('inertia_kg_m2') is not None, pf(whole.get('inertia_kg_m2') is not None), 'required'),
+              item('Pivot / origin (box centre, base y, m)', [top['origin']['box_centre_m'], top['origin']['base_m']], 'info', 'required',
+                   'origin_box'),
+              item('Joint compatibility', None, 'manual', 'required_if', 'joint_manual'),
+              item('Self-intersection (faces)', top['A'].get('self_intersecting_faces'), 'info', 'required'),
+              item('Watertight', top['B']['watertight'], 'info', 'conditional', 'fluid_volume')]
         out['physics'] = dict(file=lods[0] if lods else 'shape.glb', items=it)
     for k, v in out.items():
-        st = [x['status'] for x in v['items'] if x['need'] in ('필수', '중요')]
+        st = [x['status'] for x in v['items'] if x['need'] in ('required', 'important')]
         v['verdict'] = 'fail' if 'fail' in st else 'warn' if 'warn' in st else 'pass'
     return out
 
@@ -444,7 +446,7 @@ def check_job(job):
     out = dict(job=os.path.abspath(job), files=files,
                verdicts=verdicts(files, ana, os.path.exists(os.path.join(job, 'analysis', 'convex.glb'))
                                  or os.path.exists(os.path.join(job, 'convex.glb')), length),
-               note='판정은 요구 스펙.txt(11-01)의 표 기준. info = 기준값 없는 수치, manual = 그림으로 확인할 항목')
+               note='summary')
     json.dump(out, open(os.path.join(job, 'asset_check.json'), 'w'), indent=1, ensure_ascii=False)
     return out
 

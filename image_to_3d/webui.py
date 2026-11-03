@@ -308,6 +308,7 @@ def command(j):
     # the texture's colours: make_asset's one texture line (projection registered + blended, then matched) — no choice (10-18)
     env = {'TIME_DETAIL': '1', 'SAM3_BATCH': '2' if sw.get('sam3_batch', True) else '1'}
     env['PROJ'] = '1' if sw.get('proj', True) else '0'
+    env['REVIEW_PICS'] = '0'  # dev-only
     if sw.get('tex_repaint'):
         env['TEX_REPAINT'] = '1'
     if sw.get('hf_online'):
@@ -373,7 +374,7 @@ def finish(j, rc, jd):
             sep = '\\' if '\\' in j['outdir'] else '/'          # (shown the way it was typed: a Windows or a Linux path)
             j['copied_to'] = j['outdir'].rstrip(sep) + sep + os.path.basename(dst)
     except OSError as e:
-        j['error'] = f'복사 실패: {e}'
+        j['error'], j['error_args'] = 'err.copy_failed', {'detail': str(e)}
 
 
 def worker():
@@ -576,7 +577,7 @@ class H(BaseHTTPRequestHandler):
             sizes = [int(x) for x in self.headers['X-Sizes'].split(',') if x]
             names = json.loads(urllib.parse.unquote(self.headers.get('X-Filenames', '[]')))
             if not sizes or len(names) != len(sizes) or sum(sizes) != len(body):
-                return self.send(400, {'error': '여러 장 업로드가 어긋났습니다'})
+                return self.send(400, {'error': 'err.multi_upload'})
             from PIL import Image, ImageOps
             stems = [os.path.splitext(n)[0] for n in names]
             label = os.path.commonprefix(stems).rstrip(' _-.') if len(names) > 1 else stems[0]
@@ -601,7 +602,7 @@ class H(BaseHTTPRequestHandler):
                         im.save(f)
                     w, h = im.size
                 except OSError as e:
-                    return self.send(400, {'error': f'그림을 읽지 못했습니다: {n} ({e})'})
+                    return self.send(400, {'error': 'err.read_picture', 'args': {'name': n, 'detail': str(e)}})
                 files.append(f)
                 pj, r = read_panels(jd, f, f'panels_{i + 1}')
                 if r.returncode:
@@ -612,7 +613,7 @@ class H(BaseHTTPRequestHandler):
                 for k, b in enumerate(boxes):
                     views.append(dict(index=len(views), pic=i, box=b, role=role if k == 0 else 'off',
                                       on=k == 0 and role != 'off', file=f, src=n))
-            job = {'id': jid, 'name': names[0] if len(names) == 1 else f'{names[0]} 외 {len(names) - 1}장', 'label': label,
+            job = {'id': jid, 'name': names[0] if len(names) == 1 else f'{names[0]} +{len(names) - 1}', 'label': label,
                    'safe': safe, 'length': 0, 'sheet': files[0], 'sources': files, 'created': time.time(),
                    'status': 'check', 'views': views, 'flip': False, 'panels_error': '\n'.join(errs)[-400:], 'problem': ''}
             with LOCK:
@@ -635,7 +636,7 @@ class H(BaseHTTPRequestHandler):
                     length = import_glb(jd, body)
                 except Exception as e:
                     shutil.rmtree(jd, ignore_errors=True)
-                    return self.send(400, {'error': f'glb를 읽지 못했습니다: {str(e)[:200]}'})
+                    return self.send(400, {'error': 'err.read_glb', 'args': {'detail': str(e)[:200]}})
                 job = {'id': jid, 'name': name, 'label': label, 'safe': safe, 'length': length, 'sheet': '', 'created': time.time(),
                        'status': 'done', 'views': [], 'imported': True}
                 with LOCK:
@@ -671,7 +672,7 @@ class H(BaseHTTPRequestHandler):
             if act == 'resume':
                 # a failed or cancelled job again from the step it stopped at (make_asset --from; its earlier outputs stay)
                 if j['status'] not in ('failed', 'cancelled'):
-                    return self.send(409, {'error': '실패하거나 취소된 작업만 이어서 실행할 수 있습니다'})
+                    return self.send(409, {'error': 'err.resume_only'})
                 cur, _, _, _ = progress(os.path.join(JOBS, jid))
                 j['resume_from'] = cur if cur in part_steps(j) else part_steps(j)[0]
                 j['status'], j['error'] = 'queued', ''
@@ -680,9 +681,9 @@ class H(BaseHTTPRequestHandler):
             if act == 'texture':
                 # the texture on the shape this job made (make_asset --from texture: texture, bake, LOD)
                 if j['status'] in ('queued', 'running'):
-                    return self.send(409, {'error': '이미 대기 중이거나 실행 중입니다'})
+                    return self.send(409, {'error': 'err.busy'})
                 if not made(os.path.join(JOBS, jid))[0]:
-                    return self.send(409, {'error': '형상을 먼저 만들어 주세요'})
+                    return self.send(409, {'error': 'err.shape_first'})
                 j.pop('resume_from', None)
                 j.update(part='texture', status='queued', error='', copied_to='', gpu=chosen_gpu(st),
                          mat_rough=mat_rough(json.loads(body or b'{}')), mat_metal=mat_num(json.loads(body or b'{}'), 'mat_metal'),
@@ -693,9 +694,9 @@ class H(BaseHTTPRequestHandler):
                 # the job list's 형상 분석 (10-25 user): an imported glb, or a job made before the analysis was part of the
                 # run — the analysis alone, queued like a run (it uses the GPU); density ANA_DENSITY's default
                 if j['status'] in ('queued', 'running'):
-                    return self.send(409, {'error': '이미 대기 중이거나 실행 중입니다'})
+                    return self.send(409, {'error': 'err.busy'})
                 if not made(os.path.join(JOBS, jid))[0]:
-                    return self.send(409, {'error': '형상이 있는 작업만 분석할 수 있습니다'})
+                    return self.send(409, {'error': 'err.analyze_shape'})
                 j.pop('resume_from', None)
                 j.update(part='analysis', density=1000.0, gpu=chosen_gpu(st), status='queued', error='', copied_to='')
                 save(st)
@@ -715,7 +716,7 @@ class H(BaseHTTPRequestHandler):
                 return self.send(200, {'ok': True})
             if act == 'delete':
                 if j['status'] == 'running':
-                    return self.send(409, {'error': '실행 중인 작업은 먼저 취소해 주세요'})
+                    return self.send(409, {'error': 'err.cancel_first'})
                 del st['jobs'][jid]
                 save(st)
                 return self.send(200, {'ok': True})
@@ -724,7 +725,7 @@ class H(BaseHTTPRequestHandler):
                 # (11-01 user) an imported glb's shape made by this pipeline: closed, reduced, analysed and checked
                 # (make_asset --imported: solidify … analysis); its texture is the [텍스처 생성] button's
                 if j['status'] in ('queued', 'running'):
-                    return self.send(409, {'error': '이미 대기 중이거나 실행 중입니다'})
+                    return self.send(409, {'error': 'err.busy'})
                 sw = {k: bool(req.get('switches', {}).get(k, v[0])) for k, v in SWITCHES.items()}
                 j.pop('resume_from', None)
                 j.update(part='shape', quality=req.get('quality', 'low'), switches=sw, outdir=(req.get('outdir') or '').strip(),
@@ -734,15 +735,15 @@ class H(BaseHTTPRequestHandler):
                 save(st)
                 return self.send(200, j)
             if j['status'] not in ('check', 'failed', 'cancelled', 'done'):
-                return self.send(409, {'error': '이미 대기 중이거나 실행 중입니다'})
+                return self.send(409, {'error': 'err.busy'})
             if float(req.get('length') or 0) <= 0:
-                return self.send(400, {'error': '실제 크기(가장 긴 변, m)를 적어 주세요'})
+                return self.send(400, {'error': 'err.length'})
             views = {v['index']: v for v in j['views']}
             boxes = {}
             for v in req.get('views', []):
                 if v.get('on') and v.get('role') in ROLES and v['index'] in views:
                     if v['role'] in boxes:
-                        return self.send(400, {'error': f"'{v['role']}' 역할이 두 상자에 있습니다"})
+                        return self.send(400, {'error': 'err.role_twice', 'args': {'role': v['role']}})
                     boxes[v['role']] = views[v['index']]['box']
                     if views[v['index']].get('file'):
                         boxes.setdefault('files', {})[v['role']] = views[v['index']]['file']   # (one picture per view)
@@ -752,7 +753,7 @@ class H(BaseHTTPRequestHandler):
                             b = None                                       # its own read held back: follow the side
                         boxes['mirror_flip'] = (not b) if b is not None else not bool(req.get('flip'))
             if 'front' not in boxes:
-                return self.send(400, {'error': '정면은 켜져 있어야 합니다'})
+                return self.send(400, {'error': 'err.front_on'})
             boxes['side_flip'] = bool(req.get('flip'))
             if 'top' in boxes and req.get('top_rot') in (0, 90, 180, 270):
                 boxes['top_rot'] = int(req['top_rot'])         # (10-27: chosen in the page — make_asset turns the plan)
@@ -773,7 +774,7 @@ class H(BaseHTTPRequestHandler):
             return self.send(200, j)
 
 
-PAGE = r'''<!doctype html><html lang="ko"><head><meta charset="utf-8"><title>2D → 3D 에셋 생성기</title>
+PAGE = r'''<!doctype html><html lang="en"><head><meta charset="utf-8"><title>2D → 3D Asset Maker</title>
 <script type="module" src="https://unpkg.com/@google/model-viewer@3.5.0/dist/model-viewer.min.js"></script>
 <style>
 :root{--bg:#15171c;--panel:#1d2027;--line:#30343d;--fg:#e4e6eb;--dim:#9aa0ab;--acc:#3b82f6;--ok:#22c55e;--bad:#ef4444}
@@ -799,7 +800,7 @@ button:disabled{opacity:.45;cursor:default}.w{width:100%}.row{display:flex;gap:6
 .tag{position:absolute;left:-2px;top:-30px;display:flex;gap:4px;align-items:center;background:#0e7490;padding:2px 4px;border-radius:4px;white-space:nowrap}
 .box.off .tag{background:#444}.tag select{padding:1px 4px}.tog{position:relative;width:34px;height:18px;border-radius:9px;background:#555;cursor:pointer;flex:none}
 .tog::after{content:'';position:absolute;top:2px;left:2px;width:14px;height:14px;border-radius:50%;background:#fff;transition:.15s}
-.tog.on{background:var(--ok)}.tog.on::after{left:18px}#mode .tog{background:var(--acc)}#thumb .strip{display:flex;gap:4px;flex-wrap:wrap}
+.tog.on{background:var(--ok)}.tog.on::after{left:18px}#mode button small{display:block;font-size:11px;opacity:.85}#thumb .strip{display:flex;gap:4px;flex-wrap:wrap}
 #thumb .strip img{height:52px;max-width:31%;object-fit:contain;border:1px solid var(--line);border-radius:4px;background:#0f1115}
 #stage.multi{display:flex;flex-wrap:wrap;gap:40px 12px;padding-top:34px}#stage .pic{position:relative;max-width:calc(50% - 6px)}
 #stage .pic img{display:block}#stage .pic .fn{font-size:11px;color:var(--dim);margin-top:2px}model-viewer{width:100%;height:62vh;background:#0f1115;border-radius:8px}
@@ -810,94 +811,313 @@ button:disabled{opacity:.45;cursor:default}.w{width:100%}.row{display:flex;gap:6
 label.sw{display:flex;gap:8px;align-items:flex-start;padding:5px 0;border-bottom:1px solid #262a32}label.sw small{color:var(--dim);display:block}
 </style></head><body>
 <section>
- <div class="blk"><h3>입력 이미지</h3><div class="row" id="mode" style="margin-bottom:8px"><span id="m_single">단일 이미지</span>
-  <span class="tog" id="multi" title="단일: 턴어라운드 시트 한 장 · 멀티: 시점마다 그림 한 장"></span><span id="m_multi" class="st">멀티 이미지</span></div>
+ <div class="blk"><h3 data-i="in.title"></h3><div class="seg" id="mode" style="margin-bottom:8px"><button id="m_single" data-i-title="mode.single_tip"><span data-i="mode.single"></span><small data-i="mode.single_sub"></small></button><button id="m_multi" data-i-title="mode.multi_tip"><span data-i="mode.multi"></span><small data-i="mode.multi_sub"></small></button></div>
   <div id="drop"></div>
   <input type="file" id="file" accept="image/*,.glb" multiple hidden><div id="thumb" class="st" style="margin-top:6px"></div></div>
- <div class="blk"><h3>3D 모델 불러오기</h3><div class="row"><button id="glbbtn">glb 불러오기</button>
-  <small class="st">다른 도구로 만든 glb — 형상 정리·분석과 텍스처를 이 파이프라인으로</small></div>
+ <div class="blk"><h3 data-i="name.title"></h3><div class="row"><input id="label" class="w" data-i-ph="name.ph" translate="no"></div>
+  <div class="row" style="margin-top:6px"><input id="length" type="number" step="0.01" min="0" style="width:90px" placeholder="m"> m <small class="st" data-i="name.longest"></small></div></div>
+ <div class="blk"><h3 data-i="q.title"></h3><div class="seg" id="qseg"><button data-q="low" class="sel" data-i="q.low"></button><button data-q="high" data-i="q.high"></button></div></div>
+ <div class="blk"><h3 data-i="seed.title"></h3><div class="row"><label><input type="checkbox" id="seedfix"> <span data-i="seed.fixed"></span></label>
+  <input id="seed" type="number" min="0" style="width:140px" disabled data-i-ph="seed.ph"></div></div>
+ <div class="blk"><h3 data-i="out.title"></h3><div class="row"><input id="outdir" style="flex:1;min-width:0" data-i-ph="out.ph" translate="no">
+  <button id="pickdir" data-i="out.pick"></button></div>
+  <h3 style="margin-top:10px" data-i="glb.title"></h3><div class="row"><button id="glbbtn" data-i="glb.btn"></button>
+  <small class="st" data-i="glb.sub"></small></div>
   <input type="file" id="glbfile" accept=".glb" multiple hidden></div>
- <div class="blk"><h3>이름 · 실제 크기</h3><div class="row"><input id="label" class="w" placeholder="이름"></div>
-  <div class="row" style="margin-top:6px"><input id="length" type="number" step="0.01" min="0" style="width:90px" placeholder="m"> m <small class="st">가장 긴 변</small></div></div>
- <div class="blk"><h3>해상도</h3><div class="seg"><button data-q="low" class="sel">저해상도</button><button data-q="high">고해상도</button></div></div>
- <div class="blk"><h3>난수</h3><div class="row"><label><input type="checkbox" id="seedfix"> 고정</label>
-  <input id="seed" type="number" min="0" style="width:140px" disabled placeholder="체크를 풀면 무작위"></div></div>
- <div class="blk"><h3>저장 경로</h3><div class="row"><input id="outdir" style="flex:1;min-width:0" placeholder="예: F:\에셋\비행기">
-  <button id="pickdir">폴더 선택</button></div></div>
- <div class="blk" style="margin-top:auto"><button id="go" class="pri w" disabled>형상 생성</button>
-  <button id="tex" class="pri w" style="margin-top:6px" disabled>텍스처 생성</button>
-  <div class="st" style="margin-top:4px">형상을 먼저 만들고, 확인한 뒤 텍스처를 입힙니다</div><div id="msg" class="st" style="margin-top:6px"></div></div>
+ <div class="blk" style="margin-top:auto"><button id="go" class="pri w" disabled data-i="go.shape"></button>
+  <button id="tex" class="pri w" style="margin-top:6px" disabled data-i="go.tex"></button>
+  <div class="st" style="margin-top:4px" data-i="go.hint"></div><div id="msg" class="st" style="margin-top:6px"></div></div>
 </section>
 <section>
- <div class="tabs" id="ctabs"><button data-t="views" class="sel">시점 선택</button><button data-t="result">결과</button><button data-t="analysis">형상 분석</button><button data-t="check">검증</button><span id="hw" class="st" style="margin-left:auto;padding:9px 12px"></span></div>
- <div class="pane sel" id="p_views"><div class="row" style="margin-bottom:34px"><label><input type="checkbox" id="flip"> 측면 좌우 뒤집기</label>
-  <small class="st">측면도는 앞쪽이 왼쪽이어야 합니다 · 상자마다 역할과 켜기/끄기 — 그 시점이 없는 시트는 끄면 됩니다</small></div>
-  <div id="ask"></div><div id="stage"><div class="st">왼쪽에 시트 그림을 넣으면 판별된 시점이 여기 나옵니다.</div></div></div>
- <div class="pane" id="p_result"><div id="res" class="st">작업 목록에서 끝난 작업을 고르면 결과가 여기 나옵니다.</div></div>
- <div class="pane" id="p_analysis"><div id="ana" class="st">작업 목록에서 형상이 만들어진 작업을 고르면 형상 분석(지오메트리 메타데이터)이 여기 나옵니다.</div></div>
- <div class="pane" id="p_check"><div id="chk" class="st">작업 목록에서 작업을 고르면 용도별 검증(3D 프린팅·PC/WebGL·모바일·물리)이 여기 나옵니다.</div></div>
+ <div class="tabs" id="ctabs"><button data-t="views" class="sel" data-i="tab.views"></button><button data-t="result" data-i="tab.result"></button><button data-t="analysis" data-i="tab.analysis"></button><button data-t="check" data-i="tab.check"></button><span id="hw" class="st" style="margin-left:auto;padding:9px 12px"></span></div>
+ <div class="pane sel" id="p_views"><div class="row" style="margin-bottom:34px"><label><input type="checkbox" id="flip"> <span data-i="views.flip"></span></label>
+  <small class="st" data-i="views.hint"></small></div>
+  <div id="ask"></div><div id="stage"><div class="st" data-i="views.empty"></div></div></div>
+ <div class="pane" id="p_result"><div id="res" class="st" data-i="res.empty"></div></div>
+ <div class="pane" id="p_analysis"><div id="ana" class="st" data-i="ana.empty"></div></div>
+ <div class="pane" id="p_check"><div id="chk" class="st" data-i="chk.empty"></div></div>
 </section>
 <section>
- <div class="tabs" id="rtabs"><button data-t="jobs" class="sel">작업</button><button data-t="settings">설정</button><button data-t="log">로그</button></div>
- <div class="pane sel" id="p_jobs"></div><div class="pane" id="p_settings"></div><div class="pane" id="p_log"><pre id="log"></pre></div>
+ <div class="tabs" id="rtabs"><button data-t="jobs" class="sel" data-i="tab.jobs"></button><button data-t="settings" data-i="tab.settings"></button><button data-t="log" data-i="tab.log"></button>
+  <select id="lang" translate="no" title="Language / 언어" style="margin:5px 8px 5px auto;padding:2px 6px"><option value="en">English</option><option value="ko">한국어</option></select></div>
+ <div class="pane sel" id="p_jobs"></div><div class="pane" id="p_settings"></div><div class="pane" id="p_log"><pre id="log" translate="no"></pre></div>
 </section>
 <script>
 const $=s=>document.querySelector(s),$$=s=>[...document.querySelectorAll(s)];
-const KO={analysis:'형상 분석',panels:'판별',views:'입력 준비',cameras:'카메라',witness:'깊이 증인',struct:'구조',generate:'1차 생성',project:'그림 투영',splat:'3DGS 근거',integrate:'4단계 통합',regen:'4단계 재생성',parts:'부품',relations:'관계',
- texture:'텍스처',repair:'5단계',shape:'6단계',solidify:'닫힌 표면',rails:'난간',qem:'면 줄이기',tubes:'관',lines:'가는 선',bake:'굽기',lod:'LOD',sheet:'요약'};
-const STATUS={check:'시점 확인 대기',queued:'대기',running:'실행 중',done:'완료',failed:'실패',cancelled:'취소'};
-const PART={shape:'형상',texture:'텍스처'};
+// (11-03 user) the page's languages: every string the page shows by its key, English the base table (a key missing in
+// another language falls back to it, then to the key). Another language = another table here and an <option> in #lang.
+const I18N={
+en:{
+ 'app.title':'2D → 3D Asset Maker','app.need':'⚠ choice needed · ',
+ 'in.title':'Input images','mode.single':'Single image','mode.single_sub':'(turnaround sheet OK)','mode.single_tip':'One turnaround sheet',
+ 'mode.multi':'Multiple images','mode.multi_sub':'(one picture per view)','mode.multi_tip':'One picture per view',
+ 'drop.single':'Drop sheet pictures here or click to choose','drop.single_sub':'Several at once — one job per picture',
+ 'drop.multi':'Drop all the view pictures at once or click to choose',
+ 'drop.multi_sub':'front, side, rear, plan … — all one job (in order: front, side, rear, plan)',
+ 'name.title':'Name · real size','name.ph':'Name','name.longest':'longest side',
+ 'q.title':'Resolution','q.low':'Low','q.high':'High',
+ 'seed.title':'Seed','seed.fixed':'Fixed','seed.ph':'random when unchecked',
+ 'out.title':'Save folder','out.ph':'e.g. F:\\assets\\plane','out.pick':'Browse','out.pick_msg':'Check the Windows folder dialog',
+ 'glb.title':'Import 3D model','glb.btn':'Import glb','glb.sub':'A glb made elsewhere — clean-up, analysis and texture by this pipeline',
+ 'glb.loading':'Importing glb: {name}','glb.done':'Imported — analyse it with [Shape analysis] in the job list','glb.imported':'(imported glb)',
+ 'glb.note':'Imported glb — no view pictures. [Generate shape] = close, reduce and tidy this mesh, then analysis and checks (clean-up); [Generate texture] = bake the original colours onto new UVs and make the LODs (the original shape as it is before a clean-up). See the Result, Shape analysis and Checks tabs.',
+ 'go.shape':'Generate shape','go.tex':'Generate texture','go.hint':'Make the shape first, check it, then add the texture',
+ 'go.shape_queued':'Shape generation queued','go.tex_queued':'Texture generation queued',
+ 'tab.views':'Views','tab.result':'Result','tab.analysis':'Shape analysis','tab.check':'Checks','tab.jobs':'Jobs','tab.settings':'Settings','tab.log':'Log',
+ 'views.flip':'Flip side view','views.hint':'The side view must face left · each box has a role and an on/off — turn off views the sheet lacks',
+ 'views.empty':'Add a sheet on the left; the detected views appear here.',
+ 'res.empty':'Pick a finished job in the list to see its result here.',
+ 'ana.empty':'Pick a job with a shape to see its shape analysis (geometry metadata) here.',
+ 'chk.empty':'Pick a job to see its checks per use (3D printing, PC/WebGL, mobile, physics) here.',
+ 'detect.n':'Detecting views: {n} pictures','detect.one':'Detecting views: {name}','detect.strip':'{n} pictures (detecting)',
+ 'detect.suffix':'(detecting)','detect.warn':'Detection warning: ',
+ 'box.toggle':'turn this view on/off',
+ 'ask.miss':'<b>On hold — could not find: {what}.</b> Choose that view\'s role in the boxes below.',
+ 'ask.side':'<b>On hold — could not tell the side view\'s front from its back.</b> Click the picture with the front (the side the front view shows) on the <b>left</b>.',
+ 'ask.front_ref':'Front (reference)','ask.as_drawn':'As drawn','ask.flipped':'Flipped','ask.side_set':'Side direction set: {v} · ','ask.again':'Choose again',
+ 'ask.top':'<b>On hold — could not tell the top (plan) view\'s direction.</b> <span class="st">Click the picture with the front (the side the front view shows) at the <b>bottom</b> (judgement margin {m}).</span>',
+ 'ask.auto':'As judged','ask.asis':'As is','ask.left90':'90° left','ask.right90':'90° right',
+ 'role.front':'Front','role.side':'Side','role.rear':'Rear','role.side_mirror':'Mirrored side','role.top':'Plan','role.off':'(none)',
+ 'step.analysis':'Shape analysis','step.panels':'Detect views','step.views':'Prepare input','step.cameras':'Cameras','step.witness':'Depth witnesses',
+ 'step.struct':'Structure','step.generate':'First generation','step.project':'Projection','step.splat':'3DGS evidence','step.integrate':'Stage 4 integrate',
+ 'step.regen':'Stage 4 regenerate','step.parts':'Parts','step.relations':'Relations','step.texture':'Texture','step.repair':'Stage 5','step.shape':'Stage 6',
+ 'step.solidify':'Closed surface','step.rails':'Railings','step.qem':'QEM','step.tubes':'Tubes','step.lines':'Thin lines','step.bake':'Bake','step.lod':'LOD','step.sheet':'Summary',
+ 'status.check':'Waiting for view check','status.queued':'Queued','status.running':'Running','status.done':'Done','status.failed':'Failed','status.cancelled':'Cancelled',
+ 'part.shape':'Shape','part.texture':'Texture','status.top_wait':'Choose the top view direction',
+ 'job.progress':'{step} · {done}/{total} steps','job.eta':' · about {t} left','job.saved':'· saved to: ','job.cancel':'Cancel',
+ 'job.resume':'Resume','job.resume_from':'Resume (from {step})','job.analyze':'Shape analysis','job.analyze_again':'Shape analysis again',
+ 'job.remove':'Remove from list','job.none':'No jobs.','job.remove_confirm':'Remove from the list? (The job\'s files are kept)',
+ 'time.ms':'{m} min {s} s','time.s':'{s} s',
+ 'gpu.title':'GPU','gpu.note':'New jobs run on this GPU. The shape token cap scales with VRAM (8 GB → 8,000).','gpu.none':'No NVIDIA GPU found (nvidia-smi).',
+ 'set.title':'Switches (the defaults are the settled pipeline)','set.reset':'Reset to defaults',
+ 'sw.lines':'Restore thin lines','sw.lines_sub':'wires and struts at their real thickness',
+ 'sw.mirror':'Left–right symmetry','sw.mirror_sub':'box mirror when stage 6 is off',
+ 'sw.rails':'Straight railings','sw.rails_sub':'for ships','sw.lod2':'Make LOD2','sw.lod2_sub':'8 %, 1024 texture',
+ 'sw.sam3_batch':'SAM 3 batched queries','sw.sam3_batch_sub':'two at a time (off: one at a time, a little slower)',
+ 'sw.proj':'Projection correction','sw.proj_sub':'when the drawings are clearly orthographic, redraw them to the 20° rig from the first shape\'s depth (off: judge only)',
+ 'sw.hf_online':'Allow model downloads','sw.hf_online_sub':'first run on a new PC',
+ 'sw.tex_repaint':'Texture: repaint with palette',
+ 'sw.tex_repaint_sub':'Off by default — repaints each face group with the sheet\'s palette over the projection. Cleans background bleed and blotchy faces; scratched or grained surfaces (metal ball, stone) get blotchy',
+ 'set.rough':'Material roughness','set.rough_sub':'0 (mirror) – 1 (matte). Empty = the generator\'s value. One value for the whole surface — applies on the next Generate texture',
+ 'set.metal':'Metallic strength','set.metal_sub':'0 (non-metal) – 1. Empty = default (0.8). Multiplies only where judged metal — then [Generate texture]',
+ 'set.lods':'LOD face counts','set.lods_sub':'From LOD0, comma-separated: full (as is) · a face count (100000) · a share of the original (35%). e.g. game 100000,30000,5000 / mobile 20000,5000,1500. Empty = full,35%. Each level is checked and untangled after reduction — then [Generate texture]',
+ 'set.seedpick':'Seed candidates','set.seedpick_sub':'1–10 (default 5). Before the first generation, only the sparse structure of n seed candidates is sampled (~15 s each) and the one with the fewest cells only it fills and least like the majority structure is picked — that seed is used for regeneration and texture (1 = no pick). Empty = the generator\'s value. Not applied with a fixed seed — applies from Generate shape',
+ 'res.not_yet':'not yet','res.shape_only':'Shape only','res.texture':'Texture','res.review':'Review image (full size)',
+ 'res.shape_only_msg':'Only the shape is made — check it, then press [Generate texture] on the left to add the texture.',
+ 'vram':'VRAM peak, this job {own} MiB (whole GPU peak {all} MiB — other programs included)',
+ 'badge.pass':'Pass','badge.warn':'Warn','badge.fail':'Fail','badge.info':'Info','badge.manual':'By eye',
+ 'use.print':'3D printing','use.pc_webgl':'PC game / WebGL','use.mobile':'Mobile game','use.physics':'Physics simulator',
+ 'chk.pick':'Pick a job to see its checks here.','chk.pending':'Checks are made at the end of the analysis and LOD steps — they appear here when the job finishes.',
+ 'chk.missing':'This job has no checks — the [Shape analysis] button in the job list makes the analysis and the checks.',
+ 'th.item':'Item','th.value':'Value','th.verdict':'Verdict','th.need':'Weight','th.notes':'Notes','th.group':'Group',
+ 'sec.A':'A Common','sec.B':'B Geometry integrity','sec.C':'C Rendering','sec.D':'D Real-time performance','chk.per_file':'Per file',
+ 'need.required':'Required','need.recommended':'Recommended','need.optional':'Optional','need.conditional':'Conditional','need.important':'Important','need.required_if':'Required if applicable',
+ 'chk.summary':'Verdicts follow the tables of the requirements spec (11-01). info = a value without a limit, manual = an item to check in the pictures',
+ 'chk.no_cross_count':'this file has no intersection count in the run\'s record','chk.no_textured_prim':'no textured primitive',
+ 'chk.mip_bleed':'mipmap bleeding','chk.by_pictures':'check in the pictures','chk.shell_each':'whether each part is a closed solid: check each shell',
+ 'chk.wall_by_process':'limits differ by printing process and material (spec)','chk.webgl_2k':'2K or less recommended for WebGL',
+ 'chk.webgl_size':'especially important for WebGL','chk.before_compression':'before compression (KTX2 etc.)',
+ 'chk.parts_in_analysis':'parts are in the analysis (parts.glb); the delivered glb is one mesh','chk.origin_box':'origin = box centre',
+ 'chk.joint_manual':'joint axes set by hand','chk.fluid_volume':'needed for fluid / volume calculations',
+ 'ana.volume':'Volume','ana.mass':'Mass','ana.com':'Centre of mass','ana.boundary':'Boundary','ana.difference':'Difference','ana.parts':'Parts',
+ 'ana.convex':'Convex pieces','ana.thickness':'Thickness','ana.seen':'Seen by the pictures',
+ 'ana.pick':'Pick a job with a shape to analyse it here.','ana.pending':'The shape analysis is made inside the pipeline — it appears here when the job finishes.',
+ 'ana.missing':'This job has no shape analysis — make it with the [Shape analysis] button in the job list.',
+ 'ana.old':'An analysis of the old kind — [Shape analysis again] in the job list makes the new items.',
+ 'how.exact_filled':'exact (after filling small holes)','how.exact':'exact (closed mesh)','how.voxel':'voxels (cell {c})',
+ 'a.whole':'Whole','a.value':'Value','a.method':'Method','a.volume':'Volume','a.size':'Size','a.part':'Part','a.share':'Share','a.info':'Note',
+ 'a.vox_vs_exact':'Voxel vs exact','a.vox_vs_exact_v':'volume {v}% · centre of mass {c}',
+ 'a.not_closed':'The mesh is not fully closed (open edges {o}, non-manifold {n}, self-intersecting faces {s}) — computed on voxels; may be off by a cell, {c}',
+ 'a.volume_m3':'Volume m³','a.mass':'Mass','a.mass_kg':'Mass kg','a.com':'Centre of mass (m)','a.inertia':'Inertia Ixx / Iyy / Izz (kg·m²)','a.inertia_p':'Inertia Ixx / Iyy / Izz',
+ 'a.note_volume':'red (translucent): the visible mesh · blue: the voxel solid used for the volume',
+ 'a.note_mass':'part colour: blue light → red heavy · density {d} kg/m³ (uniform)',
+ 'a.note_com':'red sphere: the whole centre of mass (red line to the floor) · small spheres: each part\'s (part colour)',
+ 'a.note_boundary':'red (translucent): the visible mesh · blue lines: the collision boundary\'s edges (convex decomposition, {n} pieces) · yellow: vertices',
+ 'a.item':'Item','a.mesh_out':'Mesh outside the boundary','a.bound_out':'Boundary outside the mesh','a.bound_face':'Boundary faces ↔ mesh',
+ 'a.top5':'top 5% {v}','a.max':'max {v}','a.mean':'mean {v}','a.filled':'(as much as the concave places were filled)',
+ 'a.wall':'Wall (when the boundary touches)','a.visible':'Visible mesh','a.sinks':'sinks in','a.floats':'floats',
+ 'a.note_diff':'mesh colour: red = the mesh sticks out of the collision boundary · blue = the boundary lies outside the mesh · white = equal (colour ends ±{r})',
+ 'a.mesh_out_area':'Mesh area outside the boundary','a.how_far_out':'How far out','a.bound_how_far':'How far the boundary is outside',
+ 'a.note_parts':'parts from: {f} · a colour per part','a.size_m':'Size (m)','a.area':'Area m²','a.seen_share':'Seen share',
+ 'a.contacts':'contacts: {c}','a.none':'none',
+ 'a.mesh_state':'mesh: open edges {o} · non-manifold {n} · self-intersecting faces {s} · symmetry (x=0) {y}',
+ 'a.note_convex':'convex pieces for a physics engine\'s collisions — a colour per piece. convex.glb goes into an engine as it is',
+ 'a.pieces':'Pieces','a.vertices':'Vertices','a.input':'Input','a.time':'Time',
+ 'a.note_thick':'colour: thin red → thick blue ({r})','a.min':'min','a.p5':'bottom 5%','a.median':'median',
+ 'a.note_seen':'green: faces the input pictures saw · orange: faces the generator guessed',
+ 'a.area_seen':'Area seen','a.area_guessed':'Area guessed','a.faces':'{n} faces','a.units':'units: m · glb axes (Y up) · {s} s',
+ 'err.multi_upload':'The multi-picture upload went wrong','err.read_picture':'Could not read the picture: {name} ({detail})',
+ 'err.read_glb':'Could not read the glb: {detail}','err.resume_only':'Only failed or cancelled jobs can be resumed',
+ 'err.busy':'Already queued or running','err.shape_first':'Make the shape first','err.analyze_shape':'Only jobs with a shape can be analysed',
+ 'err.cancel_first':'Cancel the running job first','err.length':'Enter the real size (longest side, m)',
+ 'err.role_twice':'Role \'{role}\' is in two boxes','err.front_on':'The front view must be on',
+ 'err.copy_failed':'Copy failed: {detail}','err.server_stopped':'Stopped — the page server went down',
+},
+ko:{
+ 'app.title':'2D → 3D 에셋 생성기','app.need':'⚠ 선택 필요 · ',
+ 'in.title':'입력 이미지','mode.single':'단일 이미지','mode.single_sub':'(턴어라운드 가능)','mode.single_tip':'턴어라운드 시트 한 장',
+ 'mode.multi':'멀티 이미지','mode.multi_sub':'(여러 장의 이미지)','mode.multi_tip':'시점마다 그림 한 장',
+ 'drop.single':'시트 그림을 끌어다 놓거나 눌러서 고르기','drop.single_sub':'여러 장 가능 — 장마다 작업이 하나씩',
+ 'drop.multi':'시점별 그림을 한꺼번에 끌어다 놓거나 눌러서 고르기',
+ 'drop.multi_sub':'정면·측면·후면·평면도 등 — 모두 작업 하나 (넣은 순서대로 정면·측면·후면·평면도)',
+ 'name.title':'이름 · 실제 크기','name.ph':'이름','name.longest':'가장 긴 변',
+ 'q.title':'해상도','q.low':'저해상도','q.high':'고해상도',
+ 'seed.title':'난수','seed.fixed':'고정','seed.ph':'체크를 풀면 무작위',
+ 'out.title':'저장 경로','out.ph':'예: F:\\에셋\\비행기','out.pick':'폴더 선택','out.pick_msg':'Windows 폴더 선택 창을 확인하세요',
+ 'glb.title':'3D 모델 불러오기','glb.btn':'glb 불러오기','glb.sub':'다른 도구로 만든 glb — 형상 정리·분석과 텍스처를 이 파이프라인으로',
+ 'glb.loading':'glb 불러오는 중: {name}','glb.done':'불러왔습니다 — 작업 목록의 [형상 분석]으로 분석합니다','glb.imported':'(불러온 glb)',
+ 'glb.note':'불러온 glb — 시점 그림 없음. [형상 생성] = 이 메시를 닫고 줄이고 다듬어 분석·검증까지(형상 정리), [텍스처 생성] = 원본 색을 새 UV에 다시 굽고 LOD까지(형상 정리 전이면 원본 형상 그대로). 결과·형상 분석·검증 탭에서 봅니다.',
+ 'go.shape':'형상 생성','go.tex':'텍스처 생성','go.hint':'형상을 먼저 만들고, 확인한 뒤 텍스처를 입힙니다',
+ 'go.shape_queued':'형상 생성을 대기열에 넣었습니다','go.tex_queued':'텍스처 생성을 대기열에 넣었습니다',
+ 'tab.views':'시점 선택','tab.result':'결과','tab.analysis':'형상 분석','tab.check':'검증','tab.jobs':'작업','tab.settings':'설정','tab.log':'로그',
+ 'views.flip':'측면 좌우 뒤집기','views.hint':'측면도는 앞쪽이 왼쪽이어야 합니다 · 상자마다 역할과 켜기/끄기 — 그 시점이 없는 시트는 끄면 됩니다',
+ 'views.empty':'왼쪽에 시트 그림을 넣으면 판별된 시점이 여기 나옵니다.',
+ 'res.empty':'작업 목록에서 끝난 작업을 고르면 결과가 여기 나옵니다.',
+ 'ana.empty':'작업 목록에서 형상이 만들어진 작업을 고르면 형상 분석(지오메트리 메타데이터)이 여기 나옵니다.',
+ 'chk.empty':'작업 목록에서 작업을 고르면 용도별 검증(3D 프린팅·PC/WebGL·모바일·물리)이 여기 나옵니다.',
+ 'detect.n':'시점 판별 중: {n}장','detect.one':'시점 판별 중: {name}','detect.strip':'{n}장 (판별 중)',
+ 'detect.suffix':'(판별 중)','detect.warn':'판별 경고: ',
+ 'box.toggle':'이 시점 켜기/끄기',
+ 'ask.miss':'<b>판별 보류 — {what}을(를) 찾지 못했습니다.</b> 아래 상자에서 그 시점의 역할을 골라 주세요.',
+ 'ask.side':'<b>판별 보류 — 측면도의 앞뒤를 정하지 못했습니다.</b> 앞(정면도에 보이는 쪽)이 <b>왼쪽</b>에 오는 그림을 눌러 주세요.',
+ 'ask.front_ref':'정면 (참고)','ask.as_drawn':'그린 그대로','ask.flipped':'좌우 뒤집기','ask.side_set':'측면 방향 확정: {v} · ','ask.again':'다시 고르기',
+ 'ask.top':'<b>판별 보류 — 톱뷰(평면도) 방향을 정하지 못했습니다.</b> <span class="st">앞(정면도에 보이는 쪽)이 <b>아래</b>에 오는 그림을 누르세요 (판정 여유 {m}).</span>',
+ 'ask.auto':'판정대로','ask.asis':'그대로','ask.left90':'왼쪽 90°','ask.right90':'오른쪽 90°',
+ 'role.front':'정면','role.side':'측면','role.rear':'후면','role.side_mirror':'대칭 측면','role.top':'평면도','role.off':'(없음)',
+ 'step.analysis':'형상 분석','step.panels':'판별','step.views':'입력 준비','step.cameras':'카메라','step.witness':'깊이 증인',
+ 'step.struct':'구조','step.generate':'1차 생성','step.project':'그림 투영','step.splat':'3DGS 근거','step.integrate':'4단계 통합',
+ 'step.regen':'4단계 재생성','step.parts':'부품','step.relations':'관계','step.texture':'텍스처','step.repair':'5단계','step.shape':'6단계',
+ 'step.solidify':'닫힌 표면','step.rails':'난간','step.qem':'면 줄이기','step.tubes':'관','step.lines':'가는 선','step.bake':'굽기','step.lod':'LOD','step.sheet':'요약',
+ 'status.check':'시점 확인 대기','status.queued':'대기','status.running':'실행 중','status.done':'완료','status.failed':'실패','status.cancelled':'취소',
+ 'part.shape':'형상','part.texture':'텍스처','status.top_wait':'톱뷰 방향 선택 필요',
+ 'job.progress':'{step} · {done}/{total} 단계','job.eta':' · 남은 시간 약 {t}','job.saved':'· 저장: ','job.cancel':'취소',
+ 'job.resume':'이어서 실행','job.resume_from':'이어서 실행 ({step}부터)','job.analyze':'형상 분석','job.analyze_again':'형상 분석 다시',
+ 'job.remove':'목록에서 지우기','job.none':'작업이 없습니다.','job.remove_confirm':'목록에서 지울까요? (작업 파일은 남습니다)',
+ 'time.ms':'{m}분 {s}초','time.s':'{s}초',
+ 'gpu.title':'연산 GPU','gpu.note':'새로 만드는 작업부터 이 GPU로 계산합니다. 형상 토큰 상한은 VRAM에 비례(8 GB → 8,000)합니다.','gpu.none':'NVIDIA GPU를 찾지 못했습니다(nvidia-smi).',
+ 'set.title':'선택 스위치 (기본값은 확정 파이프라인)','set.reset':'기본값으로',
+ 'sw.lines':'가는 선 복원','sw.lines_sub':'와이어·지지대를 실제 굵기로',
+ 'sw.mirror':'좌우 대칭','sw.mirror_sub':'6단계가 없을 때 상자 대칭',
+ 'sw.rails':'곧은 난간','sw.rails_sub':'선박용','sw.lod2':'LOD2 만들기','sw.lod2_sub':'8 %, 1024 텍스처',
+ 'sw.sam3_batch':'SAM 3 묶음 질의','sw.sam3_batch_sub':'2개씩 (끄면 1개씩, 조금 느림)',
+ 'sw.proj':'그림 투영 보정','sw.proj_sub':'정사영 도면이 분명하면 1차 형상 깊이로 20° 리그에 맞춰 다시 그림 (끄면 판정만)',
+ 'sw.hf_online':'모델 내려받기 허용','sw.hf_online_sub':'새 PC 첫 실행',
+ 'sw.tex_repaint':'텍스처: 팔레트 다시 칠하기',
+ 'sw.tex_repaint_sub':'기본 끔 — 그림 투영 위에 시트의 색 팔레트로 면 묶음마다 다시 칠함. 배경 번짐·얼룩진 면은 깔끔해지고, 긁힘·결이 있는 표면(쇠공·돌)은 얼룩이 짐',
+ 'set.rough':'재질 거칠기','set.rough_sub':'0(거울)~1(무광). 비우면 생성기 값. 표면 전체에 한 값 — 바꾼 뒤 텍스처 생성을 다시 누르면 적용',
+ 'set.metal':'금속성 강도','set.metal_sub':'0(비금속)~1. 비우면 기본(0.8). 금속으로 판정된 곳에만 곱함 — 바꾼 뒤 [텍스처 생성]',
+ 'set.lods':'LOD 면 수','set.lods_sub':'LOD0부터 쉼표로: full(원본 그대로)·면 수(100000)·원본 대비 비율(35%). 예) 게임 100000,30000,5000 / 모바일 20000,5000,1500. 비우면 full,35%. 단계마다 감축 뒤 무결성 검사·교차 정리 — 바꾼 뒤 [텍스처 생성]',
+ 'set.seedpick':'시드 후보 수','set.seedpick_sub':'1~10 (기본 5). 1차 생성 전에 시드 후보 n개의 뼈대 구조만 빠르게 뽑아(후보당 약 15초), 혼자만 채운 칸이 적고 다수 구조와 덜 닮은 것을 고름 — 고른 시드로 재생성·텍스처까지 (1 = 고르지 않음). 비우면 생성기 값. 시드 고정을 켜면 적용 안 됨 — 형상 생성부터 적용',
+ 'res.not_yet':'아직 없음','res.shape_only':'형상만','res.texture':'텍스처','res.review':'검토 그림 크게',
+ 'res.shape_only_msg':'형상만 만들어진 상태입니다 — 확인한 뒤 왼쪽의 [텍스처 생성]을 누르면 텍스처가 입혀집니다.',
+ 'vram':'VRAM 작업 몫 최대 {own} MiB (GPU 전체 최대 {all} MiB — 다른 프로그램 사용량 포함)',
+ 'badge.pass':'통과','badge.warn':'주의','badge.fail':'불합격','badge.info':'참고','badge.manual':'육안',
+ 'use.print':'3D 프린팅','use.pc_webgl':'PC 게임 / WebGL','use.mobile':'모바일 게임','use.physics':'물리 시뮬레이터',
+ 'chk.pick':'작업을 고르면 여기서 검증 결과를 봅니다.','chk.pending':'검증은 형상 분석·LOD 단계 끝에 만들어집니다 — 작업이 끝나면 여기 나옵니다.',
+ 'chk.missing':'이 작업에는 검증 결과가 없습니다 — 작업 목록의 [형상 분석] 버튼을 누르면 분석과 검증을 함께 만듭니다.',
+ 'th.item':'항목','th.value':'값','th.verdict':'판정','th.need':'중요도','th.notes':'비고','th.group':'구분',
+ 'sec.A':'A 공통','sec.B':'B 기하 무결성','sec.C':'C 렌더링','sec.D':'D 실시간 성능','chk.per_file':'파일별 수치',
+ 'need.required':'필수','need.recommended':'권장','need.optional':'선택','need.conditional':'조건부','need.important':'중요','need.required_if':'해당 시 필수',
+ 'chk.summary':'판정은 요구 스펙.txt(11-01)의 표 기준. info = 기준값 없는 수치, manual = 그림으로 확인할 항목',
+ 'chk.no_cross_count':'이 파일은 실행 기록에 교차 수가 없음','chk.no_textured_prim':'텍스처가 있는 프리미티브 없음',
+ 'chk.mip_bleed':'밉맵 번짐','chk.by_pictures':'그림으로 확인','chk.shell_each':'부품마다 닫힌 솔리드인지는 각 셸 확인',
+ 'chk.wall_by_process':'출력 방식·재료마다 기준이 다름(스펙)','chk.webgl_2k':'WebGL은 2K 이하 권장',
+ 'chk.webgl_size':'WebGL은 특히 중요','chk.before_compression':'압축(KTX2 등) 전 기준',
+ 'chk.parts_in_analysis':'부품은 분석(parts.glb)에 있고 납품 glb는 한 메시','chk.origin_box':'원점 = 상자 중심',
+ 'chk.joint_manual':'관절축은 수동 지정','chk.fluid_volume':'유체·체적 계산이면 필요',
+ 'ana.volume':'부피','ana.mass':'질량','ana.com':'무게중심','ana.boundary':'경계','ana.difference':'차이','ana.parts':'부품',
+ 'ana.convex':'볼록 조각','ana.thickness':'두께','ana.seen':'그림이 본 곳',
+ 'ana.pick':'형상이 만들어진 작업을 고르면 여기서 분석합니다.','ana.pending':'형상 분석은 생성 파이프라인 안에서 만들어집니다 — 작업이 끝나면 여기 나옵니다.',
+ 'ana.missing':'이 작업에는 형상 분석이 없습니다 — 작업 목록의 [형상 분석] 버튼으로 만듭니다.',
+ 'ana.old':'이전 방식의 분석 결과입니다 — 작업 목록의 [형상 분석 다시]로 새 항목을 만듭니다.',
+ 'how.exact_filled':'정확 계산 (작은 구멍을 메운 뒤)','how.exact':'정확 계산 (닫힌 메시)','how.voxel':'복셀 계산 (한 칸 {c})',
+ 'a.whole':'전체','a.value':'값','a.method':'계산 방식','a.volume':'부피','a.size':'크기','a.part':'부품','a.share':'비율','a.info':'참고',
+ 'a.vox_vs_exact':'복셀과 정확 계산 차이','a.vox_vs_exact_v':'부피 {v}% · 무게중심 {c}',
+ 'a.not_closed':'메시가 완전히 닫혀 있지 않아(열린 모서리 {o}, 비다양체 {n}, 자기 교차 면 {s}) 복셀로 계산 — 한 칸 {c}만큼 어긋날 수 있음',
+ 'a.volume_m3':'부피 m³','a.mass':'질량','a.mass_kg':'질량 kg','a.com':'무게중심 (m)','a.inertia':'관성 Ixx / Iyy / Izz (kg·m²)','a.inertia_p':'관성 Ixx / Iyy / Izz',
+ 'a.note_volume':'빨강(반투명): 보이는 메시 · 파랑: 부피 계산에 쓴 복셀 솔리드',
+ 'a.note_mass':'부품 색: 파랑 가벼움 → 빨강 무거움 · 밀도 {d} kg/m³ (균일)',
+ 'a.note_com':'빨간 구: 전체 무게중심(바닥까지 빨간 선) · 작은 구: 부품별 무게중심(부품 색)',
+ 'a.note_boundary':'빨강(반투명): 보이는 메시 · 파랑 선: 충돌 경계(볼록 분해 {n}조각)의 모서리 · 노랑: 꼭짓점',
+ 'a.item':'항목','a.mesh_out':'메시가 경계 밖','a.bound_out':'경계가 메시 밖','a.bound_face':'경계 면 ↔ 메시',
+ 'a.top5':'상위 5% {v}','a.max':'최대 {v}','a.mean':'평균 {v}','a.filled':'(오목한 곳이 메워진 만큼)',
+ 'a.wall':'벽 (경계가 닿을 때)','a.visible':'보이는 메시','a.sinks':'파고듦','a.floats':'떠 있음',
+ 'a.note_diff':'메시 표면 색: 빨강 = 메시가 충돌 경계 밖으로 나옴 · 파랑 = 경계가 메시보다 바깥 · 흰색 = 일치 (색 끝 ±{r})',
+ 'a.mesh_out_area':'메시가 경계 밖인 면적','a.how_far_out':'나온 정도','a.bound_how_far':'경계가 바깥인 정도',
+ 'a.note_parts':'부품 기준: {f} · 부품마다 다른 색','a.size_m':'크기 (m)','a.area':'표면적 m²','a.seen_share':'그림이 본 비율',
+ 'a.contacts':'접촉: {c}','a.none':'없음',
+ 'a.mesh_state':'메시 상태: 열린 모서리 {o} · 비다양체 {n} · 자기 교차 면 {s} · 대칭(x=0) {y}',
+ 'a.note_convex':'물리 엔진 충돌용 볼록 조각 — 조각마다 다른 색. convex.glb를 그대로 엔진에 넣을 수 있음',
+ 'a.pieces':'조각 수','a.vertices':'꼭짓점','a.input':'입력','a.time':'계산 시간',
+ 'a.note_thick':'색: 얇음 빨강 → 두꺼움 파랑 ({r})','a.min':'최소','a.p5':'하위 5%','a.median':'중앙',
+ 'a.note_seen':'초록: 입력 그림이 실제로 본 면 · 주황: 생성기가 추측한 면',
+ 'a.area_seen':'그림이 본 면적','a.area_guessed':'추측한 면적','a.faces':'{n} 면','a.units':'단위: m · glb 좌표(Y 위) · {s} s',
+ 'err.multi_upload':'여러 장 업로드가 어긋났습니다','err.read_picture':'그림을 읽지 못했습니다: {name} ({detail})',
+ 'err.read_glb':'glb를 읽지 못했습니다: {detail}','err.resume_only':'실패하거나 취소된 작업만 이어서 실행할 수 있습니다',
+ 'err.busy':'이미 대기 중이거나 실행 중입니다','err.shape_first':'형상을 먼저 만들어 주세요','err.analyze_shape':'형상이 있는 작업만 분석할 수 있습니다',
+ 'err.cancel_first':'실행 중인 작업은 먼저 취소해 주세요','err.length':'실제 크기(가장 긴 변, m)를 적어 주세요',
+ 'err.role_twice':'\'{role}\' 역할이 두 상자에 있습니다','err.front_on':'정면은 켜져 있어야 합니다',
+ 'err.copy_failed':'복사 실패: {detail}','err.server_stopped':'페이지 서버가 멈춰 중단됨',
+}};
+let LANG='en';try{const l=localStorage.getItem('lang');LANG=I18N[l]?l:((navigator.language||'').startsWith('ko')?'ko':'en')}catch(e){}
+const t=(k,a)=>{let s=(I18N[LANG]||{})[k];if(s===undefined)s=I18N.en[k];if(s===undefined)return k;
+ return a?s.replace(/\{(\w+)\}/g,(m,n)=>a[n]!==undefined?a[n]:m):s;};
+const has=k=>I18N.en[k]!==undefined;
+// a server message: a key (with its args) since 11-03, plain text from older jobs and from the pipeline's own failures
+const errText=(e,a)=>e&&has(e)?t(e,a||{}):(e||'');
+function applyLang(){document.documentElement.lang=LANG;$$('[data-i]').forEach(e=>e.textContent=t(e.dataset.i));
+ $$('[data-i-title]').forEach(e=>e.title=t(e.dataset.iTitle));$$('[data-i-ph]').forEach(e=>e.placeholder=t(e.dataset.iPh));
+ const l=$('#lang');if(l)l.value=LANG;}
+const stepName=s=>s?(has('step.'+s)?t('step.'+s):s):'';
 // the plan view's turn asked in the middle of a run (exit 3): the job back at the check, waiting on the person
 const topWait=j=>j.status==='check'&&!!j.top_ask&&!j.imported;
-const stLabel=j=>topWait(j)?'톱뷰 방향 선택 필요':(PART[j.part]&&['queued','running','done','failed','cancelled'].includes(j.status)?PART[j.part]+' ':'')+(STATUS[j.status]||j.status);
+const stLabel=j=>topWait(j)?t('status.top_wait'):(has('part.'+j.part)&&['queued','running','done','failed','cancelled'].includes(j.status)?t('part.'+j.part)+' ':'')+(has('status.'+j.status)?t('status.'+j.status):j.status);
 const canGo=j=>['check','failed','cancelled','done'].includes(j.status),canTex=j=>j.shape_ok&&!['queued','running'].includes(j.status);
 const askTop=j=>!!j.top_ask&&topRot===null;
 function buttons(j){$('#go').disabled=j.imported?['queued','running'].includes(j.status):(!canGo(j)||askNose(j)||askTop(j));$('#tex').disabled=j.imported?['queued','running'].includes(j.status):!canTex(j);}
-const ROLE={front:'정면',side:'측면',rear:'후면',side_mirror:'대칭 측면',top:'평면도',off:'(없음)'};
-const SW={lines:['가는 선 복원','와이어·지지대를 실제 굵기로'],
- mirror:['좌우 대칭','6단계가 없을 때 상자 대칭'],rails:['곧은 난간','선박용'],lod2:['LOD2 만들기','8 %, 1024 텍스처'],
- sam3_batch:['SAM 3 묶음 질의','2개씩 (끄면 1개씩, 조금 느림)'],proj:['그림 투영 보정','정사영 도면이 분명하면 1차 형상 깊이로 20° 리그에 맞춰 다시 그림 (끄면 판정만)'],hf_online:['모델 내려받기 허용','새 PC 첫 실행'],
- tex_repaint:['텍스처: 팔레트 다시 칠하기','기본 끔 — 그림 투영 위에 시트의 색 팔레트로 면 묶음마다 다시 칠함. 배경 번짐·얼룩진 면은 깔끔해지고, 긁힘·결이 있는 표면(쇠공·돌)은 얼룩이 짐'],
- };
+const ROLES=['front','side','rear','side_mirror','top','off'];
+// the switches shown in the settings tab (their names and notes: sw.<key>, sw.<key>_sub)
+const SW=['lines','mirror','rails','lod2','sam3_batch','proj','hf_online','tex_repaint'];
 let J=[],waitTop=new Set(),sel=null,q='low',sw={},views=[],edited=null,shown='',sure=false,topRot=null;
 const od=$('#outdir');
 try{od.value=localStorage.getItem('outdir')||'';sw=JSON.parse(localStorage.getItem('switches')||'{}')}catch(e){}
 od.onchange=()=>{try{localStorage.setItem('outdir',od.value)}catch(e){}};
-$('#pickdir').onclick=async()=>{$('#msg').textContent='Windows 폴더 선택 창을 확인하세요';
+$('#pickdir').onclick=async()=>{$('#msg').textContent=t('out.pick_msg');
  const r=await fetch('/api/pickdir',{method:'POST'});const o=await r.json();if(o.path){od.value=o.path;od.onchange();}$('#msg').textContent='';};
 function tabs(id){$$('#'+id+' button').forEach(b=>b.onclick=()=>{$$('#'+id+' button').forEach(x=>x.classList.toggle('sel',x===b));
  const ps=[...b.parentElement.parentElement.querySelectorAll('.pane')];ps.forEach(p=>p.classList.toggle('sel',p.id==='p_'+b.dataset.t));if(b.dataset.t==='log')log();if(b.dataset.t==='views'){const j=J.find(x=>x.id===sel);if(j&&!j.imported)drawViews(j);}if(b.dataset.t==='analysis'){anaShown='';analysis(J.find(x=>x.id===sel));}if(b.dataset.t==='check'){chkShown='';checkView(J.find(x=>x.id===sel));}})}
 tabs('ctabs');tabs('rtabs');const show=(t,k)=>$(`#${t} button[data-t=${k}]`).click();
-$$('.seg button').forEach(b=>b.onclick=()=>{q=b.dataset.q;$$('.seg button').forEach(x=>x.classList.toggle('sel',x===b))});
+$$('#qseg button').forEach(b=>b.onclick=()=>{q=b.dataset.q;$$('#qseg button').forEach(x=>x.classList.toggle('sel',x===b))});
 $('#seedfix').onchange=e=>{$('#seed').disabled=!e.target.checked;if(e.target.checked&&!$('#seed').value)$('#seed').value=Math.floor(Math.random()*2**31)};
 // the input (10-21 user): single — one turnaround sheet a job (several files: a job each); multi — one picture per
 // view (a front, a side, …), all the files one job, each picture one box chosen the same way
 let multi=false;try{multi=localStorage.getItem('multi')==='1'}catch(e){}
-function drawMode(){$('#multi').classList.toggle('on',multi);$('#m_single').className=multi?'st':'';$('#m_multi').className=multi?'':'st';
- $('#drop').innerHTML=multi?'시점별 그림을 한꺼번에 끌어다 놓거나 눌러서 고르기<br><small>정면·측면·후면·평면도 등 — 모두 작업 하나 (넣은 순서대로 정면·측면·후면·평면도)</small>'
-  :'시트 그림을 끌어다 놓거나 눌러서 고르기<br><small>여러 장 가능 — 장마다 작업이 하나씩</small>';}
-$('#multi').onclick=()=>{multi=!multi;try{localStorage.setItem('multi',multi?'1':'0')}catch(e){}drawMode()};drawMode();
+function drawMode(){$('#m_single').classList.toggle('sel',!multi);$('#m_multi').classList.toggle('sel',multi);
+ const m=multi?'multi':'single';$('#drop').innerHTML=t('drop.'+m)+'<br><small>'+t('drop.'+m+'_sub')+'</small>';}
+function setMode(m){multi=m;try{localStorage.setItem('multi',multi?'1':'0')}catch(e){}drawMode()}
+$('#m_single').onclick=()=>setMode(false);$('#m_multi').onclick=()=>setMode(true);drawMode();
 const drop=$('#drop');drop.onclick=()=>$('#file').click();$('#file').onchange=e=>up([...e.target.files]);
 drop.ondragover=e=>{e.preventDefault();drop.classList.add('on')};drop.ondragleave=()=>drop.classList.remove('on');
 drop.ondrop=e=>{e.preventDefault();drop.classList.remove('on');up([...e.dataTransfer.files])};
 // (11-02 user) a glb's own button: the import was only the picture box taking a .glb, not to be found
 $('#glbbtn').onclick=()=>$('#glbfile').click();$('#glbfile').onchange=async e=>{await up([...e.target.files]);e.target.value='';};
+const esc=s=>String(s??'').replace(/&/g,'&amp;').replace(/</g,'&lt;'),NT=s=>`<span translate="no">${esc(s)}</span>`;
 function thumb(src,name){$('#thumb').innerHTML=src?`<img src="${src}" style="max-width:100%;max-height:110px;border:1px solid var(--line);border-radius:4px;display:block"><div>${name||''}</div>`:'';}
 const strip=(srcs,note)=>$('#thumb').innerHTML=`<div class="strip">${srcs.map(s=>`<img src="${s}">`).join('')}</div><div>${note}</div>`;
 async function up(fs){if(!fs.length)return;
  // a .glb: imported as a job to analyse (10-25), whatever the mode; the pictures go on as before
  const gl=fs.filter(f=>/\.glb$/i.test(f.name));fs=fs.filter(f=>!/\.glb$/i.test(f.name));
- for(const f of gl){$('#msg').textContent='glb 불러오는 중: '+f.name;const r=await fetch('/api/upload',{method:'POST',headers:{'X-Filename':encodeURIComponent(f.name)},body:f});
-  const j=await r.json();$('#msg').textContent=r.ok?'불러왔습니다 — 작업 목록의 [형상 분석]으로 분석합니다':j.error;if(r.ok){await refresh();pick(j.id);}}
+ for(const f of gl){$('#msg').textContent=t('glb.loading',{name:f.name});const r=await fetch('/api/upload',{method:'POST',headers:{'X-Filename':encodeURIComponent(f.name)},body:f});
+  const j=await r.json();$('#msg').textContent=r.ok?t('glb.done'):errText(j.error,j.args);if(r.ok){await refresh();pick(j.id);}}
  if(!fs.length){$('#file').value='';return;}
- if(multi){$('#msg').textContent=`시점 판별 중: ${fs.length}장`;strip(fs.map(f=>URL.createObjectURL(f)),fs.length+'장 (판별 중)');
+ if(multi){$('#msg').textContent=t('detect.n',{n:fs.length});strip(fs.map(f=>URL.createObjectURL(f)),t('detect.strip',{n:fs.length}));
   const r=await fetch('/api/upload',{method:'POST',headers:{'X-Filenames':encodeURIComponent(JSON.stringify(fs.map(f=>f.name))),
    'X-Sizes':fs.map(f=>f.size).join(',')},body:new Blob(fs)});const j=await r.json();
-  $('#msg').textContent=r.ok?'':j.error;if(r.ok){await refresh();pick(j.id);}$('#file').value='';return;}
- for(const f of fs){$('#msg').textContent='시점 판별 중: '+f.name;thumb(URL.createObjectURL(f),f.name+' (판별 중)');
+  $('#msg').textContent=r.ok?'':errText(j.error,j.args);if(r.ok){await refresh();pick(j.id);}$('#file').value='';return;}
+ for(const f of fs){$('#msg').textContent=t('detect.one',{name:f.name});thumb(URL.createObjectURL(f),NT(f.name)+' '+t('detect.suffix'));
  const r=await fetch('/api/upload',{method:'POST',headers:{'X-Filename':encodeURIComponent(f.name)},body:f});const j=await r.json();
  await refresh();pick(j.id);} $('#msg').textContent='';}
-function pick(id){sel=id;const j=J.find(x=>x.id===id);if(!j)return;edited=null;if(j.imported){thumb('',(j.name||j.label)+' (불러온 glb)');views=[];$('#stage').className='';$('#stage').innerHTML='<div class="st">불러온 glb — 시점 그림 없음. [형상 생성] = 이 메시를 닫고 줄이고 다듬어 분석·검증까지(형상 정리), [텍스처 생성] = 원본 색을 새 UV에 다시 굽고 LOD까지(형상 정리 전이면 원본 형상 그대로). 결과·형상 분석·검증 탭에서 봅니다.</div>';$('#label').value=j.label||'';$('#length').value=j.length||'';drawJobs();buttons(j);result(j);show('ctabs','result');return;}if(j.sources)strip(j.sources.map((_,i)=>`/api/job/${j.id}/pic/${i}`),j.name||j.label);else thumb('/api/job/'+j.id+'/sheet',j.name||j.label);views=j.views.map(v=>({...v}));$('#flip').checked=!!j.flip;sure=false;topRot=(j.top_rot??null);
+function pick(id){sel=id;const j=J.find(x=>x.id===id);if(!j)return;edited=null;if(j.imported){thumb('',NT(j.name||j.label)+' '+t('glb.imported'));views=[];$('#stage').className='';$('#stage').innerHTML='<div class="st">'+t('glb.note')+'</div>';$('#label').value=j.label||'';$('#length').value=j.length||'';drawJobs();buttons(j);result(j);show('ctabs','result');return;}if(j.sources)strip(j.sources.map((_,i)=>`/api/job/${j.id}/pic/${i}`),NT(j.name||j.label));else thumb('/api/job/'+j.id+'/sheet',NT(j.name||j.label));views=j.views.map(v=>({...v}));$('#flip').checked=!!j.flip;sure=false;topRot=(j.top_rot??null);
  $('#label').value=j.label||'';$('#length').value=j.length||'';drawViews(j);drawJobs();
  buttons(j);
  if(j.shape_ok){result(j);show('ctabs','result')}else{show('ctabs','views')}}
@@ -906,17 +1126,17 @@ function fit(img,w,h){const k=Math.min(w/img.naturalWidth,h/img.naturalHeight);i
  img.style.width=Math.round(img.naturalWidth*k)+'px';img.style.height=Math.round(img.naturalHeight*k)+'px'}
 function drawViews(j){const s=$('#stage'),pn=$('#p_views'),pw=pn.clientWidth-20,ph=Math.max(pn.clientHeight-20,300);s.className=j.sources?'multi':'';
  if(j.sources){s.innerHTML='';j.sources.forEach((_,i)=>{const vs=views.filter(v=>(v.pic??v.index)===i),p=document.createElement('div');p.className='pic';
-   p.innerHTML=`<img src="/api/job/${j.id}/pic/${i}"><div class="fn">${((vs[0]||{}).src||'').replace(/</g,'&lt;')}</div>`;s.appendChild(p);
+   p.innerHTML=`<img src="/api/job/${j.id}/pic/${i}"><div class="fn" translate="no">${esc((vs[0]||{}).src||'')}</div>`;s.appendChild(p);
    const img=p.querySelector('img');img.onload=()=>{fit(img,(pw-12)/2,(ph-170)/2);vs.forEach(v=>viewBox(j,v,p,img.clientWidth/img.naturalWidth))}});ask(j);
-  if(j.panels_error)$('#msg').textContent='판별 경고: '+j.panels_error.slice(-120);return;}
+  if(j.panels_error)$('#msg').textContent=t('detect.warn')+j.panels_error.slice(-120);return;}
  s.innerHTML=`<img id="sheet" src="/api/job/${j.id}/sheet">`;const img=$('#sheet');
  img.onload=()=>{fit(img,pw,ph-90);const k=img.clientWidth/img.naturalWidth;views.forEach(v=>viewBox(j,v,s,k));ask(j)};
- if(j.panels_error)$('#msg').textContent='판별 경고: '+j.panels_error.slice(-120);}
+ if(j.panels_error)$('#msg').textContent=t('detect.warn')+j.panels_error.slice(-120);}
 // one view's box on its picture (the sheet, or in multi-image mode the view's own picture): its role and on/off
 function viewBox(j,v,s,k){const [x0,y0,x1,y1]=v.box,d=document.createElement('div');
   d.className='box'+(v.on?'':' off');Object.assign(d.style,{left:x0*k+'px',top:y0*k+'px',width:(x1-x0)*k+'px',height:(y1-y0)*k+'px'});
-  d.innerHTML=`<div class="tag">#${v.index} <select>${Object.keys(ROLE).map(r=>`<option value="${r}" ${r===v.role?'selected':''}>${ROLE[r]}</option>`).join('')}</select>
-   <span class="tog ${v.on?'on':''}" title="이 시점 켜기/끄기"></span></div>`;
+  d.innerHTML=`<div class="tag">#${v.index} <select>${ROLES.map(r=>`<option value="${r}" ${r===v.role?'selected':''}>${t('role.'+r)}</option>`).join('')}</select>
+   <span class="tog ${v.on?'on':''}" title="${t('box.toggle')}"></span></div>`;
   d.querySelector('select').onchange=e=>{v.role=e.target.value;if(v.role==='off'){v.on=false;}drawViews(j)};
   d.querySelector('.tog').onclick=()=>{v.on=!v.on;if(v.on&&v.role==='off')v.role='rear';drawViews(j)};s.appendChild(d);}
 // asked only when the read failed (10-19): the side's direction held back, or no front / side found. One click on the
@@ -927,25 +1147,25 @@ function crop(box,mirror,h=120){const img=$('#sheet'),[x0,y0,x1,y1]=box,c=docume
  c.height=h;c.width=Math.max(8,Math.round((x1-x0)/(y1-y0)*h));const g=c.getContext('2d');
  if(mirror){g.translate(c.width,0);g.scale(-1,1)}g.drawImage(img,x0,y0,x1-x0,y1-y0,0,0,c.width,c.height);return c}
 function ask(j){const a=$('#ask');a.className='';a.innerHTML='';const miss=[];
- if(j.side_nose!==undefined){if(!frontView())miss.push('정면');if(!sideView()&&views.length>1)miss.push('측면')}   // (one picture: the front alone, 10-29)
- if(miss.length){a.className='ask';a.innerHTML=`<b>판별 보류 — ${miss.join('·')}을(를) 찾지 못했습니다.</b> 아래 상자에서 그 시점의 역할을 골라 주세요.`}
+ if(j.side_nose!==undefined){if(!frontView())miss.push(t('role.front'));if(!sideView()&&views.length>1)miss.push(t('role.side'))}   // (one picture: the front alone, 10-29)
+ if(miss.length){a.className='ask';a.innerHTML=t('ask.miss',{what:miss.join('·')})}
  if(askNose(j)){const sv=sideView(),fv=frontView();a.className='ask';
-  a.insertAdjacentHTML('beforeend',`${miss.length?'<br>':''}<b>판별 보류 — 측면도의 앞뒤를 정하지 못했습니다.</b> 앞(정면도에 보이는 쪽)이 <b>왼쪽</b>에 오는 그림을 눌러 주세요.<div class="opts"></div>`);
+  a.insertAdjacentHTML('beforeend',`${miss.length?'<br>':''}${t('ask.side')}<div class="opts"></div>`);
   const o=a.querySelector('.opts');
-  if(fv){const f=document.createElement('figure');f.append(crop(fv.box,false));f.insertAdjacentHTML('beforeend','<figcaption class="st">정면 (참고)</figcaption>');o.append(f)}
-  [[false,'그린 그대로'],[true,'좌우 뒤집기']].forEach(([m,t])=>{const b=document.createElement('button'),f=document.createElement('figure');
+  if(fv){const f=document.createElement('figure');f.append(crop(fv.box,false));f.insertAdjacentHTML('beforeend','<figcaption class="st">'+t('ask.front_ref')+'</figcaption>');o.append(f)}
+  [[false,t('ask.as_drawn')],[true,t('ask.flipped')]].forEach(([m,t])=>{const b=document.createElement('button'),f=document.createElement('figure');
    f.append(crop(sv.box,m));f.insertAdjacentHTML('beforeend',`<figcaption>${t}</figcaption>`);b.append(f);
    b.onclick=()=>{$('#flip').checked=m;sure=true;ask(j)};o.append(b)})}
  else if(sure&&sideView()){if(!miss.length)a.className='ask done';
-  a.insertAdjacentHTML('beforeend',`${miss.length?'<br>':''}<span class="st">측면 방향 확정: ${$('#flip').checked?'좌우 뒤집기':'그린 그대로'} · </span><a href="#" id="reask">다시 고르기</a>`);
+  a.insertAdjacentHTML('beforeend',`${miss.length?'<br>':''}<span class="st">${t('ask.side_set',{v:$('#flip').checked?t('ask.flipped'):t('ask.as_drawn')})}</span><a href="#" id="reask">${t('ask.again')}</a>`);
   $('#reask').onclick=e=>{e.preventDefault();sure=false;ask(j)}}
  // the plan view's turn (10-27 user: a bear's top photo taken upside down): asked only when the run found the 1:3
  // judgment unsure (j.top_ask, make_asset --ask-plan) — like the side's direction; a picture chosen is turned so and its
  // camera kept at the rig, 판정대로 leaves it to the judgment. The rig's top camera sees the front at the bottom
  const tv=views.find(v=>v.on&&v.role==='top');
- if(tv&&!j.imported&&j.top_ask){a.className='ask';a.insertAdjacentHTML('beforeend',`<div class="toprot"><b>판별 보류 — 톱뷰(평면도) 방향을 정하지 못했습니다.</b> <span class="st">앞(정면도에 보이는 쪽)이 <b>아래</b>에 오는 그림을 누르세요 (판정 여유 ${(j.ask_info||{}).margin??''}).</span><div class="opts"></div></div>`);
+ if(tv&&!j.imported&&j.top_ask){a.className='ask';a.insertAdjacentHTML('beforeend',`<div class="toprot">${t('ask.top',{m:(j.ask_info||{}).margin??''})}<div class="opts"></div></div>`);
   const o=a.querySelector('.toprot .opts');
-  [['auto','판정대로'],[0,'그대로'],[90,'왼쪽 90°'],[180,'180°'],[270,'오른쪽 90°']].forEach(([k,t])=>{const b=document.createElement('button'),f=document.createElement('figure');
+  [['auto',t('ask.auto')],[0,t('ask.asis')],[90,t('ask.left90')],[180,'180°'],[270,t('ask.right90')]].forEach(([k,t])=>{const b=document.createElement('button'),f=document.createElement('figure');
    if(k!=='auto')f.append(cropRot(tv.box,k));f.insertAdjacentHTML('beforeend',`<figcaption>${t}</figcaption>`);b.append(f);if(topRot===k)b.className='on';
    b.onclick=()=>{topRot=k;ask(j)};o.append(b)})}
  buttons(j)}
@@ -959,143 +1179,148 @@ $('#go').onclick=async()=>{const j=J.find(x=>x.id===sel);if(!j)return;
  const body={views:views.map(v=>({index:v.index,role:v.role,on:v.on})),flip:$('#flip').checked,top_rot:topRot,label:$('#label').value,length:+$('#length').value,
   quality:q,seed:$('#seedfix').checked?$('#seed').value:'',outdir:od.value.trim(),switches:sw,mat_rough:($('#matRough')||{}).value||'',mat_metal:($('#matMetal')||{}).value||'',seed_pick:($('#seedPick')||{}).value||'',lods:($('#lods')||{}).value||''};
  const r=await fetch('/api/job/'+j.id+'/start',{method:'POST',body:JSON.stringify(body)});const o=await r.json();
- $('#msg').textContent=r.ok?'형상 생성을 대기열에 넣었습니다':o.error;refresh();};
+ $('#msg').textContent=r.ok?t('go.shape_queued'):errText(o.error,o.args);refresh();};
 $('#tex').onclick=async()=>{const j=J.find(x=>x.id===sel);if(!j)return;
  const r=await fetch('/api/job/'+j.id+'/texture',{method:'POST',body:JSON.stringify({mat_rough:($('#matRough')||{}).value||'',mat_metal:($('#matMetal')||{}).value||'',lods:($('#lods')||{}).value||''})});const o=await r.json();
- $('#msg').textContent=r.ok?'텍스처 생성을 대기열에 넣었습니다':o.error;refresh();};
+ $('#msg').textContent=r.ok?t('go.tex_queued'):errText(o.error,o.args);refresh();};
 // the compute GPU (10-20 user): this machine's NVIDIA cards; the jobs made from now on run on the one chosen
 function drawGpu(gs,cur){let b=$('#gpusel');if(!b){b=document.createElement('div');b.id='gpusel';b.style.marginBottom='10px';$('#p_settings').prepend(b);}
- const key=gs.map(g=>g.uuid).join()+'|'+cur;if(b.dataset.key===key)return;b.dataset.key=key;
- b.innerHTML=`<h3>연산 GPU</h3>`+(gs.length?`<select id="gpuSel" style="width:100%">${gs.map(g=>`<option value="${g.uuid}" ${g.uuid===cur?'selected':''}>${g.index}: ${g.name} (${(g.mem/1024).toFixed(0)} GB)</option>`).join('')}</select>
- <div class="st" style="margin-top:4px">새로 만드는 작업부터 이 GPU로 계산합니다. 형상 토큰 상한은 VRAM에 비례(8 GB → 8,000)합니다.</div>`:'<div class="st">NVIDIA GPU를 찾지 못했습니다(nvidia-smi).</div>');
+ const key=gs.map(g=>g.uuid).join()+'|'+cur+'|'+LANG;if(b.dataset.key===key)return;b.dataset.key=key;
+ b.innerHTML=`<h3>${t('gpu.title')}</h3>`+(gs.length?`<select id="gpuSel" style="width:100%">${gs.map(g=>`<option value="${g.uuid}" ${g.uuid===cur?'selected':''}>${g.index}: ${g.name} (${(g.mem/1024).toFixed(0)} GB)</option>`).join('')}</select>
+ <div class="st" style="margin-top:4px">${t('gpu.note')}</div>`:'<div class="st">'+t('gpu.none')+'</div>');
  const sel=$('#gpuSel');if(sel)sel.onchange=async e=>{await fetch('/api/gpu',{method:'POST',body:JSON.stringify({uuid:e.target.value})});b.dataset.key='';refresh();};}
-function drawSettings(d){const p=$('#p_settings');p.innerHTML='<h3>선택 스위치 (기본값은 확정 파이프라인)</h3>';
- Object.keys(SW).forEach(k=>{if(!(k in sw))sw[k]=d[k];const l=document.createElement('label');l.className='sw';
-  l.innerHTML=`<input type="checkbox" ${sw[k]?'checked':''}><span>${SW[k][0]}<small>${SW[k][1]}</small></span>`;
+let swDefaults=null;
+function drawSettings(d){swDefaults=d;const p=$('#p_settings');p.innerHTML='<h3>'+t('set.title')+'</h3>';
+ SW.forEach(k=>{if(!(k in sw))sw[k]=d[k];const l=document.createElement('label');l.className='sw';
+  l.innerHTML=`<input type="checkbox" ${sw[k]?'checked':''}><span>${t('sw.'+k)}<small>${t('sw.'+k+'_sub')}</small></span>`;
   l.querySelector('input').onchange=e=>{sw[k]=e.target.checked;try{localStorage.setItem('switches',JSON.stringify(sw))}catch(x){}};p.appendChild(l)});
  const mr=document.createElement('label');mr.className='sw';let mv='';try{mv=localStorage.getItem('mat_rough')||''}catch(x){}
- mr.innerHTML=`<input id="matRough" type="number" min="0" max="1" step="0.05" value="${mv}" style="width:70px"><span>재질 거칠기<small>0(거울)~1(무광). 비우면 생성기 값. 표면 전체에 한 값 — 바꾼 뒤 텍스처 생성을 다시 누르면 적용</small></span>`;
+ mr.innerHTML=`<input id="matRough" type="number" min="0" max="1" step="0.05" value="${mv}" style="width:70px"><span>${t('set.rough')}<small>${t('set.rough_sub')}</small></span>`;
  mr.querySelector('input').onchange=e=>{try{localStorage.setItem('mat_rough',e.target.value)}catch(x){}};p.appendChild(mr);
  const mm=document.createElement('label');mm.className='sw';let mmv='';try{mmv=localStorage.getItem('mat_metal')||''}catch(x){}
- mm.innerHTML=`<input id="matMetal" type="number" min="0" max="1" step="0.05" value="${mmv}" style="width:70px"><span>금속성 강도<small>0(비금속)~1. 비우면 기본(0.8). 금속으로 판정된 곳에만 곱함 — 바꾼 뒤 [텍스처 생성]</small></span>`;
+ mm.innerHTML=`<input id="matMetal" type="number" min="0" max="1" step="0.05" value="${mmv}" style="width:70px"><span>${t('set.metal')}<small>${t('set.metal_sub')}</small></span>`;
  mm.querySelector('input').onchange=e=>{try{localStorage.setItem('mat_metal',e.target.value)}catch(x){}};p.appendChild(mm);
  const ld=document.createElement('label');ld.className='sw';let ldv='';try{ldv=localStorage.getItem('lods')||''}catch(x){}
- ld.innerHTML=`<input id="lods" type="text" value="${ldv}" placeholder="full,35%" style="width:150px"><span>LOD 면 수<small>LOD0부터 쉼표로: full(원본 그대로)·면 수(100000)·원본 대비 비율(35%). 예) 게임 100000,30000,5000 / 모바일 20000,5000,1500. 비우면 full,35%. 단계마다 감축 뒤 무결성 검사·교차 정리 — 바꾼 뒤 [텍스처 생성]</small></span>`;
+ ld.innerHTML=`<input id="lods" type="text" value="${ldv}" placeholder="full,35%" style="width:150px"><span>${t('set.lods')}<small>${t('set.lods_sub')}</small></span>`;
  ld.querySelector('input').onchange=e=>{try{localStorage.setItem('lods',e.target.value)}catch(x){}};p.appendChild(ld);
  const sp=document.createElement('label');sp.className='sw';let sv='';try{sv=localStorage.getItem('seed_pick')||''}catch(x){}
- sp.innerHTML=`<input id="seedPick" type="number" min="1" max="10" step="1" value="${sv}" style="width:70px"><span>시드 후보 수<small>1~10 (기본 5). 1차 생성 전에 시드 후보 n개의 뼈대 구조만 빠르게 뽑아(후보당 약 15초), 혼자만 채운 칸이 적고 다수 구조와 덜 닮은 것을 고름 — 고른 시드로 재생성·텍스처까지 (1 = 고르지 않음). 비우면 생성기 값. 시드 고정을 켜면 적용 안 됨 — 형상 생성부터 적용</small></span>`;
+ sp.innerHTML=`<input id="seedPick" type="number" min="1" max="10" step="1" value="${sv}" style="width:70px"><span>${t('set.seedpick')}<small>${t('set.seedpick_sub')}</small></span>`;
  sp.querySelector('input').onchange=e=>{try{localStorage.setItem('seed_pick',e.target.value)}catch(x){}};p.appendChild(sp);
- const b=document.createElement('button');b.textContent='기본값으로';b.style.marginTop='8px';b.onclick=()=>{sw={...d};try{localStorage.removeItem('switches')}catch(x){};drawSettings(d)};p.appendChild(b);}
+ const b=document.createElement('button');b.textContent=t('set.reset');b.style.marginTop='8px';b.onclick=()=>{sw={...d};try{localStorage.removeItem('switches')}catch(x){};drawSettings(d)};p.appendChild(b);}
 function drawJobs(){$('#p_jobs').innerHTML=J.map(j=>{const pct=j.status==='done'?100:Math.round(100*j.done/j.total);
- return `<div class="card ${j.id===sel?'sel':''} ${topWait(j)?'need':''}" onclick="pick('${j.id}')"><b>${j.label||j.name}</b> <span class="st ${j.status}">${stLabel(j)}</span>
- ${j.status==='running'?`<div class="st">${KO[j.step]||j.step||''} · ${j.done}/${j.total} 단계${j.eta!=null?' · 남은 시간 약 '+mmss(j.eta):''}</div><div class="bar"><i style="width:${pct}%"></i></div>`:''}
- ${j.status==='done'?`<div class="st">${j.seconds} s · ${vramTxt(j)} ${j.copied_to?'· 저장: '+j.copied_to:''}</div>`:''}
- ${j.error?`<div class="st failed">${j.error.slice(-160).replace(/</g,'&lt;')}</div>`:''}
- <div class="row" style="margin-top:6px">${['queued','running','check'].includes(j.status)?`<button onclick="event.stopPropagation();act('${j.id}','cancel')">취소</button>`:''}
- ${['failed','cancelled'].includes(j.status)?`<button onclick="event.stopPropagation();act('${j.id}','resume')">이어서 실행${j.step?' ('+(KO[j.step]||j.step)+'부터)':''}</button>`:''}
- ${j.shape_ok&&!['queued','running'].includes(j.status)?`<button onclick="event.stopPropagation();act('${j.id}','analyze')">${j.ana_ok?'형상 분석 다시':'형상 분석'}</button>`:''}
- ${j.status!=='running'?`<button onclick="event.stopPropagation();act('${j.id}','delete')">목록에서 지우기</button>`:''}</div></div>`}).join('')||'<div class="st">작업이 없습니다.</div>';}
-async function act(id,a){if(a==='delete'&&!confirm('목록에서 지울까요? (작업 파일은 남습니다)'))return;await fetch('/api/job/'+id+'/'+a,{method:'POST'});refresh();}
+ return `<div class="card ${j.id===sel?'sel':''} ${topWait(j)?'need':''}" onclick="pick('${j.id}')"><b translate="no">${esc(j.label||j.name)}</b> <span class="st ${j.status}">${stLabel(j)}</span>
+ ${j.status==='running'?`<div class="st">${t('job.progress',{step:stepName(j.step),done:j.done,total:j.total})}${j.eta!=null?t('job.eta',{t:mmss(j.eta)}):''}</div><div class="bar"><i style="width:${pct}%"></i></div>`:''}
+ ${j.status==='done'?`<div class="st">${j.seconds} s · ${vramTxt(j)} ${j.copied_to?t('job.saved')+NT(j.copied_to):''}</div>`:''}
+ ${j.error?`<div class="st failed">${esc(errText(j.error,j.error_args).slice(-160))}</div>`:''}
+ <div class="row" style="margin-top:6px">${['queued','running','check'].includes(j.status)?`<button onclick="event.stopPropagation();act('${j.id}','cancel')">${t('job.cancel')}</button>`:''}
+ ${['failed','cancelled'].includes(j.status)?`<button onclick="event.stopPropagation();act('${j.id}','resume')">${j.step?t('job.resume_from',{step:stepName(j.step)}):t('job.resume')}</button>`:''}
+ ${j.shape_ok&&!['queued','running'].includes(j.status)?`<button onclick="event.stopPropagation();act('${j.id}','analyze')">${j.ana_ok?t('job.analyze_again'):t('job.analyze')}</button>`:''}
+ ${j.status!=='running'?`<button onclick="event.stopPropagation();act('${j.id}','delete')">${t('job.remove')}</button>`:''}</div></div>`}).join('')||'<div class="st">'+t('job.none')+'</div>';}
+async function act(id,a){if(a==='delete'&&!confirm(t('job.remove_confirm')))return;await fetch('/api/job/'+id+'/'+a,{method:'POST'});refresh();}
 // (10-20 user: the viewer reset every 4 s — the refresh compared a key without ':g'; one key for both now)
 const shownKey=j=>j.id+(j.tex_ok?':tex':':shape')+(j.shape_glb?':g':'');
 function result(j){const t=Date.now();shown=shownKey(j);
  // two buttons above the viewer (10-20 user): the shape alone (shape.glb, grey) and the textured asset (lod0.glb)
  const src=f=>`/api/job/${j.id}/file/${f}?${t}`;
  const first=j.tex_ok&&!j.shape_glb?'lod0.glb':j.shape_glb&&(!j.tex_ok||resView==='shape')?'shape.glb':'lod0.glb';
- const vb=(f,label,ok)=>`<button id="vb_${f[0]}" class="${f===first?'pri':''}" ${ok?'':'disabled title="아직 없음"'} onclick="resView='${f==='shape.glb'?'shape':'tex'}';$('#mv').src='${src(f)}';$('#vb_s')&&$('#vb_s').classList.toggle('pri',${f==='shape.glb'});$('#vb_l')&&$('#vb_l').classList.toggle('pri',${f!=='shape.glb'})">${label}</button>`;
- const top=(j.shape_glb||j.tex_ok)?`<div class="row" style="margin-bottom:6px">${vb('shape.glb','형상만',j.shape_glb)}${vb('lod0.glb','텍스처',j.tex_ok)}</div>
+ const vb=(f,label,ok)=>`<button id="vb_${f[0]}" class="${f===first?'pri':''}" ${ok?'':'disabled title="'+t('res.not_yet')+'"'} onclick="resView='${f==='shape.glb'?'shape':'tex'}';$('#mv').src='${src(f)}';$('#vb_s')&&$('#vb_s').classList.toggle('pri',${f==='shape.glb'});$('#vb_l')&&$('#vb_l').classList.toggle('pri',${f!=='shape.glb'})">${label}</button>`;
+ const top=(j.shape_glb||j.tex_ok)?`<div class="row" style="margin-bottom:6px">${vb('shape.glb',t('res.shape_only'),j.shape_glb)}${vb('lod0.glb',t('res.texture'),j.tex_ok)}</div>
  <model-viewer id="mv" src="${src(first)}" camera-controls shadow-intensity="0.6" exposure="1.0"></model-viewer>`:'';
  const dl=[['shape.glb',j.shape_glb]].concat((j.tex_ok?(j.lods||[]):[]).map(f=>[f,true])).filter(x=>x[1]).map(x=>`<a href="/api/job/${j.id}/file/${x[0]}" download><button>${x[0]}</button></a>`).join('');
- const msg=!j.tex_ok?`<div class="st" style="margin:8px 0">형상만 만들어진 상태입니다 — 확인한 뒤 왼쪽의 [텍스처 생성]을 누르면 텍스처가 입혀집니다.</div>`:'';
- $('#res').innerHTML=top+msg+`<div class="row" style="margin:8px 0">${dl}<a href="/api/job/${j.id}/file/summary.png" target="_blank"><button>검토 그림 크게</button></a><span class="st">${j.seconds} s · ${vramTxt(j)}</span></div>
+ const msg=!j.tex_ok?`<div class="st" style="margin:8px 0">${t('res.shape_only_msg')}</div>`:'';
+ $('#res').innerHTML=top+msg+`<div class="row" style="margin:8px 0">${dl}<a href="/api/job/${j.id}/file/summary.png" target="_blank"><button>${t('res.review')}</button></a><span class="st">${j.seconds} s · ${vramTxt(j)}</span></div>
  <img src="/api/job/${j.id}/file/summary.png?${t}" style="max-width:100%">`;}
 let resView='tex';
 // (11-01 user) the run's own VRAM apart from the card's whole use (the desktop, a browser, a game in it)
-function vramTxt(j){return `VRAM 작업 몫 최대 ${j.vram_own} MiB (GPU 전체 최대 ${j.vram} MiB — 다른 프로그램 사용량 포함)`}
+function vramTxt(j){return t('vram',{own:j.vram_own,all:j.vram})}
 let anaShown='',anaView='volume';
 // (11-01 user) the use-case check: asset_check.json — per use a verdict and its items (요구 스펙.txt), then the glbs' A–D
 let chkShown='';
-const ST={pass:['통과','#3a3'],warn:['주의','#c90'],fail:['불합격','#d33'],info:['참고','#888'],manual:['육안','#68c']};
-const USE={print:'3D 프린팅',pc_webgl:'PC 게임 / WebGL',mobile:'모바일 게임',physics:'물리 시뮬레이터'};
+const ST={pass:'#3a3',warn:'#c90',fail:'#d33',info:'#888',manual:'#68c'};
+// asset_check.json's need and note: codes and keys since 11-03 (Korean text in older files, shown as it is)
+const tk=(p,x)=>x&&has(p+x)?t(p+x):(x||'');
 function fmtv(v){if(v==null)return '-';if(Array.isArray(v))return v.map(fmtv).join(' / ');if(typeof v==='object')return Object.entries(v).map(([k,x])=>k+' '+fmtv(x)).join(', ');if(typeof v==='number')return Math.abs(v)>=1000?v.toLocaleString():String(+v.toFixed(4));return String(v)}
 async function checkView(j){const box=$('#chk');
- if(!j){box.innerHTML='<div class="st">작업을 고르면 여기서 검증 결과를 봅니다.</div>';chkShown='';return;}
- if(!j.chk_ok){box.innerHTML='<div class="st">'+(['queued','running'].includes(j.status)?'검증은 형상 분석·LOD 단계 끝에 만들어집니다 — 작업이 끝나면 여기 나옵니다.':'이 작업에는 검증 결과가 없습니다 — 작업 목록의 [형상 분석] 버튼을 누르면 분석과 검증을 함께 만듭니다.')+'</div>';chkShown='';return;}
- const key=j.id+':'+(j.ended||'');if(chkShown===key)return;chkShown=key;
+ if(!j){box.innerHTML='<div class="st">'+t('chk.pick')+'</div>';chkShown='';return;}
+ if(!j.chk_ok){box.innerHTML='<div class="st">'+(['queued','running'].includes(j.status)?t('chk.pending'):t('chk.missing'))+'</div>';chkShown='';return;}
+ const key=j.id+':'+(j.ended||'')+':'+LANG;if(chkShown===key)return;chkShown=key;
  const r=await (await fetch('/api/job/'+j.id+'/file/asset_check.json?'+Date.now())).json();
- const badge=s=>`<span style="color:${(ST[s]||['',''])[1]};font-weight:600">${(ST[s]||[s])[0]}</span>`;
- let h=`<div class="st">${r.note||''}</div>`;
+ const badge=s=>`<span style="color:${ST[s]||''};font-weight:600">${tk('badge.',s)}</span>`;
+ let h=`<div class="st">${tk('chk.',r.note)}</div>`;
  for(const [k,v] of Object.entries(r.verdicts||{})){
-  h+=`<h3 style="margin:10px 0 2px">${USE[k]||k} — ${badge(v.verdict)} <span class="st">(${v.file})</span></h3><table class="ana"><tr><th>항목</th><th>값</th><th>판정</th><th>중요도</th><th>비고</th></tr>`+
-   v.items.map(x=>`<tr><td>${x.item}</td><td>${fmtv(x.value)}</td><td>${badge(x.status)}</td><td>${x.need}</td><td>${x.note||''}</td></tr>`).join('')+'</table>';}
- const sec={A:'A 공통',B:'B 기하 무결성',C:'C 렌더링',D:'D 실시간 성능'};
- h+='<h3 style="margin:12px 0 2px">파일별 수치</h3>';
+  h+=`<h3 style="margin:10px 0 2px">${tk('use.',k)} — ${badge(v.verdict)} <span class="st">(${v.file})</span></h3><table class="ana"><tr><th>${t('th.item')}</th><th>${t('th.value')}</th><th>${t('th.verdict')}</th><th>${t('th.need')}</th><th>${t('th.notes')}</th></tr>`+
+   v.items.map(x=>`<tr><td>${x.item}</td><td>${fmtv(x.value)}</td><td>${badge(x.status)}</td><td>${tk('need.',x.need)}</td><td>${tk('chk.',x.note)}</td></tr>`).join('')+'</table>';}
+ const sec={A:t('sec.A'),B:t('sec.B'),C:t('sec.C'),D:t('sec.D')};
+ h+='<h3 style="margin:12px 0 2px">'+t('chk.per_file')+'</h3>';
  for(const [f,x] of Object.entries(r.files||{})){
   const rows=[];for(const s of ['A','B','C','D'])for(const [k,v] of Object.entries(x[s]||{})){if(k==='primitives'){(v||[]).forEach((p,i)=>Object.entries(p).forEach(([kk,vv])=>rows.push([sec[s],'UV '+(i+1)+': '+kk,fmtv(vv)])));continue;}rows.push([sec[s],k,fmtv(v)]);}
-  h+=`<details><summary>${f}</summary><table class="ana"><tr><th>구분</th><th>항목</th><th>값</th></tr>${rows.map(r_=>`<tr><td>${r_[0]}</td><td>${r_[1]}</td><td>${r_[2]}</td></tr>`).join('')}</table></details>`;}
+  h+=`<details><summary>${f}</summary><table class="ana"><tr><th>${t('th.group')}</th><th>${t('th.item')}</th><th>${t('th.value')}</th></tr>${rows.map(r_=>`<tr><td>${r_[0]}</td><td>${r_[1]}</td><td>${r_[2]}</td></tr>`).join('')}</table></details>`;}
  h+=`<div class="row" style="margin:8px 0"><a href="/api/job/${j.id}/file/asset_check.json" download><button>asset_check.json</button></a></div>`;
  box.innerHTML=h;}
 const f3=a=>a?a.map(x=>(+x).toFixed(3)).join(' × '):'-',fx=(x,d=3)=>x==null?'-':(+x).toFixed(d),sci=x=>x==null?'-':(+x).toPrecision(3);
 // the shape analysis tab (10-20 user): one row of buttons above the viewer — each item its own 3D view and only its
 // own numbers below
-const ANA=[['volume','부피','volume.glb'],['mass','질량','mass.glb'],['com','무게중심','com.glb'],['boundary','경계','boundary.glb'],
- ['difference','차이','difference.glb'],['parts','부품','parts.glb'],['convex','볼록 조각','convex.glb'],['thickness','두께','thickness.glb'],['seen','그림이 본 곳','seen.glb']];
+const ANA=['volume','mass','com','boundary','difference','parts','convex','thickness','seen'].map(k=>[k,'ana.'+k,k+'.glb']);
 async function analysis(j){const box=$('#ana');
- if(!j||!j.shape_ok){box.innerHTML='<div class="st">형상이 만들어진 작업을 고르면 여기서 분석합니다.</div>';anaShown='';return;}
- if(!j.ana_ok){box.innerHTML='<div class="st">'+(['queued','running'].includes(j.status)?'형상 분석은 생성 파이프라인 안에서 만들어집니다 — 작업이 끝나면 여기 나옵니다.':'이 작업에는 형상 분석이 없습니다 — 작업 목록의 [형상 분석] 버튼으로 만듭니다.')+'</div>';anaShown='';return;}
- const key=j.id+':'+anaView;if(anaShown===key)return;anaShown=key;
+ if(!j||!j.shape_ok){box.innerHTML='<div class="st">'+t('ana.pick')+'</div>';anaShown='';return;}
+ if(!j.ana_ok){box.innerHTML='<div class="st">'+(['queued','running'].includes(j.status)?t('ana.pending'):t('ana.missing'))+'</div>';anaShown='';return;}
+ const key=j.id+':'+anaView+':'+LANG;if(anaShown===key)return;anaShown=key;
  const a=await (await fetch('/api/job/'+j.id+'/analysis/analysis.json?'+Date.now())).json();const t=Date.now();
- if(!a.mass||!a.boundary||!a.files){box.innerHTML='<div class="st">이전 방식의 분석 결과입니다 — 작업 목록의 [형상 분석 다시]로 새 항목을 만듭니다.</div>';return;}
+ if(!a.mass||!a.boundary||!a.files){box.innerHTML='<div class="st">'+t('ana.old')+'</div>';return;}
  if(!ANA.find(x=>x[0]===anaView))anaView='volume';
  const it=ANA.find(x=>x[0]===anaView);
  const mm=x=>x==null?'-':(1000*x).toFixed(1)+' mm',pct=x=>(100*x).toFixed(1)+'%';
  const w=a.whole,M=a.mass,B=a.boundary,tp=a.topology,se=a.seen,ve=M.voxel_vs_exact,P=a.parts;
- const how=M.method.startsWith('exact, after')?'정확 계산 (작은 구멍을 메운 뒤)':M.method.startsWith('exact')?'정확 계산 (닫힌 메시)':`복셀 계산 (한 칸 ${mm(w.voxel_m)})`;
+ const how=M.method.startsWith('exact, after')?t('how.exact_filled'):M.method.startsWith('exact')?t('how.exact'):t('how.voxel',{c:mm(w.voxel_m)});
  const tv=P.reduce((s,p)=>s+p.volume_m3,0)||1,tm=P.reduce((s,p)=>s+p.mass_kg,0)||1;
  const tbl=(head,rows)=>`<table class="ana"><tr>${head.map(h=>`<th>${h}</th>`).join('')}</tr>${rows.map(r=>`<tr>${r.map(c=>`<td>${c}</td>`).join('')}</tr>`).join('')}</table>`;
  const note=x=>`<div class="st" style="margin:6px 0">${x}</div>`;
  const D={
-  volume:()=>note('빨강(반투명): 보이는 메시 · 파랑: 부피 계산에 쓴 복셀 솔리드')+tbl(['전체','값'],[['계산 방식',how],['부피',sci(w.volume_m3)+' m³'],['크기',f3(w.box_size)+' m']].concat(ve?[['복셀과 정확 계산 차이','부피 '+(100*ve.volume_share).toFixed(2)+'% · 무게중심 '+mm(ve.centre_of_mass_shift_m)]]:[['참고',`메시가 완전히 닫혀 있지 않아(열린 모서리 ${tp.open_edges}, 비다양체 ${tp.non_manifold_edges}, 자기 교차 면 ${tp.self_intersecting_faces}) 복셀로 계산 — 한 칸 ${mm(w.voxel_m)}만큼 어긋날 수 있음`]]))
-   +tbl(['부품','부피 m³','비율'],P.map(p=>[p.part,sci(p.volume_m3),pct(p.volume_m3/tv)])),
-  mass:()=>note(`부품 색: 파랑 가벼움 → 빨강 무거움 · 밀도 ${a.density_kg_m3} kg/m³ (균일)`)+tbl(['전체','값'],[['질량',sci(w.mass_kg)+' kg'],['계산 방식',how]])
-   +tbl(['부품','질량 kg','비율'],P.map(p=>[p.part,sci(p.mass_kg),pct(p.mass_kg/tm)])),
-  com:()=>note('빨간 구: 전체 무게중심(바닥까지 빨간 선) · 작은 구: 부품별 무게중심(부품 색)')+tbl(['전체','값'],[['무게중심 (m)',f3(w.centre_of_mass)],
-   ['관성 Ixx / Iyy / Izz (kg·m²)',w.inertia_kg_m2?[0,1,2].map(i=>sci(w.inertia_kg_m2[i][i])).join(' / '):'-'],['계산 방식',how]])
-   +tbl(['부품','무게중심 (m)','관성 Ixx / Iyy / Izz'],P.map(p=>[p.part,f3(p.centre_of_mass),p.inertia_kg_m2?[0,1,2].map(i=>sci(p.inertia_kg_m2[i][i])).join(' / '):'-'])),
-  boundary:()=>note(`빨강(반투명): 보이는 메시 · 파랑 선: 충돌 경계(볼록 분해 ${B.pieces}조각)의 모서리 · 노랑: 꼭짓점`)
-   +tbl(['항목','값'],[['메시가 경계 밖',pct(B.mesh_outside_share)+' (상위 5% '+mm(B.mesh_sticks_out_m.p95)+', 최대 '+mm(B.mesh_sticks_out_m.max)+')'],
-    ['경계가 메시 밖','상위 5% '+mm(B.boundary_beyond_mesh_m.p95)+', 최대 '+mm(B.boundary_beyond_mesh_m.max)],
-    ['경계 면 ↔ 메시','평균 '+mm(B.boundary_surface_off_mesh_m.mean)+', 상위 5% '+mm(B.boundary_surface_off_mesh_m.p95)+', 최대 '+mm(B.boundary_surface_off_mesh_m.max)+' (오목한 곳이 메워진 만큼)']])
-   +tbl(['벽 (경계가 닿을 때)','보이는 메시'],['+X','-X','+Y','-Y','+Z','-Z'].map(k=>{const v=B.walls_m[k];return [k,mm(Math.abs(v))+' '+(v>0?'파고듦':'떠 있음')];})),
-  difference:()=>note(`메시 표면 색: 빨강 = 메시가 충돌 경계 밖으로 나옴 · 파랑 = 경계가 메시보다 바깥 · 흰색 = 일치 (색 끝 ±${mm(B.difference_range_m)})`)
-   +tbl(['항목','값'],[['메시가 경계 밖인 면적',pct(B.mesh_outside_share)],['나온 정도','상위 5% '+mm(B.mesh_sticks_out_m.p95)+', 최대 '+mm(B.mesh_sticks_out_m.max)],['경계가 바깥인 정도','상위 5% '+mm(B.boundary_beyond_mesh_m.p95)+', 최대 '+mm(B.boundary_beyond_mesh_m.max)]]),
-  parts:()=>note(`부품 기준: ${a.parts_from} · 부품마다 다른 색`)+tbl(['부품','크기 (m)','표면적 m²','그림이 본 비율'],P.map(p=>[p.part,f3(p.box_size),sci(p.surface_area_m2),pct(p.seen_share)]))
-   +note('접촉: '+(a.contacts.slice(0,12).map(c=>c.parts.join('–')+' '+sci(c.area_m2)+' m²').join(' · ')||'없음'))
-   +note(`메시 상태: 열린 모서리 ${tp.open_edges} · 비다양체 ${tp.non_manifold_edges} · 자기 교차 면 ${tp.self_intersecting_faces} · 대칭(x=0) ${pct(a.symmetry.share_within_1_voxel)}`),
-  convex:()=>note('물리 엔진 충돌용 볼록 조각 — 조각마다 다른 색. convex.glb를 그대로 엔진에 넣을 수 있음')+tbl(['항목','값'],[['조각 수',B.pieces],['꼭짓점',B.hull_vertices],['입력',B.method],['계산 시간',B.seconds+' s']]),
-  thickness:()=>note(`색: 얇음 빨강 → 두꺼움 파랑 (${a.thickness_range_m?mm(a.thickness_range_m[0])+' ~ '+mm(a.thickness_range_m[1]):'-'})`)
-   +tbl(['부품','최소','하위 5%','중앙'],P.map(p=>[p.part].concat(p.thickness_m?[mm(p.thickness_m.min),mm(p.thickness_m.p5),mm(p.thickness_m.median)]:['-','-','-']))),
-  seen:()=>note('초록: 입력 그림이 실제로 본 면 · 주황: 생성기가 추측한 면')+tbl(['항목','값'],[['그림이 본 면적',pct(se.area_share_seen)],['추측한 면적',pct(se.area_share_guessed)]].concat(Object.entries(se.views).map(([k,v])=>[k,v+' 면'])))
+  volume:()=>note(t('a.note_volume'))+tbl([t('a.whole'),t('a.value')],[[t('a.method'),how],[t('a.volume'),sci(w.volume_m3)+' m³'],[t('a.size'),f3(w.box_size)+' m']].concat(ve?[[t('a.vox_vs_exact'),t('a.vox_vs_exact_v',{v:(100*ve.volume_share).toFixed(2),c:mm(ve.centre_of_mass_shift_m)})]]:[[t('a.info'),t('a.not_closed',{o:tp.open_edges,n:tp.non_manifold_edges,s:tp.self_intersecting_faces,c:mm(w.voxel_m)})]]))
+   +tbl([t('a.part'),t('a.volume_m3'),t('a.share')],P.map(p=>[p.part,sci(p.volume_m3),pct(p.volume_m3/tv)])),
+  mass:()=>note(t('a.note_mass',{d:a.density_kg_m3}))+tbl([t('a.whole'),t('a.value')],[[t('a.mass'),sci(w.mass_kg)+' kg'],[t('a.method'),how]])
+   +tbl([t('a.part'),t('a.mass_kg'),t('a.share')],P.map(p=>[p.part,sci(p.mass_kg),pct(p.mass_kg/tm)])),
+  com:()=>note(t('a.note_com'))+tbl([t('a.whole'),t('a.value')],[[t('a.com'),f3(w.centre_of_mass)],
+   [t('a.inertia'),w.inertia_kg_m2?[0,1,2].map(i=>sci(w.inertia_kg_m2[i][i])).join(' / '):'-'],[t('a.method'),how]])
+   +tbl([t('a.part'),t('a.com'),t('a.inertia_p')],P.map(p=>[p.part,f3(p.centre_of_mass),p.inertia_kg_m2?[0,1,2].map(i=>sci(p.inertia_kg_m2[i][i])).join(' / '):'-'])),
+  boundary:()=>note(t('a.note_boundary',{n:B.pieces}))
+   +tbl([t('a.item'),t('a.value')],[[t('a.mesh_out'),pct(B.mesh_outside_share)+' ('+t('a.top5',{v:mm(B.mesh_sticks_out_m.p95)})+', '+t('a.max',{v:mm(B.mesh_sticks_out_m.max)})+')'],
+    [t('a.bound_out'),t('a.top5',{v:mm(B.boundary_beyond_mesh_m.p95)})+', '+t('a.max',{v:mm(B.boundary_beyond_mesh_m.max)})],
+    [t('a.bound_face'),t('a.mean',{v:mm(B.boundary_surface_off_mesh_m.mean)})+', '+t('a.top5',{v:mm(B.boundary_surface_off_mesh_m.p95)})+', '+t('a.max',{v:mm(B.boundary_surface_off_mesh_m.max)})+' '+t('a.filled')]])
+   +tbl([t('a.wall'),t('a.visible')],['+X','-X','+Y','-Y','+Z','-Z'].map(k=>{const v=B.walls_m[k];return [k,mm(Math.abs(v))+' '+(v>0?t('a.sinks'):t('a.floats'))];})),
+  difference:()=>note(t('a.note_diff',{r:mm(B.difference_range_m)}))
+   +tbl([t('a.item'),t('a.value')],[[t('a.mesh_out_area'),pct(B.mesh_outside_share)],[t('a.how_far_out'),t('a.top5',{v:mm(B.mesh_sticks_out_m.p95)})+', '+t('a.max',{v:mm(B.mesh_sticks_out_m.max)})],[t('a.bound_how_far'),t('a.top5',{v:mm(B.boundary_beyond_mesh_m.p95)})+', '+t('a.max',{v:mm(B.boundary_beyond_mesh_m.max)})]]),
+  parts:()=>note(t('a.note_parts',{f:a.parts_from}))+tbl([t('a.part'),t('a.size_m'),t('a.area'),t('a.seen_share')],P.map(p=>[p.part,f3(p.box_size),sci(p.surface_area_m2),pct(p.seen_share)]))
+   +note(t('a.contacts',{c:a.contacts.slice(0,12).map(c=>c.parts.join('–')+' '+sci(c.area_m2)+' m²').join(' · ')||t('a.none')}))
+   +note(t('a.mesh_state',{o:tp.open_edges,n:tp.non_manifold_edges,s:tp.self_intersecting_faces,y:pct(a.symmetry.share_within_1_voxel)})),
+  convex:()=>note(t('a.note_convex'))+tbl([t('a.item'),t('a.value')],[[t('a.pieces'),B.pieces],[t('a.vertices'),B.hull_vertices],[t('a.input'),B.method],[t('a.time'),B.seconds+' s']]),
+  thickness:()=>note(t('a.note_thick',{r:a.thickness_range_m?mm(a.thickness_range_m[0])+' ~ '+mm(a.thickness_range_m[1]):'-'}))
+   +tbl([t('a.part'),t('a.min'),t('a.p5'),t('a.median')],P.map(p=>[p.part].concat(p.thickness_m?[mm(p.thickness_m.min),mm(p.thickness_m.p5),mm(p.thickness_m.median)]:['-','-','-']))),
+  seen:()=>note(t('a.note_seen'))+tbl([t('a.item'),t('a.value')],[[t('a.area_seen'),pct(se.area_share_seen)],[t('a.area_guessed'),pct(se.area_share_guessed)]].concat(Object.entries(se.views).map(([k,v])=>[k,t('a.faces',{n:v})])))
  };
- box.innerHTML=`<div class="row" style="margin-bottom:6px;flex-wrap:wrap">${ANA.map(v=>`<button class="${v[0]===anaView?'pri':''}" onclick="anaView='${v[0]}';anaShown='';analysis(J.find(x=>x.id==='${j.id}'))">${v[1]}</button>`).join('')}</div>
+ box.innerHTML=`<div class="row" style="margin-bottom:6px;flex-wrap:wrap">${ANA.map(v=>`<button class="${v[0]===anaView?'pri':''}" onclick="anaView='${v[0]}';anaShown='';analysis(J.find(x=>x.id==='${j.id}'))">${t(v[1])}</button>`).join('')}</div>
  <model-viewer src="/api/job/${j.id}/analysis/${it[2]}?${t}" camera-controls exposure="1.0"></model-viewer>
- <div class="st" style="margin:6px 0">단위: m · glb 좌표(Y 위) · ${a.seconds} s</div>${D[anaView]()}
+ <div class="st" style="margin:6px 0">${t('a.units',{s:a.seconds})}</div>${D[anaView]()}
  <div class="row" style="margin:8px 0"><a href="/api/job/${j.id}/analysis/${it[2]}" download><button>${it[2]}</button></a><a href="/api/job/${j.id}/analysis/analysis.json" download><button>analysis.json</button></a></div>`;}
 async function log(){if(!sel)return;const r=await fetch('/api/job/'+sel+'/log');$('#log').textContent=await r.text();}
 async function refresh(){const r=await fetch('/api/jobs');const d=await r.json();J=d.jobs;if(!od.value&&d.outdir)od.value=d.outdir;
  if(!$('#p_settings').children.length)drawSettings(d.switches);drawGpu(d.gpus||[],d.gpu);drawJobs();
  // (10-28 user: the plan view's question came up only on a click of the job card — half an hour taken for a run) the
  // selected job's question drawn as it arrives, as that click would, on the view tab; the tab's title marks any waiting
- const now=new Set(J.filter(topWait).map(x=>x.id));document.title=(now.size?'⚠ 선택 필요 · ':'')+'2D → 3D 에셋 생성기';
+ const now=new Set(J.filter(topWait).map(x=>x.id));document.title=(now.size?t('app.need'):'')+t('app.title');
  if(sel&&now.has(sel)&&!waitTop.has(sel)){pick(sel);show('ctabs','views')}waitTop=now;const j=J.find(x=>x.id===sel);
  if(j){buttons(j);if(j.shape_ok&&!['queued','running'].includes(j.status)&&shown!==shownKey(j))result(j);
   if($('#p_analysis').classList.contains('sel'))analysis(j);
   if($('#p_check').classList.contains('sel'))checkView(j);}
  if($('#p_log').classList.contains('sel'))log();}
-function mmss(s){const m=Math.floor(s/60);return m?`${m}분 ${s%60}초`:`${s}초`;}
+function mmss(s){const m=Math.floor(s/60);return m?t('time.ms',{m,s:s%60}):t('time.s',{s});}
 const g1=x=>x.toFixed(1),pc=(a,b)=>Math.round(100*a/b);
 async function hw(){try{const h=await (await fetch('/api/hw')).json();
  $('#hw').textContent=`CPU ${Math.round(h.cpu)}%`+(h.gpu!=null?` · GPU ${Math.round(h.gpu)}% ${Math.round(h.temp)}°C · VRAM ${g1(h.vram)} GB (${pc(h.vram,h.vram_total)}%)`:'')+` · RAM ${g1(h.ram)} GB (${pc(h.ram,h.ram_total)}%)`;}catch(e){}}
+function setLang(l){LANG=I18N[l]?l:'en';try{localStorage.setItem('lang',LANG)}catch(e){}applyLang();drawMode();
+ $('#p_settings').innerHTML='';shown='';anaShown='';chkShown='';const j=J.find(x=>x.id===sel);
+ if(j&&!j.imported&&$('#p_views').classList.contains('sel'))drawViews(j);refresh();}
+$('#lang').onchange=e=>setLang(e.target.value);applyLang();drawMode();
 refresh();setInterval(refresh,4000);hw();setInterval(hw,2500);
 </script></body></html>'''
 
@@ -1107,9 +1332,12 @@ def main():
         for j in st['jobs'].values():      # a job left 'running' by a stopped page server is not running any more
             if j['status'] == 'running':
                 j['status'] = 'failed'
-                j['error'] = '페이지 서버가 멈춰 중단됨'
+                j['error'] = 'err.server_stopped'
         save(st)
     no_worker = False
+    # >>> dev: WEBUI_NO_WORKER=1, tests of the page alone
+    no_worker = os.environ.get('WEBUI_NO_WORKER') == '1'
+    # <<< dev
     if not no_worker:
         threading.Thread(target=worker, daemon=True).start()
     for name in MODEL_SERVERS:                              # (loading while the page opens: the first upload is fast too)
