@@ -65,6 +65,18 @@ def see_through_patches(V, F, views_dir, splat_dir):
     rng = np.random.default_rng(0)
     min_px = int(os.environ.get('SOLID_PATCH_MIN', '20'))
     step = float(os.environ.get('SOLID_PATCH_STEP', '3'))
+    # (11-03 user: the space plane's tail grew long speckled "wings" behind its trailing edges — the rear view's 3DGS
+    # depth there hung the patch out behind the tail, where its rim's depths (the wing, long along that view's rays)
+    # did not stop it) a patch is one view's evidence and stands only where the other views do not call the place
+    # empty (1:3): each of its points, seen in every other drawn view, must land on the drawing's object or on our own
+    # shape there (our shape covers what the fitted cameras leave of the drawings' outlines — no tolerance of its own)
+    from image_to_3d.parts.part_split import project as _project, R as _R
+    seen = {}
+    for g in real:
+        alg = np.asarray(Image.open(os.path.join(views_dir, g)).convert('RGBA'))[..., 3]
+        pmg = np.asarray(Image.fromarray(alg).resize((S, S), Image.NEAREST)) > 127
+        tri_g, _, _ = ZC.render(V, F, np.array(frames[g]['transform_matrix']), fov, S)
+        seen[g] = ndimage.binary_dilation(pmg | (tri_g >= 0), iterations=1)
     PV, PF, rec, base = [], [], {}, 0
     for f in real:
         ev = os.path.join(splat_dir, f[:-4] + '_evidence.npz')
@@ -108,6 +120,17 @@ def see_through_patches(V, F, views_dir, splat_dir):
         kept = hole & within
         # the patch a pixel wider than the hole, to meet the shape's own surface
         grow = ndimage.binary_dilation(kept, iterations=2) & valid & within
+        gy_, gx_ = np.nonzero(grow)
+        Pg = I.backproject(gx_.astype(float), gy_.astype(float), za[gy_, gx_], c2w, fov)
+        ok = np.ones(len(gy_), bool)
+        for g in real:
+            if g == f:
+                continue
+            uv = _project(Pg, np.array(frames[g]['transform_matrix']), fov) * (S / _R)
+            u, v = np.floor(uv[:, 0]).astype(int), np.floor(uv[:, 1]).astype(int)
+            inside = (u >= 0) & (u < S) & (v >= 0) & (v < S)
+            ok &= inside & seen[g][np.clip(v, 0, S - 1), np.clip(u, 0, S - 1)]
+        grow[gy_[~ok], gx_[~ok]] = False
         idx = -np.ones((S, S), int)
         vv, uu = np.nonzero(grow)
         idx[vv, uu] = np.arange(len(vv))
@@ -142,7 +165,7 @@ def see_through_patches(V, F, views_dir, splat_dir):
         pieces = np.unique(comp[np.unique(np.concatenate([a[k], b[k], c[k], d[k]]))]) if k.any() else np.zeros(0, int)
         rec[f] = dict(holes=int(n), pixels=int(kept.sum()), off_rim=int((hole & ~within).sum()),
                       cut_blocks=int((q & ~smooth).sum()), pieces=int(len(pieces)),
-                      floating_dropped=int((~meets[pieces]).sum()))
+                      floating_dropped=int((~meets[pieces]).sum()), other_views_empty=int((~ok).sum()))
     if not PV:
         return np.zeros((0, 3)), np.zeros((0, 3), int), rec
     return np.concatenate(PV), np.concatenate(PF), rec
