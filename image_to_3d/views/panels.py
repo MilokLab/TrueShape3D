@@ -283,6 +283,24 @@ def nose_dir(r, im, front, rear):
     r['nose_by'] = by if abs(sc) >= NOSE_MIN else 'unsure'
 
 
+def write_mask_preview(img, regions, path):
+    """(11-04 user: a box says where a view was found, not what of it is used — a domino's box held the whole block and
+    only its printed bear was kept, seen after the whole run) The masks the views step will use, read now: every pixel
+    no box's mask keeps tinted, the rest clear, the size of the picture, for the web page's check. The masks go in
+    MASK_CACHE, so the views step reads them from there. A failure here costs the picture only, never the reading."""
+    try:
+        from image_to_3d.views import prepare_views as PV
+        keep = np.zeros((img.height, img.width), bool)
+        for r in regions:
+            x0, y0, x1, y1 = PV.margin_box(img, r['box'])
+            keep[y0:y1, x0:x1] |= PV.panel_mask(img, r['box'], M)[1]
+        tint = np.zeros((img.height, img.width, 4), np.uint8)
+        tint[~keep] = (255, 0, 255, 150)
+        Image.fromarray(tint, 'RGBA').save(path)
+    except Exception as e:  # noqa: BLE001
+        print(f'[panels] no mask preview: {e}', flush=True)
+
+
 def main(src, out, prev):
     """The sheet's views → out.json and the preview (callable in one process for many sheets: models loaded once)."""
     img = Image.open(src)
@@ -583,6 +601,8 @@ def main(src, out, prev):
     if missing:
         res['problem'] = f'no {" and no ".join(missing)} view found — check the sheet or give the boxes by hand'
     json.dump(res, open(out, 'w'), indent=1, ensure_ascii=False)
+    if os.environ.get('PANEL_PREVIEW') == '1':
+        write_mask_preview(img, regions, os.path.splitext(prev)[0] + '_mask.png')
     pv = Image.open(src).convert('RGB')
     d = ImageDraw.Draw(pv)
     font = label_font(26)

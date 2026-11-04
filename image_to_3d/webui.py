@@ -483,7 +483,8 @@ def seed_pick(req):
 def read_panels(jd, sheet, name='panels'):
     """panels.py on one picture (the model server when it is up, else a process of its own) → (its json, the run)."""
     args = [sheet, os.path.join(jd, name + '.json'), os.path.join(jd, name + '.png')]
-    env = step_env(dict(os.environ, DEPTH_CACHE=os.path.join(jd, 'depth_cache'),
+    env = step_env(dict(os.environ, DEPTH_CACHE=os.path.join(jd, 'depth_cache'), PANEL_PREVIEW='1',
+                        MASK_CACHE=os.path.join(jd, 'mask_cache'),
                         I3D_DEPTH_SOCK=model_server('mono') or '', **gpu_env(chosen_gpu())))
     code = serve.call(model_server('main', wait=120), 'image_to_3d.views.panels', args, env,
                       os.path.join(jd, name + '.log'), cwd=ROOT)
@@ -577,7 +578,7 @@ class H(BaseHTTPRequestHandler):
                         pass
                 return self.send(200, txt, 'text/plain; charset=utf-8')
             elif (name in ('shape.glb', 'summary.png', 'panels.png', 'make_asset.json', 'asset_check.json')
-                  or re.fullmatch(r'lod\d+\.glb', name)) and \
+                  or re.fullmatch(r'lod\d+\.glb|panels(_\d+)?_mask\.png', name)) and \
                     os.path.exists(os.path.join(jd, name)):
                 ctype = {'.glb': 'model/gltf-binary', '.png': 'image/png', '.json': 'application/json'}[os.path.splitext(name)[1]]
                 return self.send(200, open(os.path.join(jd, name), 'rb').read(), ctype)
@@ -825,6 +826,7 @@ button:disabled{opacity:.45;cursor:default}.w{width:100%}.row{display:flex;gap:6
 .ask .opts{display:flex;gap:14px;flex-wrap:wrap;align-items:flex-end;margin-top:8px}.ask figure{margin:0;text-align:center}
 .ask canvas{display:block;border:2px solid #444;border-radius:4px;background:#111}.ask button canvas{cursor:pointer}
 .ask button{background:none;border:0;padding:0;color:inherit}.ask button:hover canvas{border-color:#f59e0b}.ask.done{border-color:#555;background:none;padding:6px 12px}
+.maskov{position:absolute;left:0;top:0;pointer-events:none}.nomask .maskov{display:none}
 .box{position:absolute;border:2px solid #22d3ee;border-radius:2px}.box.off{border-color:#555;border-style:dashed;background:rgba(0,0,0,.45)}
 .tag{position:absolute;left:-2px;top:-30px;display:flex;gap:4px;align-items:center;background:#0e7490;padding:2px 4px;border-radius:4px;white-space:nowrap}
 .box.off .tag{background:#444}.tag select{padding:1px 4px}.tog{position:relative;width:34px;height:18px;border-radius:9px;background:#555;cursor:pointer;flex:none}
@@ -859,7 +861,7 @@ label.sw{display:flex;gap:8px;align-items:flex-start;padding:5px 0;border-bottom
 </section>
 <section>
  <div class="tabs" id="ctabs"><button data-t="views" class="sel" data-i="tab.views"></button><button data-t="result" data-i="tab.result"></button><button data-t="analysis" data-i="tab.analysis"></button><button data-t="check" data-i="tab.check"></button><span id="hw" class="st" style="margin-left:auto;padding:9px 12px"></span></div>
- <div class="pane sel" id="p_views"><div class="row" style="margin-bottom:34px"><label><input type="checkbox" id="flip"> <span data-i="views.flip"></span></label>
+ <div class="pane sel" id="p_views"><div class="row" style="margin-bottom:34px"><label><input type="checkbox" id="flip"> <span data-i="views.flip"></span></label><label><input type="checkbox" checked onchange="$('#p_views').classList.toggle('nomask',!this.checked)"> <span data-i="views.mask"></span></label>
   <small class="st" data-i="views.hint"></small></div>
   <div id="ask"></div><div id="stage"><div class="st" data-i="views.empty"></div></div></div>
  <div class="pane" id="p_result"><div id="res" class="st" data-i="res.empty"></div></div>
@@ -893,7 +895,7 @@ en:{
  'go.shape':'Generate shape','go.tex':'Generate texture','go.hint':'Make the shape first, check it, then add the texture',
  'go.shape_queued':'Shape generation queued','go.tex_queued':'Texture generation queued',
  'tab.views':'Views','tab.result':'Result','tab.analysis':'Shape analysis','tab.check':'Checks','tab.jobs':'Jobs','tab.settings':'Settings','tab.log':'Log',
- 'views.flip':'Flip side view','views.hint':'The side view must face left · each box has a role and an on/off — turn off views the sheet lacks',
+ 'views.flip':'Flip side view','views.mask':'Show the actual mask (tinted = removed)','views.hint':'The side view must face left · each box has a role and an on/off — turn off views the sheet lacks',
  'views.empty':'Add a sheet on the left; the detected views appear here.',
  'res.empty':'Pick a finished job in the list to see its result here.',
  'ana.empty':'Pick a job with a shape to see its shape analysis (geometry metadata) here.',
@@ -999,7 +1001,7 @@ ko:{
  'go.shape':'형상 생성','go.tex':'텍스처 생성','go.hint':'형상을 먼저 만들고, 확인한 뒤 텍스처를 입힙니다',
  'go.shape_queued':'형상 생성을 대기열에 넣었습니다','go.tex_queued':'텍스처 생성을 대기열에 넣었습니다',
  'tab.views':'시점 선택','tab.result':'결과','tab.analysis':'형상 분석','tab.check':'검증','tab.jobs':'작업','tab.settings':'설정','tab.log':'로그',
- 'views.flip':'측면 좌우 뒤집기','views.hint':'측면도는 앞쪽이 왼쪽이어야 합니다 · 상자마다 역할과 켜기/끄기 — 그 시점이 없는 시트는 끄면 됩니다',
+ 'views.flip':'측면 좌우 뒤집기','views.mask':'실제 마스크 표시 (색칠된 부분은 지워짐)','views.hint':'측면도는 앞쪽이 왼쪽이어야 합니다 · 상자마다 역할과 켜기/끄기 — 그 시점이 없는 시트는 끄면 됩니다',
  'views.empty':'왼쪽에 시트 그림을 넣으면 판별된 시점이 여기 나옵니다.',
  'res.empty':'작업 목록에서 끝난 작업을 고르면 결과가 여기 나옵니다.',
  'ana.empty':'작업 목록에서 형상이 만들어진 작업을 고르면 형상 분석(지오메트리 메타데이터)이 여기 나옵니다.',
@@ -1156,11 +1158,14 @@ function fit(img,w,h){const k=Math.min(w/img.naturalWidth,h/img.naturalHeight);i
 function drawViews(j){const s=$('#stage'),pn=$('#p_views'),pw=pn.clientWidth-20,ph=Math.max(pn.clientHeight-20,300);s.className=j.sources?'multi':'';
  if(j.sources){s.innerHTML='';j.sources.forEach((_,i)=>{const vs=views.filter(v=>(v.pic??v.index)===i),p=document.createElement('div');p.className='pic';
    p.innerHTML=`<img src="/api/job/${j.id}/pic/${i}"><div class="fn" translate="no">${esc((vs[0]||{}).src||'')}</div>`;s.appendChild(p);
-   const img=p.querySelector('img');img.onload=()=>{fit(img,(pw-12)/2,(ph-170)/2);vs.forEach(v=>viewBox(j,v,p,img.clientWidth/img.naturalWidth))}});ask(j);
+   const img=p.querySelector('img');img.onload=()=>{fit(img,(pw-12)/2,(ph-170)/2);maskOver(j,img,`panels_${i+1}_mask.png`);vs.forEach(v=>viewBox(j,v,p,img.clientWidth/img.naturalWidth))}});ask(j);
   if(j.panels_error)$('#msg').textContent=t('detect.warn')+j.panels_error.slice(-120);return;}
  s.innerHTML=`<img id="sheet" src="/api/job/${j.id}/sheet">`;const img=$('#sheet');
- img.onload=()=>{fit(img,pw,ph-90);const k=img.clientWidth/img.naturalWidth;views.forEach(v=>viewBox(j,v,s,k));ask(j)};
+ img.onload=()=>{fit(img,pw,ph-90);maskOver(j,img,'panels_mask.png');const k=img.clientWidth/img.naturalWidth;views.forEach(v=>viewBox(j,v,s,k));ask(j)};
  if(j.panels_error)$('#msg').textContent=t('detect.warn')+j.panels_error.slice(-120);}
+// what the views step will keep, over the picture (11-04 user: a box does not say): tinted = removed; none for a job read before it
+function maskOver(j,img,f){const o=new Image();o.className='maskov';o.onerror=()=>o.remove();o.src=`/api/job/${j.id}/file/${f}`;
+ o.style.width=img.clientWidth+'px';o.style.height=img.clientHeight+'px';img.after(o)}
 // one view's box on its picture (the sheet, or in multi-image mode the view's own picture): its role and on/off
 function viewBox(j,v,s,k){const [x0,y0,x1,y1]=v.box,d=document.createElement('div');
   d.className='box'+(v.on?'':' off');Object.assign(d.style,{left:x0*k+'px',top:y0*k+'px',width:(x1-x0)*k+'px',height:(y1-y0)*k+'px'});

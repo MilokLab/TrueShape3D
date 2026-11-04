@@ -56,6 +56,13 @@ def cached_mask(panel: Image.Image, M):
     return m, info
 
 
+def margin_box(sheet: Image.Image, box):
+    """The panel box with PANEL_MARGIN of the sheet around it, within the sheet: the crop panel_mask reads."""
+    x0, y0, x1, y1 = box
+    pad = round(PANEL_MARGIN * max(x1 - x0, y1 - y0))
+    return max(x0 - pad, 0), max(y0 - pad, 0), min(x1 + pad, sheet.width), min(y1 + pad, sheet.height)
+
+
 def panel_mask(sheet: Image.Image, box, M):
     """The object's mask around a panel box. → (crop with PANEL_MARGIN of the sheet around the box, its mask, info).
 
@@ -66,8 +73,7 @@ def panel_mask(sheet: Image.Image, box, M):
     margin goes, an end the box had cut stays. A piece reaching the crop's edge in the margin runs on past what was
     looked at (a background taken for object, a neighbour joined on) — of that one, only what is inside the box."""
     x0, y0, x1, y1 = box
-    pad = round(PANEL_MARGIN * max(x1 - x0, y1 - y0))
-    cx0, cy0, cx1, cy1 = max(x0 - pad, 0), max(y0 - pad, 0), min(x1 + pad, sheet.width), min(y1 + pad, sheet.height)
+    cx0, cy0, cx1, cy1 = margin_box(sheet, box)
     crop = sheet.crop((cx0, cy0, cx1, cy1))
     m, info = cached_mask(crop, M)
     inside = np.zeros_like(m)
