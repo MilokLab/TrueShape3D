@@ -65,8 +65,13 @@ def dilate(coords, attrs, g, rounds=2):
 def follow(coords, attrs, g, shape_path):
     """The colour volume carried along stage 6's moves (stage6_shape.py's `source`: each vertex's place before them):
     a moved vertex's voxel takes the colour at its source, ahead of what the volume held there. Without it a moved part
-    (10-18: a pair pulled ~10 voxels) reads the empty voxels around its new place — black."""
-    s = torch.load(shape_path, weights_only=False)
+    (10-18: a pair pulled ~10 voxels) reads the empty voxels around its new place — black. The lines step's seated.npz
+    (lines.py seat_floating) holds the same two fields."""
+    if shape_path.endswith('.npz'):
+        z = np.load(shape_path)
+        s = {'vertices': torch.from_numpy(z['vertices']), 'source': torch.from_numpy(z['source'])}
+    else:
+        s = torch.load(shape_path, weights_only=False)
     if 'source' not in s:
         return coords, attrs, 0
     Vs, Ss = s['vertices'].float(), s['source'].float()
@@ -84,6 +89,29 @@ def follow(coords, attrs, g, shape_path):
     first = torch.full((len(uk),), len(key), dtype=torch.long, device=key.device).scatter_reduce_(
         0, inv, torch.arange(len(key), device=key.device), 'amin')     # the moved colour first
     return allc[first], alla[first], int(len(ci))
+
+
+def seat_normal_source(HV, HF, path):
+    """The normal map's dense surface with the lines step's moved pieces (seated.npz) moved alike: a piece of it (never
+    the body) most of whose vertices lie on a moved piece's old place goes by that piece's translation. Left behind, the
+    moved part would read its normals off whatever lies nearest its new place (11-04: a mirror beside the cab)."""
+    from scipy.sparse import coo_matrix
+    from scipy.sparse.csgraph import connected_components
+    from scipy.spatial import cKDTree
+    z = np.load(path)
+    src, t = z['source'].astype(np.float64), (z['vertices'] - z['source']).astype(np.float64)
+    e = np.concatenate([HF[:, [0, 1]], HF[:, [1, 2]]])
+    k, lab = connected_components(coo_matrix((np.ones(len(e)), (e[:, 0], e[:, 1])), shape=(len(HV), len(HV))), directed=False)
+    body = int(np.argmax(np.bincount(lab)))
+    d, j = cKDTree(src).query(HV, distance_upper_bound=4.0 / 1024)
+    near = np.isfinite(d) & (lab != body)
+    HV, moved = HV.copy(), 0
+    for c in np.unique(lab[near]):
+        cv = lab == c
+        if near[cv].mean() >= 0.5:
+            HV[cv] += np.median(t[j[cv & near]], axis=0)
+            moved += 1
+    return HV, moved
 
 
 def no_black(coords, attrs, g, V, F):
@@ -153,6 +181,11 @@ def main():
         coords, attrs, nm = follow(coords.cuda(), attrs.cuda(), g, shape_path)
         coords, attrs = coords.cpu(), attrs.cpu()
         print(f'[bake] colour carried along stage 6\'s moves: {nm:,} vertices', flush=True)
+    seated_path = os.environ.get('SEATED')
+    if seated_path and os.path.exists(seated_path):
+        coords, attrs, nm = follow(coords.cuda(), attrs.cuda(), g, seated_path)
+        coords, attrs = coords.cpu(), attrs.cpu()
+        print(f'[bake] colour carried along the floating pieces moved: {nm:,} vertices', flush=True)
     cx = float(v[:, 0].min() + v[:, 0].max()) / 2                  # the mirror plane, unit-cube x
     xi = coords[:, -3].float()
     plane = (cx + 0.5) * g - 0.5                                   # in voxel indices
@@ -266,6 +299,9 @@ def main():
         from image_to_3d.output import normal_bake as NB
         hm = trimesh.load(high, force='mesh', process=False)
         HP = np.asarray(hm.vertices)
+        if seated_path and os.path.exists(seated_path):
+            HP, n_seat = seat_normal_source(HP, np.asarray(hm.faces), seated_path)
+            print(f'[bake] normal source: {n_seat} pieces moved with the floating pieces', flush=True)
         tn = time.time()
         Hh, Ww = np.asarray(glb.visual.material.baseColorTexture).shape[:2]
         nmap, nmap_flat = NB.bake(np.asarray(glb.vertices), np.asarray(glb.faces), np.asarray(glb.visual.uv),

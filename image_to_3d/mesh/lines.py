@@ -10,6 +10,8 @@ slab at least 1.5 voxels thick, so a 2 mm wire on a 15 m biplane comes out 2–3
 thinner than the generator can see, not at all. Nothing in the pipeline knew where a line starts, where it ends, or
 what it is attached to.
 
+A floating part one drawing does not have, at a place the drawings disagree on, is moved first (seat_floating).
+
 Stage 5's frames and missing struts are made here, not there (user 10-14: repair_merge.py had its own frame cylinders
 and tubes — the same job as this file's lines and its wider dropped members, MISS_W).
 
@@ -217,13 +219,93 @@ def dash_pieces(V, F, lab, segs):
     return out
 
 
-def attach_floating(V, F, views, mpu, min_share=0.002, max_share=0.45):
+def seat_floating(V, F, views, voxels=2.0 / 1024):
+    """Pieces floating where one drawing says nothing is, moved as a whole to where every drawing has them (11-04 user).
+
+    A sheet's views are drawn apart: each is rescaled to the object's whole extent, but its parts need not agree inside
+    it (a 14 m crane's cab about 40 px further forward on the plan than on the side). A part the generator took from
+    the plan then floats ahead of the cab, where the side view is empty, though every view by itself draws it beside the
+    cab. Fitting the views to one another inside would distort them for any object; a piece that shares no vertex with
+    the body can simply move — no other face changes (unlike stage 6's height move, which bent connected surface).
+
+    A piece moves when exactly one view sees nothing of it (≤ 5 %) — 1:3, the others not all empty — within that view's
+    image plane only (along its line of sight the move would not help it, and the other views keep the piece where they
+    drew it), by the translation that moves the piece least in the other pictures among those this view then draws (≥ 95 %)
+    with the others, all but one (covered_by),
+    clear of the body by `voxels`, outside it, at most half as far from it as before, and towards where the body was nearest
+    (within 60° in that plane: not on to another part that happens to be drawn there). No such place: it stays.
+    → (V moved, list of {piece_v, translation, ...})."""
+    from scipy.sparse import coo_matrix
+    from scipy.sparse.csgraph import connected_components
+    from scipy.spatial import cKDTree
+    if len(views) < 3:                                 # one view against one is no majority
+        return V, []
+    e = np.concatenate([F[:, [0, 1]], F[:, [1, 2]], F[:, [2, 0]]])
+    k, lab = connected_components(coo_matrix((np.ones(len(e)), (e[:, 0], e[:, 1])), shape=(len(V), len(V))), directed=False)
+    if k < 2:
+        return V, []
+    cnt = np.bincount(lab[F[:, 0]], minlength=k)
+    body = int(np.argmax(cnt))
+    extent = float(np.ptp(V, axis=0).max())
+    body_tree = None
+    V, out = V.copy(), []
+    for c in np.nonzero(cnt)[0]:
+        if c == body:
+            continue
+        cv = np.nonzero(lab == c)[0]
+        if np.ptp(V[cv], axis=0).max() < 0.01 * extent:        # (a crumb: stage 5's size, not a part)
+            continue
+        P = V[cv[:: max(1, len(cv) // 300)]]
+        share = np.array([A.covered(P).mean() for A in views])
+        if (share <= 0.05).sum() != 1:
+            continue
+        if body_tree is None:                                  # the body's surface, densely, with its side (outward)
+            bm = trimesh.Trimesh(V, F[lab[F[:, 0]] == body], process=False)
+            pts, fi = trimesh.sample.sample_surface(bm, 1_500_000, seed=0)
+            body_tree, normals = cKDTree(pts), np.asarray(bm.face_normals)[fi]
+        d_, i_ = body_tree.query(P)
+        d0 = float(d_.min())
+        if d0 <= voxels:
+            continue
+        toward = body_tree.data[i_[np.argmin(d_)]] - P[np.argmin(d_)]
+        A = views[int(np.argmin(share))]
+        to_gen = lambda w: np.array([w[0], w[2], -w[1]])       # world (x, −z, y) of the generator frame, View.project
+        g = np.linspace(-3 * d0, 3 * d0, 49)
+        a_, b_ = (x.ravel() for x in np.meshgrid(g, g, indexing='ij'))
+        T_ = a_[:, None] * to_gen(A.c2w[:3, 0]) + b_[:, None] * to_gen(A.c2w[:3, 1])
+        Q = P[None] + T_[:, None]
+        across = to_gen(A.c2w[:3, 2])                          # the view's line of sight: toward, within its plane
+        toward = toward - across * (toward @ across)
+        along = T_ @ (toward / max(np.linalg.norm(toward), 1e-9)) / np.maximum(np.linalg.norm(T_, axis=1), 1e-9)
+        ok = (along >= 0.5) & (A.covered(Q.reshape(-1, 3)).reshape(len(T_), -1).mean(1) >= 0.95) & (covered_by(views, Q) >= 0.95)
+        c0 = P.mean(0)
+        shift = np.zeros(len(T_))                              # how far each other picture sees the piece go, px
+        for B in views:
+            if B is not A:
+                u, v = B.project(c0[None] + T_)
+                u0, v0 = B.project(c0[None])
+                shift += np.hypot(u - u0, v - v0)
+        for j in np.lexsort((np.linalg.norm(T_, axis=1), shift)):
+            if not ok[j]:
+                continue
+            d, i = body_tree.query(P + T_[j])
+            if d.min() < voxels or d.min() > 0.5 * d0 or (((P + T_[j] - body_tree.data[i]) * normals[i]).sum(1) < 0).any():
+                continue
+            V[cv] += T_[j]
+            out.append(dict(piece_v=int(cv[0]), faces=int(cnt[c]), translation=T_[j].tolist(), gap_before=float(d0),
+                            gap_after=float(d.min()), cover_before=[round(float(s_), 3) for s_ in share]))
+            break
+    return V, out
+
+
+def attach_floating(V, F, views, mpu, min_share=0.002, max_share=0.45, seated=()):
     """Pieces of the mesh floating free of the body (a nose wheel whose strut the generator dropped): for each, the
     closest pair of points between it and the body; where every view shows object along that gap (the picture has
     them joined), a strut along it — its radius from the views' local width there. → list of extra lines, each with
     piece_v (a vertex of its piece) and held: whether a picture can testify to the join at all — some view sees the
     middle of the gap outside the body's own outline. Inside it in every view (a crumb on a stone: 11-04 user, a post
-    4 mm wide) the body alone covers the gap, whatever the piece is joined to."""
+    4 mm wide) the body alone covers the gap, whatever the piece is joined to. seated: a vertex of each piece
+    seat_floating moved (a part the pictures have, whatever its size)."""
     import scipy.sparse as sp
     from scipy.sparse.csgraph import connected_components
     n = len(V)
@@ -253,7 +335,10 @@ def attach_floating(V, F, views, mpu, min_share=0.002, max_share=0.45):
         u, v = A.project(P)
         ok = (u >= 0) & (u < S) & (v >= 0) & (v < S)
         return bool((~outlines[id(A)][v[ok].astype(int), u[ok].astype(int)]).any())
-    for c in np.nonzero((cnt >= min_share * tot) & (cnt <= max_share * tot))[0]:
+    pick = (cnt >= min_share * tot) & (cnt <= max_share * tot)
+    seated_labs = {int(lab[v]) for v in seated}
+    pick[list(seated_labs)] = True
+    for c in np.nonzero(pick)[0]:
         if c == body:
             continue
         cv = np.nonzero(lab == c)[0]
@@ -283,9 +368,11 @@ def attach_floating(V, F, views, mpu, min_share=0.002, max_share=0.45):
             if mid.any():
                 widths.append(np.percentile(2 * dt[v[mid].astype(int), u[mid].astype(int)], 25) / (S * 0.909))
         r = max(min(widths) / 2 if widths else 2.0 / 1024, floor_r(mpu))
+        if int(c) in seated_labs:                       # (beside the body the views' width is the body's: a stub, no disc)
+            r = max(min(r, gap / 2), floor_r(mpu))
         out.append(dict(p0=p0.tolist(), p1=p1.tolist(), r=float(r), rgb=[90, 90, 95], view='all', how='attach', cover=float(cov),
                         piece_faces=int(cnt[c]), gap=gap, piece_v=int(sub[i]),
-                        held=any(seen_outside(A, P[4:-4]) for A in views)))
+                        held=int(c) in seated_labs or any(seen_outside(A, P[4:-4]) for A in views)))
     return out
 
 
@@ -371,6 +458,22 @@ def main():
         views.append(View(vdir, fr, float(fr.get('camera_angle_x', meta['camera_angle_x'])), byfile[fr['file_path']], fitted))
     m = trimesh.load(mesh_in, process=False)
     V, F = np.asarray(m.vertices, np.float64), np.asarray(m.faces)
+    # (11-04 user) a part floating where one drawing has nothing, moved to where they all have it — before anything here
+    # reads the shape; bake.py carries its colour along (seated.npz)
+    seated_path = os.path.join(run, 'seated.npz')
+    if os.path.exists(seated_path):
+        os.remove(seated_path)
+    seated = []
+    if os.environ.get('SEAT_FLOATING', '1') == '1':
+        V2, seated = seat_floating(V, F, views)
+        if seated:
+            mv = np.any(V2 != V, axis=1)
+            np.savez(seated_path, source=V[mv].astype(np.float32), vertices=V2[mv].astype(np.float32))
+            V = V2
+            m = trimesh.Trimesh(V, F, process=False)
+            print(f'[lines] {len(seated)} floating pieces moved to where every view has them: '
+                  + ', '.join(f'{a["faces"]} faces {np.linalg.norm(a["translation"]) * mpu:.2f} m '
+                              f'(gap {a["gap_before"] * mpu:.2f} → {a["gap_after"] * mpu:.2f} m)' for a in seated), flush=True)
     bvh = BVH(torch.tensor(V, dtype=torch.float32, device='cuda'), torch.tensor(F, dtype=torch.int32, device='cuda'))
     for A in views:
         A.set_cover(V)
@@ -414,11 +517,12 @@ def main():
     e = np.concatenate([F[:, [0, 1]], F[:, [1, 2]]])
     _, lab = connected_components(coo_matrix((np.ones(len(e)), (e[:, 0], e[:, 1])), shape=(len(V), len(V))), directed=False)
     use_dashes = os.environ.get('LINE_DASHES', '1') == '1'
-    cand = attach_floating(V, F, views, mpu)
+    cand = attach_floating(V, F, views, mpu, seated=[a['piece_v'] for a in seated])
     # (11-04 user) a piece its own strut would make a dash goes, and no post is left there joining nothing; a piece no
     # picture can testify for gets no post either — it stays, unless it is such a dash
     along = dash_pieces(V, F, lab, lines + cand) if use_dashes and cand else set()
-    gone = {int(lab[a['piece_v']]) for a in cand} & along
+    kept = {int(lab[a['piece_v']]) for a in seated}    # (a part moved here is no dash, whatever lies along it)
+    gone = ({int(lab[a['piece_v']]) for a in cand} & along) - kept
     att = [a for a in cand if a['held'] and int(lab[a['piece_v']]) not in gone]
     if att:
         print(f'[lines] {len(att)} floating pieces joined to the body (struts the pictures show): '
@@ -472,7 +576,7 @@ def main():
     dashes = 0
     if use_dashes:
         Vn = np.asarray(out_m.vertices)
-        cuts = dash_pieces(Vn, F, lab, lines) | gone
+        cuts = (dash_pieces(Vn, F, lab, lines) | gone) - kept
         dashes = len(cuts)
         if cuts:
             out_m = trimesh.Trimesh(Vn, F[~np.isin(lab[F[:, 0]], list(cuts))], process=False)
@@ -492,7 +596,7 @@ def main():
         trimesh.util.concatenate(parts).export(out)
     elif os.path.exists(out):
         os.remove(out)
-    json.dump(dict(lines=lines, thinned_vertices=int(rm.sum()), put_back_from_crossing=n_back, dash_pieces_dropped=dashes, mpu=mpu), open(os.path.join(run, 'lines.json'), 'w'), indent=0)
+    json.dump(dict(lines=lines, seated=seated, thinned_vertices=int(rm.sum()), put_back_from_crossing=n_back, dash_pieces_dropped=dashes, mpu=mpu), open(os.path.join(run, 'lines.json'), 'w'), indent=0)
     rs = [L['r'] * mpu * 1000 for L in lines]
     print(f'[lines] {len(lines)} lines kept (radius {np.min(rs) if rs else 0:.1f}–{np.max(rs) if rs else 0:.1f} mm), '
           f'{int(rm.sum()):,} vertices of the generated copies drawn in to it, {dashes} dash pieces along them dropped → {out}', flush=True)

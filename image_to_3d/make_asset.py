@@ -868,8 +868,9 @@ def main():
 
     def lines():
         """The thin lines rebuilt at their real width where the views agree (lines.py); --lines 0 skips it."""
-        if os.path.exists(P('final_lines.ply')):
-            os.remove(P('final_lines.ply'))
+        for f in ('final_lines.ply', 'seated.npz'):
+            if os.path.exists(P(f)):
+                os.remove(P(f))
         if os.path.exists(P('final_gen.ply')):
             shutil.copy2(P('final_gen.ply'), P('final.ply'))     # a restart: from the mesh before the lines step
         if not a.lines:
@@ -877,7 +878,8 @@ def main():
         run([PY, *M('lines'), o], log)
 
     def lines_env():
-        return {'LINES': P('final_lines.ply')} if os.path.exists(P('final_lines.ply')) else {}
+        return dict({'LINES': P('final_lines.ply')} if os.path.exists(P('final_lines.ply')) else {},
+                    **({'SEATED': P('seated.npz')} if os.path.exists(P('seated.npz')) else {}))
 
     def lod_levels():
         """[(level, its face target — None: the master itself)] from --lods (and --lod2), LOD0 first."""
