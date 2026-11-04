@@ -335,7 +335,6 @@ def command(j):
     # the texture's colours: make_asset's one texture line (projection registered + blended, then matched) — no choice (10-18)
     env = {'TIME_DETAIL': '1', 'SAM3_BATCH': '2' if sw.get('sam3_batch', True) else '1'}
     env['PROJ'] = '1' if sw.get('proj', True) else '0'
-    env['REVIEW_PICS'] = '0'  # dev-only
     if sw.get('tex_repaint'):
         env['TEX_REPAINT'] = '1'
     if sw.get('hf_online'):
@@ -1366,9 +1365,6 @@ def main():
                 j['error'] = 'err.server_stopped'
         save(st)
     no_worker = False
-    # >>> dev: WEBUI_NO_WORKER=1, tests of the page alone
-    no_worker = os.environ.get('WEBUI_NO_WORKER') == '1'
-    # <<< dev
     if not no_worker:
         threading.Thread(target=worker, daemon=True).start()
     for name in MODEL_SERVERS:                              # (loading while the page opens: the first upload is fast too)

@@ -63,10 +63,14 @@ def main():
     if os.path.exists(glb) and (not os.path.exists(ply) or os.path.getmtime(glb) >= os.path.getmtime(ply)):
         items = RR.load(glb)
     elif os.path.exists(ply):
-        # the shape alone (the web page's shape button stops before the texture): final.ply, in the stage meshes' frame
+        # the shape alone (the web page's shape button stops before the texture): what shape.glb holds, in the stage
+        # meshes' frame — final.ply with the rails and tubes beside it (11-04 user: a post in the glb, none on this page)
         import trimesh
-        m = trimesh.load(ply, force='mesh', process=False)
-        items = [dict(V=np.asarray(m.vertices, np.float32), F=np.asarray(m.faces, np.int32), col=np.full((len(m.vertices), 3), 0.7, np.float32))]
+        items = []
+        for f in (ply, os.path.join(run, 'final_rails.ply'), os.path.join(run, 'final_lines.ply')):
+            if os.path.exists(f):
+                m = trimesh.load(f, force='mesh', process=False)
+                items.append(dict(V=np.asarray(m.vertices, np.float32), F=np.asarray(m.faces, np.int32), col=np.full((len(m.vertices), 3), 0.7, np.float32)))
     if items is not None:                       # (a run stopped before the post-process has no final row)
         D = RR.Draw(items)
         rows.append(('최종\n(후처리 후)', [D.image(c, fov, grey=True).resize((T, T)) for c in cams]))

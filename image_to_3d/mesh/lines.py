@@ -29,7 +29,7 @@ How, for each view the generator was given (every drawn view of a turnaround she
   4 the generator's swollen copy taken out of the mesh: faces within reach of the line's axis that sit on something
     thin (a ray inward from the face meets the far side within that reach), not near the line's ends — the ends are
     where it is attached, and stay
-  5 a tube along it, radius from the picture's width (never under MIN_R metres), the picture's colour
+  5 a tube along it, radius from the picture's width (never under floor_r), the picture's colour
 """
 import json
 import os
@@ -193,10 +193,37 @@ def covered_by(Bs, P):
     return c[1] if len(Bs) >= 3 else c[0]                # 1:3 — all but one of three or more; else every one
 
 
+def floor_r(mpu):
+    """The least radius of a tube, in generator units: MIN_R metres, at most the generator's 2 voxels (11-04 user: 2 mm
+    is nothing on a 14 m crane and a thick post on a 3 cm stone)."""
+    return min(MIN_R / mpu, 2.0 / 1024)
+
+
+def dash_pieces(V, F, lab, segs):
+    """(10-15, the stage-5 dashes) The small loose pieces of the mesh (labels of lab) lying along segs, the lines: the
+    generator's broken copy of a line."""
+    if not segs:
+        return set()
+    flab = lab[F[:, 0]]
+    size = np.bincount(flab)
+    A_ = np.array([L['p0'] for L in segs]); B_ = np.array([L['p1'] for L in segs]); R_ = np.array([L['r'] for L in segs])
+    ab = B_ - A_
+    out = set()
+    for lb in np.nonzero((size > 0) & (size < 0.005 * len(F)))[0]:
+        c = V[F[flab == lb]].reshape(-1, 3).mean(0)
+        t = np.clip(((c - A_) * ab).sum(1) / np.maximum((ab * ab).sum(1), 1e-12), 0, 1)
+        if (np.linalg.norm(A_ + t[:, None] * ab - c, axis=1) <= R_ + 0.012).any():
+            out.add(int(lb))
+    return out
+
+
 def attach_floating(V, F, views, mpu, min_share=0.002, max_share=0.45):
     """Pieces of the mesh floating free of the body (a nose wheel whose strut the generator dropped): for each, the
     closest pair of points between it and the body; where every view shows object along that gap (the picture has
-    them joined), a strut along it — its radius from the views' local width there. → list of extra lines."""
+    them joined), a strut along it — its radius from the views' local width there. → list of extra lines, each with
+    piece_v (a vertex of its piece) and held: whether a picture can testify to the join at all — some view sees the
+    middle of the gap outside the body's own outline. Inside it in every view (a crumb on a stone: 11-04 user, a post
+    4 mm wide) the body alone covers the gap, whatever the piece is joined to."""
     import scipy.sparse as sp
     from scipy.sparse.csgraph import connected_components
     n = len(V)
@@ -212,6 +239,20 @@ def attach_floating(V, F, views, mpu, min_share=0.002, max_share=0.45):
     bv = np.nonzero(lab == body)[0]
     tree = cKDTree(V[bv])
     out = []
+    outlines = {}
+
+    def seen_outside(A, P):
+        """Any of the points outside the body's outline in view A (its faces drawn; once per view, only if needed)."""
+        if id(A) not in outlines:
+            u, v = A.project(V)
+            xy = np.round(np.stack([u, v], 1)).astype(np.int32)
+            im = np.zeros((S, S), np.uint8)
+            for tri in xy[F[lab[F[:, 0]] == body]]:
+                cv2.fillConvexPoly(im, tri, 1)
+            outlines[id(A)] = im.astype(bool)
+        u, v = A.project(P)
+        ok = (u >= 0) & (u < S) & (v >= 0) & (v < S)
+        return bool((~outlines[id(A)][v[ok].astype(int), u[ok].astype(int)]).any())
     for c in np.nonzero((cnt >= min_share * tot) & (cnt <= max_share * tot))[0]:
         if c == body:
             continue
@@ -241,9 +282,10 @@ def attach_floating(V, F, views, mpu, min_share=0.002, max_share=0.45):
             mid[:4] = mid[-4:] = False                  # the middle of the gap: the ends sit in the wheel and the body
             if mid.any():
                 widths.append(np.percentile(2 * dt[v[mid].astype(int), u[mid].astype(int)], 25) / (S * 0.909))
-        r = max(min(widths) / 2 if widths else 2.0 / 1024, MIN_R / mpu)
+        r = max(min(widths) / 2 if widths else 2.0 / 1024, floor_r(mpu))
         out.append(dict(p0=p0.tolist(), p1=p1.tolist(), r=float(r), rgb=[90, 90, 95], view='all', how='attach', cover=float(cov),
-                        piece_faces=int(cnt[c]), gap=gap))
+                        piece_faces=int(cnt[c]), gap=gap, piece_v=int(sub[i]),
+                        held=any(seen_outside(A, P[4:-4]) for A in views)))
     return out
 
 
@@ -348,7 +390,7 @@ def main():
             # (a paraglider's 1–2 mm lines would come out 2 cm thick) — a fraction of a pixel then (SUBPX)
             w_px = seg[4] if seg[4] > 2.0 else float(os.environ.get('SUBPX', 0.6))
             w_units = w_px * A.scale / (S * 0.909)
-            lines.append(dict(p0=r[0].tolist(), p1=r[1].tolist(), r=max(w_units / 2, MIN_R / mpu), rgb=seg[5],
+            lines.append(dict(p0=r[0].tolist(), p1=r[1].tolist(), r=max(w_units / 2, floor_r(mpu)), rgb=seg[5],
                               view=names[a], how=r[2], cover=r[3]))
         print(f'[lines] {names[a]}: {len(segs)} pieces → placed from the shape {got["shape"]}, '
               f'by search {got["search"]}, dropped {got["none"]}', flush=True)
@@ -367,10 +409,23 @@ def main():
             keep.append(L)
     lines = keep
     # pieces floating free of the body, joined where the pictures show them joined
-    att = attach_floating(V, F, views, mpu)
+    from scipy.sparse import coo_matrix
+    from scipy.sparse.csgraph import connected_components
+    e = np.concatenate([F[:, [0, 1]], F[:, [1, 2]]])
+    _, lab = connected_components(coo_matrix((np.ones(len(e)), (e[:, 0], e[:, 1])), shape=(len(V), len(V))), directed=False)
+    use_dashes = os.environ.get('LINE_DASHES', '1') == '1'
+    cand = attach_floating(V, F, views, mpu)
+    # (11-04 user) a piece its own strut would make a dash goes, and no post is left there joining nothing; a piece no
+    # picture can testify for gets no post either — it stays, unless it is such a dash
+    along = dash_pieces(V, F, lab, lines + cand) if use_dashes and cand else set()
+    gone = {int(lab[a['piece_v']]) for a in cand} & along
+    att = [a for a in cand if a['held'] and int(lab[a['piece_v']]) not in gone]
     if att:
         print(f'[lines] {len(att)} floating pieces joined to the body (struts the pictures show): '
               + ', '.join(f'{a["piece_faces"]} faces, gap {a["gap"] * mpu:.2f} m' for a in att), flush=True)
+    if len(att) < len(cand):
+        print(f'[lines] {len(cand) - len(att)} floating pieces without a strut: {sum(not a["held"] for a in cand)} with the gap '
+              f'inside the body\'s outline in every view, {len(gone)} crumbs dropped', flush=True)
     lines += att
     # the generator's swollen copies drawn in to the line's real width: vertices near a line's axis, on something thin
     # (a ray inward meets the far side within 8 voxels), pulled toward the axis down to the line's radius — no holes,
@@ -415,28 +470,12 @@ def main():
     # (10-15, the stage-5 dashes) small loose pieces of the mesh lying along a line now rebuilt as a tube are the
     # generator's broken copy of it — dropped (stage 5 left them: until the tube exists they still cover the drawing)
     dashes = 0
-    if lines and os.environ.get('LINE_DASHES', '1') == '1':
-        from scipy.sparse import coo_matrix
-        from scipy.sparse.csgraph import connected_components
-        e = np.concatenate([F[:, [0, 1]], F[:, [1, 2]]])
-        _, lab = connected_components(coo_matrix((np.ones(len(e)), (e[:, 0], e[:, 1])), shape=(len(V), len(V))), directed=False)
-        flab = lab[F[:, 0]]
-        size = np.bincount(flab)
-        small = np.nonzero(size < 0.005 * len(F))[0]
+    if use_dashes:
         Vn = np.asarray(out_m.vertices)
-        A_ = np.array([L['p0'] for L in lines]); B_ = np.array([L['p1'] for L in lines]); R_ = np.array([L['r'] for L in lines])
-        drop = np.zeros(len(F), bool)
-        for lb in small:
-            fs = np.nonzero(flab == lb)[0]
-            c = Vn[F[fs]].reshape(-1, 3).mean(0)
-            ab = B_ - A_
-            t = np.clip(((c - A_) * ab).sum(1) / np.maximum((ab * ab).sum(1), 1e-12), 0, 1)
-            d = np.linalg.norm(A_ + t[:, None] * ab - c, axis=1)
-            if (d <= R_ + 0.012).any():
-                drop[fs] = True
-                dashes += 1
-        if drop.any():
-            out_m = trimesh.Trimesh(Vn, F[~drop], process=False)
+        cuts = dash_pieces(Vn, F, lab, lines) | gone
+        dashes = len(cuts)
+        if cuts:
+            out_m = trimesh.Trimesh(Vn, F[~np.isin(lab[F[:, 0]], list(cuts))], process=False)
             out_m.remove_unreferenced_vertices()
     out_m.export(mesh_out)
     # tubes

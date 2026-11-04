@@ -28,9 +28,14 @@ import sys
 
 import numpy as np
 from PIL import Image
+from scipy import ndimage
 
 S = 1024
 FILL = 1 / (2 * 3.1192049980163574 * np.tan(np.radians(10)))  # 0.909
+# of the box's longer side, each way (panel_mask). 11-04, 65 panels of 25 sheets: 3 % already brought back both bears'
+# blocks; 6 % left as much green in the mask as no margin (0.24 % of its pixels, 0.26 %), 25 % far more (0.43 %, a crane's
+# lattice: the model sees the panel smaller, its gaps close)
+PANEL_MARGIN = float(os.environ.get('PANEL_MARGIN', 0.06))
 
 
 def cached_mask(panel: Image.Image, M):
@@ -51,14 +56,44 @@ def cached_mask(panel: Image.Image, M):
     return m, info
 
 
+def panel_mask(sheet: Image.Image, box, M):
+    """The object's mask around a panel box. → (crop with PANEL_MARGIN of the sheet around the box, its mask, info).
+
+    The box is the sheet-wide mask's outline, without a margin. A crop that tight showed the model almost no background
+    (11-04 user: a bear printed on a wooden domino and on stacked blocks — the wood filling the crop was taken for the
+    background, the bear kept), and nothing outside the box could ever be recovered. So the sheet's own pixels around
+    the box go in with it, and of the mask the pieces that overlap the box stay: another panel or a caption in the
+    margin goes, an end the box had cut stays. A piece reaching the crop's edge in the margin runs on past what was
+    looked at (a background taken for object, a neighbour joined on) — of that one, only what is inside the box."""
+    x0, y0, x1, y1 = box
+    pad = round(PANEL_MARGIN * max(x1 - x0, y1 - y0))
+    cx0, cy0, cx1, cy1 = max(x0 - pad, 0), max(y0 - pad, 0), min(x1 + pad, sheet.width), min(y1 + pad, sheet.height)
+    crop = sheet.crop((cx0, cy0, cx1, cy1))
+    m, info = cached_mask(crop, M)
+    inside = np.zeros_like(m)
+    inside[y0 - cy0:y1 - cy0, x0 - cx0:x1 - cx0] = True
+    lab, _ = ndimage.label(m, np.ones((3, 3)))
+    edges = []                                   # the crop's edges that lie in the margin (not the sheet's own edge)
+    if cy0 < y0 and cy0 > 0:
+        edges.append(lab[0])
+    if cy1 > y1 and cy1 < sheet.height:
+        edges.append(lab[-1])
+    if cx0 < x0 and cx0 > 0:
+        edges.append(lab[:, 0])
+    if cx1 > x1 and cx1 < sheet.width:
+        edges.append(lab[:, -1])
+    runs_on = np.unique(np.concatenate(edges)) if edges else np.array([0])
+    held = np.setdiff1d(np.unique(lab[inside]), np.r_[0, runs_on])
+    return crop, (np.isin(lab, held) | (m & inside)), info
+
+
 def cut(sheet: Image.Image, box: str):
     """The panel's object on a transparent background (image_to_3d/views/mask.py: the sheet's alpha when it has one,
-    else BiRefNet general alone). → (RGBA image cropped to the object, info)."""
+    else BiRefNet general alone; panel_mask: with a margin of the sheet around the box). → (RGBA image cropped to the
+    object, info)."""
     parts = box.split(',')
-    x0, y0, x1, y1 = map(int, parts[:4])
-    crop = sheet.crop((x0, y0, x1, y1))
     from image_to_3d.views import mask as M
-    m, info = cached_mask(crop, M)
+    crop, m, info = panel_mask(sheet, tuple(map(int, parts[:4])), M)
     if 'flip' in parts[4:]:
         crop = crop.transpose(Image.Transpose.FLIP_LEFT_RIGHT)
         m = m[:, ::-1]                        # the flipped panel's mask = the panel's mask flipped (one run, exact mirror)
