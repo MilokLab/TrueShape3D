@@ -233,7 +233,9 @@ def seat_floating(V, F, views, voxels=2.0 / 1024):
     drew it), by the translation that moves the piece least in the other pictures among those this view then draws (≥ 95 %)
     with the others, all but one (covered_by),
     clear of the body by `voxels`, outside it, at most half as far from it as before, and towards where the body was nearest
-    (within 60° in that plane: not on to another part that happens to be drawn there). No such place: it stays.
+    (within 60° in that plane: not on to another part that happens to be drawn there). Only if the body blocks every such
+    place (a mirror whose width overlaps the cab wall): the same again with the smallest step aside along that line of
+    sight, away from the body, up to half the first gap (11-04 user). No such place: it stays.
     → (V moved, list of {piece_v, translation, ...})."""
     from scipy.sparse import coo_matrix
     from scipy.sparse.csgraph import connected_components
@@ -273,28 +275,35 @@ def seat_floating(V, F, views, voxels=2.0 / 1024):
         g = np.linspace(-3 * d0, 3 * d0, 49)
         a_, b_ = (x.ravel() for x in np.meshgrid(g, g, indexing='ij'))
         T_ = a_[:, None] * to_gen(A.c2w[:3, 0]) + b_[:, None] * to_gen(A.c2w[:3, 1])
-        Q = P[None] + T_[:, None]
         across = to_gen(A.c2w[:3, 2])                          # the view's line of sight: toward, within its plane
         toward = toward - across * (toward @ across)
         along = T_ @ (toward / max(np.linalg.norm(toward), 1e-9)) / np.maximum(np.linalg.norm(T_, axis=1), 1e-9)
-        ok = (along >= 0.5) & (A.covered(Q.reshape(-1, 3)).reshape(len(T_), -1).mean(1) >= 0.95) & (covered_by(views, Q) >= 0.95)
         c0 = P.mean(0)
-        shift = np.zeros(len(T_))                              # how far each other picture sees the piece go, px
-        for B in views:
-            if B is not A:
-                u, v = B.project(c0[None] + T_)
-                u0, v0 = B.project(c0[None])
-                shift += np.hypot(u - u0, v - v0)
-        for j in np.lexsort((np.linalg.norm(T_, axis=1), shift)):
-            if not ok[j]:
-                continue
-            d, i = body_tree.query(P + T_[j])
-            if d.min() < voxels or d.min() > 0.5 * d0 or (((P + T_[j] - body_tree.data[i]) * normals[i]).sum(1) < 0).any():
-                continue
-            V[cv] += T_[j]
-            out.append(dict(piece_v=int(cv[0]), faces=int(cnt[c]), translation=T_[j].tolist(), gap_before=float(d0),
-                            gap_after=float(d.min()), cover_before=[round(float(s_), 3) for s_ in share]))
-            break
+        outward = across * (1.0 if (c0 - pts.mean(0)) @ across >= 0 else -1.0)
+        for side in np.arange(0, 0.5 * d0 + 1e-9, voxels):     # (the plane first; blocked: a step aside, away from the body)
+            T = T_ + side * outward
+            Q = P[None] + T[:, None]
+            ok = (along >= 0.5) & (A.covered(Q.reshape(-1, 3)).reshape(len(T), -1).mean(1) >= 0.95) & (covered_by(views, Q) >= 0.95)
+            shift = np.zeros(len(T))                           # how far each other picture sees the piece go, px
+            for B in views:
+                if B is not A:
+                    u, v = B.project(c0[None] + T)
+                    u0, v0 = B.project(c0[None])
+                    shift += np.hypot(u - u0, v - v0)
+            placed = False
+            for j in np.lexsort((np.linalg.norm(T, axis=1), shift)):
+                if not ok[j]:
+                    continue
+                d, i = body_tree.query(P + T[j])
+                if d.min() < voxels or d.min() > 0.5 * d0 or (((P + T[j] - body_tree.data[i]) * normals[i]).sum(1) < 0).any():
+                    continue
+                V[cv] += T[j]
+                out.append(dict(piece_v=int(cv[0]), faces=int(cnt[c]), translation=T[j].tolist(), sidestep=float(side),
+                                gap_before=float(d0), gap_after=float(d.min()), cover_before=[round(float(s_), 3) for s_ in share]))
+                placed = True
+                break
+            if placed:
+                break
     return V, out
 
 
