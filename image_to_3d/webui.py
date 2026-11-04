@@ -826,13 +826,13 @@ button:disabled{opacity:.45;cursor:default}.w{width:100%}.row{display:flex;gap:6
 .ask .opts{display:flex;gap:14px;flex-wrap:wrap;align-items:flex-end;margin-top:8px}.ask figure{margin:0;text-align:center}
 .ask canvas{display:block;border:2px solid #444;border-radius:4px;background:#111}.ask button canvas{cursor:pointer}
 .ask button{background:none;border:0;padding:0;color:inherit}.ask button:hover canvas{border-color:#f59e0b}.ask.done{border-color:#555;background:none;padding:6px 12px}
-.maskov{position:absolute;left:0;top:0;pointer-events:none}.nomask .maskov{display:none}
+.maskov{position:absolute;left:0;top:0;pointer-events:none}
 .box{position:absolute;border:2px solid #22d3ee;border-radius:2px}.box.off{border-color:#555;border-style:dashed;background:rgba(0,0,0,.45)}
 .tag{position:absolute;left:-2px;top:-30px;display:flex;gap:4px;align-items:center;background:#0e7490;padding:2px 4px;border-radius:4px;white-space:nowrap}
 .box.off .tag{background:#444}.tag select{padding:1px 4px}.tog{position:relative;width:34px;height:18px;border-radius:9px;background:#555;cursor:pointer;flex:none}
 .tog::after{content:'';position:absolute;top:2px;left:2px;width:14px;height:14px;border-radius:50%;background:#fff;transition:.15s}
-.tog.on{background:var(--ok)}.tog.on::after{left:18px}#mode button small{display:block;font-size:11px;opacity:.85}#thumb .strip{display:flex;gap:4px;flex-wrap:wrap}
-#thumb .strip img{height:52px;max-width:31%;object-fit:contain;border:1px solid var(--line);border-radius:4px;background:#0f1115}
+.tog.on{background:var(--ok)}.tog.on::after{left:18px}#mode button small{display:block;font-size:11px;opacity:.85}#drop.has{padding:6px}#drop .strip{display:flex;gap:4px;flex-wrap:wrap;justify-content:center}
+#drop img{max-width:100%;max-height:110px;object-fit:contain;border:1px solid var(--line);border-radius:4px;background:#0f1115;pointer-events:none}#drop.many img{height:52px;max-width:31%}
 #stage.multi{display:flex;flex-wrap:wrap;gap:40px 12px;padding-top:34px}#stage .pic{position:relative;max-width:calc(50% - 6px)}
 #stage .pic img{display:block}#stage .pic .fn{font-size:11px;color:var(--dim);margin-top:2px}model-viewer{width:100%;height:62vh;background:#0f1115;border-radius:8px}
 .card{border:1px solid var(--line);border-radius:8px;padding:8px;margin-bottom:8px;cursor:pointer}.card.sel{border-color:var(--acc)}
@@ -844,7 +844,7 @@ label.sw{display:flex;gap:8px;align-items:flex-start;padding:5px 0;border-bottom
 <section>
  <div class="blk"><h3 data-i="in.title"></h3><div class="seg" id="mode" style="margin-bottom:8px"><button id="m_single" data-i-title="mode.single_tip"><span data-i="mode.single"></span><small data-i="mode.single_sub"></small></button><button id="m_multi" data-i-title="mode.multi_tip"><span data-i="mode.multi"></span><small data-i="mode.multi_sub"></small></button></div>
   <div id="drop"></div>
-  <input type="file" id="file" accept="image/*,.glb" multiple hidden><div id="thumb" class="st" style="margin-top:6px"></div></div>
+  <input type="file" id="file" accept="image/*,.glb" multiple hidden></div>
  <div class="blk"><h3 data-i="name.title"></h3><div class="row"><input id="label" class="w" data-i-ph="name.ph" translate="no"></div>
   <div class="row" style="margin-top:6px"><input id="length" type="number" step="0.01" min="0" style="width:90px" placeholder="m"> m <small class="st" data-i="name.longest"></small></div></div>
  <div class="blk"><h3 data-i="q.title"></h3><div class="seg" id="qseg"><button data-q="low" class="sel" data-i="q.low"></button><button data-q="high" data-i="q.high"></button></div></div>
@@ -861,7 +861,7 @@ label.sw{display:flex;gap:8px;align-items:flex-start;padding:5px 0;border-bottom
 </section>
 <section>
  <div class="tabs" id="ctabs"><button data-t="views" class="sel" data-i="tab.views"></button><button data-t="result" data-i="tab.result"></button><button data-t="analysis" data-i="tab.analysis"></button><button data-t="check" data-i="tab.check"></button><span id="hw" class="st" style="margin-left:auto;padding:9px 12px"></span></div>
- <div class="pane sel" id="p_views"><div class="row" style="margin-bottom:34px"><label><input type="checkbox" id="flip"> <span data-i="views.flip"></span></label><label><input type="checkbox" checked onchange="$('#p_views').classList.toggle('nomask',!this.checked)"> <span data-i="views.mask"></span></label>
+ <div class="pane sel" id="p_views"><div class="row" style="margin-bottom:34px"><label><input type="checkbox" id="flip"> <span data-i="views.flip"></span></label>
   <small class="st" data-i="views.hint"></small></div>
   <div id="ask"></div><div id="stage"><div class="st" data-i="views.empty"></div></div></div>
  <div class="pane" id="p_result"><div id="res" class="st" data-i="res.empty"></div></div>
@@ -890,18 +890,18 @@ en:{
  'seed.title':'Seed','seed.fixed':'Fixed','seed.ph':'random when unchecked',
  'out.title':'Save folder','out.ph':'e.g. F:\\assets\\plane','out.pick':'Browse','out.pick_msg':'Check the Windows folder dialog',
  'glb.title':'Import 3D model','glb.btn':'Import glb','glb.sub':'A glb made elsewhere — clean-up, analysis and texture by this pipeline',
- 'glb.loading':'Importing glb: {name}','glb.done':'Imported — analyse it with [Shape analysis] in the job list','glb.imported':'(imported glb)',
+ 'glb.loading':'Importing glb: {name}','glb.done':'Imported — analyse it with [Shape analysis] in the job list',
  'glb.note':'Imported glb — no view pictures. [Generate shape] = close, reduce and tidy this mesh, then analysis and checks (clean-up); [Generate texture] = bake the original colours onto new UVs and make the LODs (the original shape as it is before a clean-up). See the Result, Shape analysis and Checks tabs.',
  'go.shape':'Generate shape','go.tex':'Generate texture','go.hint':'Make the shape first, check it, then add the texture',
  'go.shape_queued':'Shape generation queued','go.tex_queued':'Texture generation queued',
  'tab.views':'Views','tab.result':'Result','tab.analysis':'Shape analysis','tab.check':'Checks','tab.jobs':'Jobs','tab.settings':'Settings','tab.log':'Log',
- 'views.flip':'Flip side view','views.mask':'Show the actual mask (tinted = removed)','views.hint':'The side view must face left · each box has a role and an on/off — turn off views the sheet lacks',
+ 'views.flip':'Flip side view','views.hint':'The side view must face left · each box has a role and an on/off — turn off views the sheet lacks',
  'views.empty':'Add a sheet on the left; the detected views appear here.',
  'res.empty':'Pick a finished job in the list to see its result here.',
  'ana.empty':'Pick a job with a shape to see its shape analysis (geometry metadata) here.',
  'chk.empty':'Pick a job to see its checks per use (3D printing, PC/WebGL, mobile, physics) here.',
- 'detect.n':'Detecting views: {n} pictures','detect.one':'Detecting views: {name}','detect.strip':'{n} pictures (detecting)',
- 'detect.suffix':'(detecting)','detect.warn':'Detection warning: ',
+ 'detect.n':'Detecting views: {n} pictures','detect.one':'Detecting views: {name}',
+ 'detect.warn':'Detection warning: ',
  'box.toggle':'turn this view on/off',
  'ask.miss':'<b>On hold — could not find: {what}.</b> Choose that view\'s role in the boxes below.',
  'ask.side':'<b>On hold — could not tell the side view\'s front from its back.</b> Click the picture with the front (the side the front view shows) on the <b>left</b>.',
@@ -996,18 +996,18 @@ ko:{
  'seed.title':'난수','seed.fixed':'고정','seed.ph':'체크를 풀면 무작위',
  'out.title':'저장 경로','out.ph':'예: F:\\에셋\\비행기','out.pick':'폴더 선택','out.pick_msg':'Windows 폴더 선택 창을 확인하세요',
  'glb.title':'3D 모델 불러오기','glb.btn':'glb 불러오기','glb.sub':'다른 도구로 만든 glb — 형상 정리·분석과 텍스처를 이 파이프라인으로',
- 'glb.loading':'glb 불러오는 중: {name}','glb.done':'불러왔습니다 — 작업 목록의 [형상 분석]으로 분석합니다','glb.imported':'(불러온 glb)',
+ 'glb.loading':'glb 불러오는 중: {name}','glb.done':'불러왔습니다 — 작업 목록의 [형상 분석]으로 분석합니다',
  'glb.note':'불러온 glb — 시점 그림 없음. [형상 생성] = 이 메시를 닫고 줄이고 다듬어 분석·검증까지(형상 정리), [텍스처 생성] = 원본 색을 새 UV에 다시 굽고 LOD까지(형상 정리 전이면 원본 형상 그대로). 결과·형상 분석·검증 탭에서 봅니다.',
  'go.shape':'형상 생성','go.tex':'텍스처 생성','go.hint':'형상을 먼저 만들고, 확인한 뒤 텍스처를 입힙니다',
  'go.shape_queued':'형상 생성을 대기열에 넣었습니다','go.tex_queued':'텍스처 생성을 대기열에 넣었습니다',
  'tab.views':'시점 선택','tab.result':'결과','tab.analysis':'형상 분석','tab.check':'검증','tab.jobs':'작업','tab.settings':'설정','tab.log':'로그',
- 'views.flip':'측면 좌우 뒤집기','views.mask':'실제 마스크 표시 (색칠된 부분은 지워짐)','views.hint':'측면도는 앞쪽이 왼쪽이어야 합니다 · 상자마다 역할과 켜기/끄기 — 그 시점이 없는 시트는 끄면 됩니다',
+ 'views.flip':'측면 좌우 뒤집기','views.hint':'측면도는 앞쪽이 왼쪽이어야 합니다 · 상자마다 역할과 켜기/끄기 — 그 시점이 없는 시트는 끄면 됩니다',
  'views.empty':'왼쪽에 시트 그림을 넣으면 판별된 시점이 여기 나옵니다.',
  'res.empty':'작업 목록에서 끝난 작업을 고르면 결과가 여기 나옵니다.',
  'ana.empty':'작업 목록에서 형상이 만들어진 작업을 고르면 형상 분석(지오메트리 메타데이터)이 여기 나옵니다.',
  'chk.empty':'작업 목록에서 작업을 고르면 용도별 검증(3D 프린팅·PC/WebGL·모바일·물리)이 여기 나옵니다.',
- 'detect.n':'시점 판별 중: {n}장','detect.one':'시점 판별 중: {name}','detect.strip':'{n}장 (판별 중)',
- 'detect.suffix':'(판별 중)','detect.warn':'판별 경고: ',
+ 'detect.n':'시점 판별 중: {n}장','detect.one':'시점 판별 중: {name}',
+ 'detect.warn':'판별 경고: ',
  'box.toggle':'이 시점 켜기/끄기',
  'ask.miss':'<b>판별 보류 — {what}을(를) 찾지 못했습니다.</b> 아래 상자에서 그 시점의 역할을 골라 주세요.',
  'ask.side':'<b>판별 보류 — 측면도의 앞뒤를 정하지 못했습니다.</b> 앞(정면도에 보이는 쪽)이 <b>왼쪽</b>에 오는 그림을 눌러 주세요.',
@@ -1122,9 +1122,12 @@ $$('#qseg button').forEach(b=>b.onclick=()=>{q=b.dataset.q;$$('#qseg button').fo
 $('#seedfix').onchange=e=>{$('#seed').disabled=!e.target.checked;if(e.target.checked&&!$('#seed').value)$('#seed').value=Math.floor(Math.random()*2**31)};
 // the input (10-21 user): single — one turnaround sheet a job (several files: a job each); multi — one picture per
 // view (a front, a side, …), all the files one job, each picture one box chosen the same way
-let multi=false;try{multi=localStorage.getItem('multi')==='1'}catch(e){}
+let multi=false,dropPics=[];try{multi=localStorage.getItem('multi')==='1'}catch(e){}
 function drawMode(){$('#m_single').classList.toggle('sel',!multi);$('#m_multi').classList.toggle('sel',multi);
- const m=multi?'multi':'single';$('#drop').innerHTML=t('drop.'+m)+'<br><small>'+t('drop.'+m+'_sub')+'</small>';}
+ drawDrop();}
+// the box itself: its words until a picture is chosen, then the picture in their place (11-04 user)
+function drawDrop(){const d=$('#drop'),m=multi?'multi':'single';d.classList.toggle('has',dropPics.length>0);d.classList.toggle('many',dropPics.length>1);
+ d.innerHTML=dropPics.length?`<div class="strip">${dropPics.map(s=>`<img src="${s}">`).join('')}</div>`:t('drop.'+m)+'<br><small>'+t('drop.'+m+'_sub')+'</small>';}
 function setMode(m){multi=m;try{localStorage.setItem('multi',multi?'1':'0')}catch(e){}drawMode()}
 $('#m_single').onclick=()=>setMode(false);$('#m_multi').onclick=()=>setMode(true);drawMode();
 const drop=$('#drop');drop.onclick=()=>$('#file').click();$('#file').onchange=e=>up([...e.target.files]);
@@ -1133,22 +1136,21 @@ drop.ondrop=e=>{e.preventDefault();drop.classList.remove('on');up([...e.dataTran
 // (11-02 user) a glb's own button: the import was only the picture box taking a .glb, not to be found
 $('#glbbtn').onclick=()=>$('#glbfile').click();$('#glbfile').onchange=async e=>{await up([...e.target.files]);e.target.value='';};
 const esc=s=>String(s??'').replace(/&/g,'&amp;').replace(/</g,'&lt;'),NT=s=>`<span translate="no">${esc(s)}</span>`;
-function thumb(src,name){$('#thumb').innerHTML=src?`<img src="${src}" style="max-width:100%;max-height:110px;border:1px solid var(--line);border-radius:4px;display:block"><div>${name||''}</div>`:'';}
-const strip=(srcs,note)=>$('#thumb').innerHTML=`<div class="strip">${srcs.map(s=>`<img src="${s}">`).join('')}</div><div>${note}</div>`;
+const thumb=src=>{dropPics=src?[src]:[];drawDrop()},strip=srcs=>{dropPics=srcs;drawDrop()};
 async function up(fs){if(!fs.length)return;
  // a .glb: imported as a job to analyse (10-25), whatever the mode; the pictures go on as before
  const gl=fs.filter(f=>/\.glb$/i.test(f.name));fs=fs.filter(f=>!/\.glb$/i.test(f.name));
  for(const f of gl){$('#msg').textContent=t('glb.loading',{name:f.name});const r=await fetch('/api/upload',{method:'POST',headers:{'X-Filename':encodeURIComponent(f.name)},body:f});
   const j=await r.json();$('#msg').textContent=r.ok?t('glb.done'):errText(j.error,j.args);if(r.ok){await refresh();pick(j.id);}}
  if(!fs.length){$('#file').value='';return;}
- if(multi){$('#msg').textContent=t('detect.n',{n:fs.length});strip(fs.map(f=>URL.createObjectURL(f)),t('detect.strip',{n:fs.length}));
+ if(multi){$('#msg').textContent=t('detect.n',{n:fs.length});strip(fs.map(f=>URL.createObjectURL(f)));
   const r=await fetch('/api/upload',{method:'POST',headers:{'X-Filenames':encodeURIComponent(JSON.stringify(fs.map(f=>f.name))),
    'X-Sizes':fs.map(f=>f.size).join(',')},body:new Blob(fs)});const j=await r.json();
   $('#msg').textContent=r.ok?'':errText(j.error,j.args);if(r.ok){await refresh();pick(j.id);}$('#file').value='';return;}
- for(const f of fs){$('#msg').textContent=t('detect.one',{name:f.name});thumb(URL.createObjectURL(f),NT(f.name)+' '+t('detect.suffix'));
+ for(const f of fs){$('#msg').textContent=t('detect.one',{name:f.name});thumb(URL.createObjectURL(f));
  const r=await fetch('/api/upload',{method:'POST',headers:{'X-Filename':encodeURIComponent(f.name)},body:f});const j=await r.json();
  await refresh();pick(j.id);} $('#msg').textContent='';}
-function pick(id){sel=id;const j=J.find(x=>x.id===id);if(!j)return;edited=null;if(j.imported){thumb('',NT(j.name||j.label)+' '+t('glb.imported'));views=[];$('#stage').className='';$('#stage').innerHTML='<div class="st">'+t('glb.note')+'</div>';$('#label').value=j.label||'';$('#length').value=j.length||'';drawJobs();buttons(j);result(j);show('ctabs','result');return;}if(j.sources)strip(j.sources.map((_,i)=>`/api/job/${j.id}/pic/${i}`),NT(j.name||j.label));else thumb('/api/job/'+j.id+'/sheet',NT(j.name||j.label));views=j.views.map(v=>({...v}));$('#flip').checked=!!j.flip;sure=false;topRot=(j.top_rot??null);
+function pick(id){sel=id;const j=J.find(x=>x.id===id);if(!j)return;edited=null;if(j.imported){thumb('');views=[];$('#stage').className='';$('#stage').innerHTML='<div class="st">'+t('glb.note')+'</div>';$('#label').value=j.label||'';$('#length').value=j.length||'';drawJobs();buttons(j);result(j);show('ctabs','result');return;}if(j.sources)strip(j.sources.map((_,i)=>`/api/job/${j.id}/pic/${i}`));else thumb('/api/job/'+j.id+'/sheet');views=j.views.map(v=>({...v}));$('#flip').checked=!!j.flip;sure=false;topRot=(j.top_rot??null);
  $('#label').value=j.label||'';$('#length').value=j.length||'';drawViews(j);drawJobs();
  buttons(j);
  if(j.shape_ok){result(j);show('ctabs','result')}else{show('ctabs','views')}}
