@@ -30,7 +30,7 @@ import time
 import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from image_to_3d import ROOT, paths, serve, step as M, step_env  # noqa: E402
+from image_to_3d import ROOT, gpu_smi, paths, serve, step as M, step_env  # noqa: E402
 
 JOBS = os.environ.get('I3D_JOBS', os.path.join(ROOT, 'jobs'))   # (I3D_JOBS: the jobs on another disk)
 PY = paths.PY
@@ -244,18 +244,29 @@ def stalled(j, jd, cur):
 
 
 _HW = {'t': 0, 'v': None}
+_GPU_LOCK = threading.Lock()
+_GPUS = {'t': 0, 'v': None}
+GPUS_TTL = 300
+_SMI = {'s': None, 'asked': 0, 'watch': False}
+SMI_IDLE = 120     # s without the page asking before the page's nvidia-smi ends (a closed page leaves none running)
 
 
 def gpus():
-    """The NVIDIA GPUs this machine sees (10-20 user: the compute GPU chosen — several cards, an external one): index, name,
-    memory (MiB) and UUID. A job names its GPU by UUID (nvidia-smi's order and CUDA's can differ)."""
-    try:
-        o = subprocess.run(['nvidia-smi', '--query-gpu=index,name,memory.total,uuid', '--format=csv,noheader,nounits'],
-                           capture_output=True, text=True, timeout=5).stdout
-        return [dict(index=int(i), name=n.strip(), mem=int(float(m)), uuid=u.strip())
-                for i, n, m, u in (ln.split(',') for ln in o.strip().splitlines() if ln.count(',') == 3)]
-    except (OSError, ValueError, subprocess.SubprocessError):
-        return []
+    """The NVIDIA GPUs this machine sees (10-20 user: the compute GPU chosen — several cards, an external one): index,
+    memory (MiB) and UUID. A job names its GPU by UUID (nvidia-smi's order and CUDA's can differ). Asked of nvidia-smi at
+    most every GPUS_TTL s: the page asks several times a poll, and each launch leaks under WSL2 (gpu_smi.py)."""
+    with _GPU_LOCK:
+        if _GPUS['v'] and time.time() - _GPUS['t'] < GPUS_TTL:
+            return _GPUS['v']
+        try:
+            o = subprocess.run(['nvidia-smi', '--query-gpu=index,name,memory.total,uuid', '--format=csv,noheader,nounits'],
+                               capture_output=True, text=True, timeout=5).stdout
+            v = [dict(index=int(i), name=n.strip(), mem=int(float(m)), uuid=u.strip())
+                 for i, n, m, u in (ln.split(',') for ln in o.strip().splitlines() if ln.count(',') == 3)]
+        except (OSError, ValueError, subprocess.SubprocessError):
+            return []
+        _GPUS.update(t=time.time(), v=v)
+        return v
 
 
 def chosen_gpu(st=None):
@@ -276,6 +287,31 @@ def gpu_env(g):
     return env
 
 
+def smi_line(uuid):
+    """The page's one nvidia-smi for the chosen GPU, started on the page's first question and ended SMI_IDLE s after
+    its last: its newest line of use, memory, total, temperature."""
+    with _GPU_LOCK:
+        _SMI['asked'] = time.time()
+        s = _SMI['s']
+        if s is None or s.gpu != uuid or not s.alive():
+            if s:
+                s.stop()
+            s = _SMI['s'] = gpu_smi.Stream('utilization.gpu,memory.used,memory.total,temperature.gpu', 2000, uuid)
+        if not _SMI['watch']:
+            _SMI['watch'] = True
+            threading.Thread(target=smi_watch, daemon=True).start()
+    return s.latest(wait=1.5)
+
+
+def smi_watch():
+    while True:
+        time.sleep(30)
+        with _GPU_LOCK:
+            if _SMI['s'] and time.time() - _SMI['asked'] > SMI_IDLE:
+                _SMI['s'].stop()
+                _SMI['s'] = None
+
+
 def hardware():
     """CPU / GPU use and memory (the WSL machine's RAM; the GPU from nvidia-smi), cached 2 s."""
     if time.time() - _HW['t'] < 2 and _HW['v']:
@@ -283,14 +319,12 @@ def hardware():
     import psutil
     vm = psutil.virtual_memory()
     v = {'cpu': psutil.cpu_percent(None), 'ram': vm.used / 2 ** 30, 'ram_total': vm.total / 2 ** 30}
+    g_ = chosen_gpu()
+    line = smi_line(g_['uuid']) if g_ else None
     try:
-        g_ = chosen_gpu()
-        o = subprocess.run(['nvidia-smi', '--query-gpu=utilization.gpu,memory.used,memory.total,temperature.gpu',
-                            '--format=csv,noheader,nounits'] + (['-i', g_['uuid']] if g_ else []),
-                           capture_output=True, text=True, timeout=5).stdout
-        g, used, tot, temp = [float(x) for x in o.strip().splitlines()[0].split(',')]
+        g, used, tot, temp = [float(x) for x in line.split(',')]
         v.update(gpu=g, vram=used / 1024, vram_total=tot / 1024, temp=temp)
-    except (OSError, ValueError, IndexError, subprocess.SubprocessError):
+    except (AttributeError, ValueError):
         pass
     _HW.update(t=time.time(), v=v)
     return v

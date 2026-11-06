@@ -53,7 +53,7 @@ import shutil
 import subprocess
 import time
 
-from image_to_3d import paths, step as M, step_env
+from image_to_3d import gpu_smi, paths, step as M, step_env
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 PY = paths.PY
@@ -212,16 +212,6 @@ def run(cmd, log, env=None, nice=True):
         raise SystemExit(f'step failed ({r.returncode}): {" ".join(cmd[:3])} … — see {log}')
 
 
-def gpu_used_mib():
-    """The GPU's memory in use now, the whole device (the desktop's share in it) — nvidia-smi; -1 if it cannot say."""
-    try:
-        out = subprocess.run(['nvidia-smi', '--query-gpu=memory.used', '--format=csv,noheader,nounits'],
-                             capture_output=True, text=True, timeout=5).stdout
-        return int(out.split()[0])
-    except Exception:
-        return -1
-
-
 class Meter:
     """One step's peaks, sampled every 0.5 s while it runs (measurements for the hardware targets, user 10-15: VRAM
     6 GB or less, 7 at most; RAM 16 / 32 GB): the GPU's memory in use (the device, with its value before the step kept
@@ -231,12 +221,20 @@ class Meter:
     def __init__(self):
         import threading
         import psutil
-        self.base = gpu_used_mib()
+        self.smi = gpu_smi.Stream('memory.used', 500, gpu_smi.visible_gpu())
+        self.base = self._gpu_used_mib()
         self.vram, self.ram, self.on = self.base, 0, True
         self.cpu_peak = 0.0                                 # cores busy at once (sum of the processes' shares)
         self.t0, self.c0 = time.time(), self._cpu_s(psutil.Process())
         self.th = threading.Thread(target=self.loop, daemon=True)
         self.th.start()
+
+    def _gpu_used_mib(self):
+        """The GPU's memory in use now, the whole device (the desktop's share in it); -1 if it cannot say."""
+        try:
+            return int(self.smi.latest())
+        except (TypeError, ValueError):
+            return -1
 
     @staticmethod
     def _cpu_s(p):
@@ -249,7 +247,7 @@ class Meter:
         me = psutil.Process()
         seen = {}
         while self.on:
-            self.vram = max(self.vram, gpu_used_mib())
+            self.vram = max(self.vram, self._gpu_used_mib())
             tot, busy = 0, 0.0
             for p_ in [me] + me.children(recursive=True):
                 try:
@@ -269,6 +267,7 @@ class Meter:
         import psutil
         self.on = False
         self.th.join(timeout=10)
+        self.smi.stop()
         cpu_s = self._cpu_s(psutil.Process()) - self.c0
         wall = max(time.time() - self.t0, 1e-6)
         # (11-01 user: peaks over 7 GB) the whole card's use is what nvidia-smi says — the desktop's, a browser's, a game's
