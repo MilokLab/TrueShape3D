@@ -10,8 +10,8 @@ shading) and wipe thin parts as noise. So the mesh is turned into a solid first:
   1 unsigned distance from the points of a voxel grid over the model's box (GPU BVH) — a voxel within `thickness`
     voxels of the surface is solid: every sheet becomes a slab at least one voxel thick, the two skins one slab
   2 enclosed cavities filled (binary fill holes): a closed hull becomes solid; then (SOLID_ESCAPE, 11-02) the hollows
-    the generator left as skins — seeing out along few of the 26 lattice directions, bounded mostly by wall (escape_fill);
-    and
+    the generator left as skins — seeing out along few of the 26 lattice directions, bounded mostly by wall (escape_fill) — a point a drawn view looks at
+    directly not counted as one (SOLID_ESCAPE_SEEN, 11-08: a pickup's open bed was filled from its corners); and
     (SOLID_FILL=close, default) the
     inside a closing by SOLID_CLOSE voxels encloses filled too (its bridges not kept — 11-02: they joined separate
     parts; it does not close a hole through a thin skin); filled again after the thicker slab and the diagonal fix
@@ -266,7 +266,73 @@ def hollow_ratio(g, es, see):
     return lab, opn / np.maximum(opn + wall, 1), size
 
 
-def escape_fill(g, see=None, open_max=None):
+def seen_by_views(g, es, see, lo, h, views_dir):
+    """(11-08 user, default; SOLID_ESCAPE_SEEN=0: off) the hollow candidates (empty, seeing out along under `see` of
+    the 26 directions) that a drawn view looks at directly — in front of the solid grid's surface at that pixel by more
+    than two voxels, or with no surface there. Such a point is open space the picture shows (a pickup's bed seen by the
+    top view: its corners and edges see out along few lattice directions, were grouped as a hollow mostly walled and
+    filled — wedges rising from the corners, the bed's shape lost). A space no view looks into (a body's inside) stays
+    a candidate. Tried on 7 runs (pickup ×3, owl, crane, ship, biplane): the bed's wedges gone, the pickup's front
+    wheel clutter and the owl's feet / under-wing clutter much reduced, crane, ship and biplane alike; faces +0–9 %.
+    → bool [shape] of the candidates seen"""
+    meta = json.load(open(os.path.join(views_dir, 'transforms.json')))
+    frames = {f['file_path']: f for f in meta['frames']}
+    fov = float(meta['camera_angle_x'])
+    real = json.load(open(os.path.join(views_dir, 'views.json')))['real']
+    S = int(os.environ.get('SOLID_SEEN_PX', '1024'))
+    cand = ~g & (es < see)
+    idx = np.argwhere(cand)
+    seen = np.zeros(len(idx), bool)
+    per = {}
+    dev = 'cuda'
+    P = torch.tensor(idx, dtype=torch.float32, device=dev) * h + torch.tensor(lo, dtype=torch.float32, device=dev)
+    W = torch.stack([P[:, 0], -P[:, 2], P[:, 1]], 1)
+    del P
+    f_ = 1.0 / np.tan(fov / 2)
+    # the occluder is the solid grid itself (its slab and closing), not the generator's mesh: the mesh's small gaps let
+    # a view "see" into a closed body (11-08 first try: an owl's whole inside counted as open, 2.5× the faces); the
+    # grid's surface points z-buffered, each splatted over 3×3 pixels so the lattice leaves no gaps
+    sidx = np.argwhere(g & ~ndimage.binary_erosion(g))
+    Ws = torch.tensor(sidx, dtype=torch.float32, device=dev) * h + torch.tensor(lo, dtype=torch.float32, device=dev)
+    Ws = torch.stack([Ws[:, 0], -Ws[:, 2], Ws[:, 1]], 1)
+    for name in real:
+        c2w = np.array(frames[name]['transform_matrix'])
+        w2c = torch.tensor(np.linalg.inv(c2w), dtype=torch.float32, device=dev)
+        s_v = torch.zeros(len(idx), dtype=torch.bool, device=dev)
+        cs = Ws @ w2c[:3, :3].T + w2c[:3, 3]
+        zs = -cs[:, 2]
+        us = ((f_ * cs[:, 0] / zs + 1) / 2 * S).floor().long()
+        vs = ((1 - f_ * cs[:, 1] / zs) / 2 * S).floor().long()
+        dep_t = torch.full((S * S,), float('inf'), device=dev)
+        for dx in (-1, 0, 1):
+            for dy in (-1, 0, 1):
+                uu, vv = us + dx, vs + dy
+                ok_ = (zs > 0) & (uu >= 0) & (uu < S) & (vv >= 0) & (vv < S)
+                dep_t.scatter_reduce_(0, (vv * S + uu)[ok_], zs[ok_], 'amin')
+        dep_t = dep_t.reshape(S, S)
+        del cs, zs, us, vs
+        for a in range(0, len(idx), 1 << 22):
+            c = W[a:a + (1 << 22)] @ w2c[:3, :3].T + w2c[:3, 3]
+            z = -c[:, 2]
+            u = ((f_ * c[:, 0] / z + 1) / 2 * S).floor().long()
+            v = ((1 - f_ * c[:, 1] / z) / 2 * S).floor().long()
+            ok = (z > 0) & (u >= 0) & (u < S) & (v >= 0) & (v < S)
+            d_s = dep_t[v.clamp(0, S - 1), u.clamp(0, S - 1)]
+            s_v[a:a + (1 << 22)] = ok & (z < d_s - 2 * h)
+        s_np = s_v.cpu().numpy()
+        per[name] = int(s_np.sum())
+        seen |= s_np
+        del dep_t, s_v, w2c
+    del W, Ws
+    torch.cuda.empty_cache()
+    out = np.zeros(g.shape, bool)
+    out[tuple(idx[seen].T)] = True
+    print(f'[solidify] hollow candidates a drawn view sees directly: {int(seen.sum()):,} of {len(idx):,} '
+          f'(per view {per}) — treated as open', flush=True)
+    return out
+
+
+def escape_fill(g, see=None, open_max=None, views=None):
     """(11-02 user) The hollows the generator left as skins filled — the iron ball's inside (a gap 0.075 × 0.038 of its
     size at the top joined it to the outside, too wide for the closing above; the master was a closed skin 0.16 % of the
     size thick, volume 0.0017 where the solid ball of its radius is ~0.065), a box boom open at one end, a cab through
@@ -282,7 +348,11 @@ def escape_fill(g, see=None, open_max=None):
     open_max = float(os.environ.get('SOLID_OPEN', '0.21')) if open_max is None else open_max
     if see <= 0:
         return g, 0, see
-    lab, ratio, size = hollow_ratio(g, escape_share(g), see)
+    es = escape_share(g)
+    if views is not None:
+        # (SOLID_ESCAPE_SEEN, default) the points a drawn view sees directly count as seeing out: not a hollow's
+        es[seen_by_views(g, es, see, *views)] = 1.0
+    lab, ratio, size = hollow_ratio(g, es, see)
     big = np.argsort(-size[1:])[:6] + 1
     print('[solidify] the largest hollows (points, open share): '
           + ', '.join(f'{int(size[k]):,} {ratio[k]:.3f}' for k in big if size[k]), flush=True)
@@ -524,7 +594,10 @@ def main():
         # after each change, until the diagonal fix adds nothing — no cavity is left to contour
         g, n_wc, n_cav = filled | (dist < lv * h), 0, 0
         te = time.time()
-        g, n_esc, esc_t = escape_fill(g)
+        vw = None
+        if os.environ.get('SOLID_ESCAPE_SEEN', '1') == '1' and os.environ.get('SOLID_PATCH_VIEWS'):
+            vw = (lo, h, os.environ['SOLID_PATCH_VIEWS'])        # (the drawn views; an imported mesh has none)
+        g, n_esc, esc_t = escape_fill(g, views=vw)
         print(f'[solidify] the hollows left as skins filled (seeing out along under {esc_t:.0%} of the 26 directions, '
               f'mostly walled): +{n_esc:,} voxels '
               f'({time.time() - te:.0f} s)', flush=True)
