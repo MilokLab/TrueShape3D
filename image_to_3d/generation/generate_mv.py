@@ -499,10 +499,18 @@ class Fusion:
         # sit well behind the surface it carries)
         tol = max(2 * 2 / 63, 2 / max(R - 1, 1)) / scale / 2
         nb = 128
+        # FUSE_PROXY=self (11-07, a test, off by default): once a stage's grid is the structure itself (sparse, not the
+        # dense first grid), its own occupied voxels hide one another instead of the visual hull. The hull cannot carve
+        # a hollow (a pickup's bed, a deck between superstructures): the one view that sees such a floor was judged
+        # hidden behind the hull's filled block (FUSE_OCC) and the floor's feature came from views that cannot see it
+        proxy = self.proxy
+        if os.environ.get('FUSE_PROXY') == 'self' and len(pts) < R ** 3:
+            proxy = ext.proj_grid.grid_points.float()
+            print(f'[fuse] stage grid {R}³: occlusion by the stage\'s own {len(proxy)} voxels (FUSE_PROXY=self)', flush=True)
         Wt = torch.ones(V, len(pts), device='cuda')
         occl, P2 = [], []
         for v in range(V):
-            q2, qd, qok = self.project(self.proxy / scale / 2, calc[v], cam[v], res)
+            q2, qd, qok = self.project(proxy / scale / 2, calc[v], cam[v], res)
             qb = (q2[qok] * nb / res).long().clamp(0, nb - 1)
             qd = qd[qok]
             zb = torch.full((nb * nb,), float('inf'), device='cuda')
@@ -574,6 +582,14 @@ class Fusion:
             self.log.append(dict(grid=R, part_voxels=int(has.sum())))
             print(f'[fuse] stage grid {R}³: part weights on {int(has.sum())} of {len(gp)} voxels', flush=True)
         Wt = Wt / Wt.sum(0, keepdim=True)
+        # FUSE_DUMP=<prefix> (11-08, development, off by default): each stage's voxels, per-view "hidden" and the final
+        # per-view weights to <prefix>_<R>.npz — to read which views carry a region (a pickup's bed floor)
+        if os.environ.get('FUSE_DUMP'):
+            import numpy as np
+            np.savez_compressed(f"{os.environ['FUSE_DUMP']}_{R}.npz",
+                                pts=ext.proj_grid.grid_points.float().cpu().numpy(),
+                                hidden=torch.stack([h for _, _, h in P2]).cpu().numpy(),
+                                weights=Wt.cpu().numpy())
         self.log.append(dict(grid=R, image=res, voxels=len(pts), occluded_share_per_view=occl))
         print(f'[fuse] stage grid {R}³ image {res}: {len(pts)} voxels, occluded share per view {occl}', flush=True)
         return Wt * V
@@ -855,6 +871,37 @@ def install_seed_pick(pipe, seed):
     pipe.sample_sparse_structure = picked
 
 
+def install_ss_init(pipe, fusion):
+    """SS_ONLY=<npz> (11-11, make_asset --vote-first, the default path): the sparse structure sampled as always, then
+    written there — its 32³ cells and the structure decoder's own 64³ occupancy (before max-pooling: the finest the
+    skeleton stage has, the surface the integration fits the evidence to) — and the run stopped before the shape. The
+    shape is then generated once on the voted skeleton (SS_COORDS). (Tried 11-11 and not kept: the skeleton sampled
+    from a given grid — the views' hull, the hull carved by the depth witnesses, the skeleton cut to the outlines —
+    through TRELLIS's structure encoder: none was better than the generator's own skeleton.)"""
+    out = os.environ.get('SS_ONLY')
+    if not out:
+        return
+    import numpy as np
+    orig = pipe.sample_sparse_structure
+    state = {}
+
+    def skeleton_only(cond, resolution, num_samples=1, sampler_params={}):
+        dec = pipe.models['sparse_structure_decoder']
+        dfw = dec.forward
+        dec.forward = lambda *a_, **k_: state.__setitem__('dec64', dfw(*a_, **k_)) or state['dec64']
+        try:
+            c = orig(cond, resolution, num_samples, sampler_params)
+        finally:
+            dec.forward = dfw
+        np.savez_compressed(os.path.normpath(os.path.join(CWD, out)), coords=c[:, 1:].cpu().numpy().astype(np.int16),
+                            resolution=resolution, dec64=torch.argwhere(state['dec64'][0, 0] > 0).cpu().numpy().astype(np.int16))
+        print(f'[skeleton] {len(c)} voxels at {resolution}³, {int((state["dec64"][0, 0] > 0).sum())} at 64³ — written, '
+              f'stopped before the shape (SS_ONLY)', flush=True)
+        raise SystemExit(0)
+
+    pipe.sample_sparse_structure = skeleton_only
+
+
 def keyed_normal(coords, C, salt):
     """Standard normal noise [N, C] fixed by each voxel's coordinates (and salt), not by the RNG's state: the same voxel
     draws the same noise whatever else is in the structure (splitmix64 + Box–Muller, numpy uint64 wraps by definition)."""
@@ -966,6 +1013,7 @@ def main():
         frames = json.load(open(os.path.join(views_dir, 'transforms.json')))['frames'][:int(nv) if nv else None]
         fusion = Fusion(os.environ['FUSE'], views_dir, [f['file_path'] for f in frames])
         install_fusion(fusion)
+    install_ss_init(pipe, fusion)
     if os.environ.get('SAVE_FEAT'):
         install_feature_capture(os.path.normpath(os.path.join(CWD, os.environ['SAVE_FEAT'])))
     # DIAG=<dir>: every stage's output written there (image_to_3d/generation/diag.py)

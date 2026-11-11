@@ -42,6 +42,7 @@ from image_to_3d.mesh import surface_denoise as SD
 EDGE = float(os.environ.get('POST_EDGE', '2.8'))
 SIGMA = float(os.environ.get('POST_SIGMA', '2.5'))
 PMP = os.environ.get('PMP_REMESH', os.path.join(paths.HOME, 'bin', 'pmp_remesh'))
+PMP_TIMEOUT = float(os.environ.get('PMP_TIMEOUT', '300'))   # (s; a finished run takes 1–2 min)
 
 
 def remesh(V, F, voxel, out_dir):
@@ -54,8 +55,16 @@ def remesh(V, F, voxel, out_dir):
     # min edge 0.5 voxel, max 23 voxels, curvature error 0.1 voxel, folds over 30°, 5 rounds (10-29 user: at 0.25 a car's
     # windscreen, roof and rear window ran into one smooth shell — those creases fold a few degrees, no fold line keeps
     # them; at 0.1 the remesher keeps triangles there: the car 254 k → 534 k faces)
-    r = subprocess.run([PMP, a, b, str(0.5 * voxel), str(23 * voxel), str(0.1 * voxel), '30', '5'],
-                       capture_output=True, text=True)
+    # (11-10) a time limit: on some inputs the program never ends (11-09 a container ship, 609,490 faces, still running
+    # after 65 min where the same ship's other seed took 2 min) — the caller then keeps the even mesh it gave
+    try:
+        r = subprocess.run([PMP, a, b, str(0.5 * voxel), str(23 * voxel), str(0.1 * voxel), '30', '5'],
+                           capture_output=True, text=True, timeout=PMP_TIMEOUT)
+    except subprocess.TimeoutExpired:
+        for f in (a, b):
+            if os.path.exists(f):
+                os.remove(f)
+        raise TimeoutError(f'pmp_remesh did not finish in {PMP_TIMEOUT:.0f} s')
     print(r.stderr.strip(), flush=True)
     if r.returncode or not os.path.exists(b):
         raise RuntimeError(f'pmp_remesh failed ({r.returncode})')
@@ -246,13 +255,20 @@ def main():
     Vr, Fr = Vr.cpu().numpy().astype(np.float64), Fr.cpu().numpy()
     rec['repair'] = dict(faces=int(len(Fr)), seconds=round(time.time() - t, 1))
     t = time.time()
+    done = None
     if os.path.exists(PMP):
-        Vr, Fr = remesh(Vr, Fr, voxel, out)
+        try:
+            done = remesh(Vr, Fr, voxel, out)
+        except TimeoutError as e:                      # (11-10) the even, smoothed, repaired mesh kept as it is
+            rec['adapt'] = dict(skipped=str(e), seconds=round(time.time() - t, 1))
+            print(f'[post_mesh] {e} — the adaptive remeshing skipped, the even mesh kept', flush=True)
+    if done is not None:
+        Vr, Fr = done
         Vr, Fr, flat = drop_flat_shells(Vr, Fr, voxel)
         Vr, n_moved, left = untangled(Vr, Fr, voxel)
         rec['adapt'] = dict(faces=int(len(Fr)), flat_shells_dropped=flat, untangled=n_moved, still_crossing=left,
                             seconds=round(time.time() - t, 1))
-    else:
+    elif 'adapt' not in rec:
         rec['adapt'] = dict(skipped=f'no {PMP} (setup/install.sh builds it)')
     Vr, apart = apart_coincident(Vr, Fr)
     from image_to_3d.output.asset_check import integrity

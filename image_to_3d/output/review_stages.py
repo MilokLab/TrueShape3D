@@ -1,7 +1,7 @@
 """One make_asset.py run drawn for review: the input views, the stage-1 shape and the final asset, grey
 and shaded, under the views' fitted cameras plus two oblique angles (review_render.py's drawing). (runtime/envs/main/bin/python)
 
-Rows: input, the first shape (the ballot), stage 4's second pass, stage 5, stage 6, the final asset — where a change came
+Rows: input, the first shape (the ballot), stage 4's second pass (on the default path since 11-11: the one generation on the voted skeleton), stage 5, stage 6, the final asset — where a change came
 in shows.
 usage: python -m image_to_3d.output.review_stages <run dir> <out.png> [title]
 """
@@ -48,6 +48,13 @@ def main():
     # (10-26) ballot → first shape → 4 whole → 5 detail → 6 check and alignment (a row only where its shape exists)
     rows_ = (('s1/raw.pt', '1차 형상\n(투표함)'), ('g2/raw.pt', '4단계\n전체 재생성'), ('s5d/shape.pt', '5단계\n디테일'),
              ('s6/shape.pt', '6단계\n검사·정렬'))
+    try:
+        vf = bool(json.load(open(os.path.join(run, 'make_asset.json'))).get('vote_first'))
+    except (OSError, ValueError):
+        vf = False
+    if vf:
+        # (11-11, the default path) one generation on the voted skeleton: no separate first shape to show
+        rows_ = (('g2/raw.pt', '형상 생성\n(투표 뼈대)'), ('s5d/shape.pt', '5단계\n디테일'), ('s6/shape.pt', '6단계\n검사·정렬'))
     for rel_, lab_ in rows_:
         pth = os.path.join(run, rel_)
         if not os.path.exists(pth):

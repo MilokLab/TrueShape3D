@@ -379,6 +379,10 @@ def main():
     ap.add_argument('--top', type=int, default=1)
     ap.add_argument('--max-views', dest='max_views', type=int, default=5)
     ap.add_argument('--until', default=None, help='stop after this step')
+    ap.add_argument('--vote-first', dest='vote_first', type=int, default=1,
+                    help='1 (default, 11-11 user): the skeleton alone first (~11 s), the ballot / integration on it, then the '
+                         'shape generated once on the voted skeleton — no first full shape, no redraw (project), no seed pick '
+                         '(the seed fixed: --seed, else 42); 0: the path before (first shape, project, splat, integrate, regen)')
     ap.add_argument('--quality', default='low', choices=['low', 'high'])
     ap.add_argument('--seed', type=int, default=None)
     ap.add_argument('--ask-plan', dest='ask_plan', type=int, default=0,
@@ -557,7 +561,7 @@ def main():
             e.update(SEED=str(rec['seed_used']), SEED_PICK='1')
         return e
 
-    def gen_raw(vd, n, out_pt, extra=None):
+    def gen_raw(vd, n, out_pt, extra=None, reframed=None):
         """One Pixal3D run on the first n frames of views dir vd → out_pt (decoded mesh + colour volume). The decoder's
         memory grows with the surface: a chunky object filling the frame (an owl) runs out of 8 GB at 1024 where a
         long thin one (a vessel) does not — on "out of memory" the views are framed smaller and it runs again."""
@@ -576,6 +580,8 @@ def main():
                 views()
                 cameras()
                 vd = P(rec.get('views_dir', 'views'))
+                if reframed:
+                    reframed()              # (11-11 --vote-first: the skeleton and its evidence made again on these views)
             try:
                 run([PY, *M('generate_mv'), P('gen'), vd], log,
                     env=dict({'RES': str(a.res), 'NUM_VIEWS': str(n), 'POST': '0', 'SAVE_RAW': out_pt},
@@ -593,6 +599,16 @@ def main():
         vd = P(rec.get('views_dir', 'views'))
         real = json.load(open(os.path.join(vd, 'views.json')))['real']
         os.makedirs(P('s1'), exist_ok=True)
+        if a.vote_first:
+            # (11-11) the skeleton only, its 64³ decoder output kept (s0/skel.npz); one seed, no pick
+            rec['seed_used'] = a.seed if a.seed is not None else int(rec.get('seed_used', 42))
+            os.makedirs(P('s0'), exist_ok=True)
+            run([PY, *M('generate_mv'), P('gen'), vd], log,
+                env=dict({'RES': str(a.res), 'NUM_VIEWS': str(len(real)), 'POST': '0', 'TEX': '0', 'BALLOT_PNG': P('ballot.png'),
+                          'SS_ONLY': P('s0/skel.npz')},
+                         **({'FUSE': a.fuse} if a.fuse != 'none' and len(real) > 2 else {}), **gen_env()), nice=True)
+            rec['seed_pick'] = {}
+            return
         rec.pop('seed_used', None)
         gen_raw(vd, len(real), P('s1/raw.pt'), extra={'TEX': '0', 'BALLOT_PNG': P('ballot.png'), 'SAVE_FEAT': P('s1/feat.npz')})
         pk = json.load(open(P('gen_generate.json'))).get('seed_pick') or {}
@@ -696,13 +712,27 @@ def main():
     def integrate():
         """The one decision: each view's patch against the first pass in that view's camera, weighed
         once into the structure and the weights the second pass takes (evidence/integrate.py)."""
-        run([PY, *M('integrate'), VD(), P('splat'), WD(), P('s1/raw.pt'), P('integrate'), P('s0/s_fuse.npz')], log)
+        first = P('s1/raw.pt')
+        if a.vote_first:
+            # (11-11) the skeleton's 64³ occupancy as the surface the evidence is fitted to (no first shape)
+            import numpy as np
+            import torch
+            from skimage import measure
+            z = np.load(P('s0/skel.npz'))
+            occ = np.zeros((64, 64, 64), np.float32)
+            occ[tuple(z['dec64'].astype(int).T)] = 1
+            v, fc, _, _ = measure.marching_cubes(np.pad(occ, 2), 0.5)
+            first = P('s0/skel_raw.pt')
+            torch.save(dict(vertices=torch.tensor((v - 2 + 0.5) / 64 - 0.5, dtype=torch.float32),
+                            faces=torch.tensor(np.ascontiguousarray(fc), dtype=torch.int64),
+                            structure32=torch.tensor(z['coords'].astype(np.int64))), first)
+        run([PY, *M('integrate'), VD(), P('splat'), WD(), first, P('integrate'), P('s0/s_fuse.npz')], log)
         rec['integrate'] = {k: v for k, v in json.load(open(P('integrate/integrate.json'))).items() if k != 'views'}
 
     def regen():
         """The second pass on the integration's structure and weights — only when it changed
         anything; otherwise the first pass is kept as it is."""
-        if not json.load(open(P('integrate/integrate.json'))).get('changed'):
+        if not a.vote_first and not json.load(open(P('integrate/integrate.json'))).get('changed'):
             rec['regen_used'] = 's1'
             if os.path.isdir(P('g2')):
                 shutil.rmtree(P('g2'))               # (a second pass from an earlier run would read as this one's)
@@ -714,9 +744,18 @@ def main():
         extra = {'SS_COORDS': P('integrate/structure.npz'), 'TEX': '0', 'SAVE_FEAT': P('g2/feat.npz')}
         if os.path.exists(P('integrate/fuse.npz')):
             extra['FUSE_PARTS'] = P('integrate/fuse.npz')
-        gen_raw(VD(), len(real), P('g2/raw.pt'), extra=extra)
+        def again():
+            shutil.rmtree(P('splat'), ignore_errors=True)
+            generate()
+            splat()
+            integrate()
+        gen_raw(VD(), len(real), P('g2/raw.pt'), extra=extra, reframed=again if a.vote_first else None)
         shutil.copy2(P('g2/raw.pt'), P('raw.pt'))
         rec['regen_used'] = 'g2'
+        if a.vote_first:
+            # (11-11) this is the one generation: also the 'first shape' later pictures read
+            os.makedirs(P('s1'), exist_ok=True)
+            shutil.copy2(P('g2/raw.pt'), P('s1/raw.pt'))
 
     def relations():
         """Relations against the drawn views (witness votes, parts re-organised, place checks, frame and
@@ -1049,6 +1088,12 @@ def main():
                 scene.add_geometry(m, geom_name=name)
         scene.export(P('shape.glb'))
 
+    if a.vote_first:
+        todo = [s_ for s_ in todo if s_ != 'project']
+        if rec.get('views_dir') == 'views_proj':
+            rec['views_dir'] = rec.get('views_drawn', 'views_fit')
+        rec.pop('witness_dir', None)
+        rec['vote_first'] = True
     for name in STEPS:
         if rec.get('views_dir') == 'views_proj' and STEPS.index(name) < STEPS.index('project') and name in todo:
             # (a rerun from before 'project': those steps read the views as drawn)

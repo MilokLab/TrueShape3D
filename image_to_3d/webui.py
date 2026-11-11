@@ -188,9 +188,10 @@ def analysed(jd):
     return os.path.exists(a) and (not os.path.exists(ply) or os.path.getmtime(a) >= os.path.getmtime(ply))
 
 
-def step_times(quality):
+def step_times(quality, vf=None):
     """{step: median seconds} over the finished runs of this quality — every make_asset.json under jobs/ and test/
-    that has its total (a job taken off the list still counts: its folder stays)."""
+    that has its total (a job taken off the list still counts: its folder stays). vf: only runs of that path (11-11:
+    the skeleton-first path's steps take other times — its 'generate' is the skeleton, its 'regen' the one generation)."""
     import glob
     acc = {}
     for f in glob.glob(os.path.join(JOBS, '*', 'make_asset.json')) + glob.glob(os.path.join(ROOT, 'test', '*', 'make_asset.json')):
@@ -200,9 +201,19 @@ def step_times(quality):
             continue
         if r.get('quality') != quality or 'total' not in r:
             continue
+        if vf is not None and bool(r.get('vote_first')) != vf:
+            continue
         for k, v in r.get('steps', {}).items():
             acc.setdefault(k, []).append(v)
     return {k: sorted(v)[len(v) // 2] for k, v in acc.items()}
+
+
+def vote_first(jd):
+    """Whether the job's run is the skeleton-first path (make_asset --vote-first, the default since 11-11)."""
+    try:
+        return bool(json.load(open(os.path.join(jd, 'make_asset.json'))).get('vote_first'))
+    except (OSError, ValueError):
+        return True
 
 
 def skipped(j):
@@ -216,11 +227,13 @@ def eta(j, cur, steps, ran, skip=()):
     """Seconds left for a running job: the expected times of its part's steps still to come plus what the current one
     still needs (its expected time less the time spent in it so far); None while no finished job of this quality exists.
     `skip`: the steps a resumed run does not run again."""
-    est = step_times(j.get('quality'))
+    vf = vote_first(os.path.join(JOBS, j['id'])) if j.get('id') else True
+    est = step_times(j.get('quality'), vf) or step_times(j.get('quality'))
     if not est or not j.get('started'):
         return None
     in_cur = max(time.time() - j['started'] - sum(steps.get(s, 0) for s in ran), 0)
-    left = sum(est.get(s, 0) for s in part_steps(j) if s not in ran and s not in skip and s != cur)
+    ps = [s for s in part_steps(j) if not (vf and s == 'project')]
+    left = sum(est.get(s, 0) for s in ps if s not in ran and s not in skip and s != cur)
     return round(left + max(est.get(cur, 0) - in_cur, 0))
 
 
@@ -238,7 +251,8 @@ def stalled(j, jd, cur):
     if last is None:
         return None
     quiet = time.time() - last
-    usual = step_times(j.get('quality')).get(cur)
+    vf = vote_first(jd)
+    usual = (step_times(j.get('quality'), vf) or step_times(j.get('quality'))).get(cur)
     mark = max(3 * usual, STALL_MIN) if usual else STALL_UNKNOWN
     return round(quiet) if quiet >= mark else None
 
@@ -565,6 +579,8 @@ class H(BaseHTTPRequestHandler):
                 vown = max((v.get('vramOwnMiB', v.get('vramPeakMiB', 0) - v.get('vramBeforeMiB', 0)) for v in peaks.values()), default=0)
                 j = dict({'views': [], 'label': j.get('name', ''), 'status': 'check'}, **j)
                 ps = part_steps(j)
+                if vote_first(jd):
+                    ps = [s_ for s_ in ps if s_ != 'project']     # (11-11: the default path has no redraw step)
                 shape_ok, tex_ok = made(jd)
                 skip = skipped(j) if j['status'] == 'running' else []
                 running = j['status'] == 'running'
@@ -944,8 +960,8 @@ en:{
  'ask.auto':'As judged','ask.asis':'As is','ask.left90':'90° left','ask.right90':'90° right',
  'role.front':'Front','role.side':'Side','role.rear':'Rear','role.side_mirror':'Mirrored side','role.top':'Plan','role.off':'(none)',
  'step.analysis':'Shape analysis','step.panels':'Detect views','step.views':'Prepare input','step.cameras':'Cameras','step.witness':'Depth witnesses',
- 'step.struct':'Structure','step.generate':'First generation','step.project':'Projection','step.splat':'3DGS evidence','step.integrate':'Stage 4 integrate',
- 'step.regen':'Stage 4 regenerate','step.parts':'Parts','step.relations':'Relations','step.texture':'Texture','step.repair':'Stage 5','step.shape':'Stage 6',
+ 'step.struct':'Structure','step.generate':'Skeleton','step.project':'Projection','step.splat':'3DGS evidence','step.integrate':'Ballot (integration)',
+ 'step.regen':'Shape generation','step.parts':'Parts','step.relations':'Relations','step.texture':'Texture','step.repair':'Stage 5','step.shape':'Stage 6',
  'step.solidify':'Closed surface','step.rails':'Railings','step.qem':'QEM','step.tubes':'Tubes','step.lines':'Thin lines','step.bake':'Bake','step.lod':'LOD','step.sheet':'Summary',
  'status.check':'Waiting for view check','status.queued':'Queued','status.running':'Running','status.done':'Done','status.failed':'Failed','status.cancelled':'Cancelled',
  'part.shape':'Shape','part.texture':'Texture','status.top_wait':'Choose the top view direction',
@@ -959,14 +975,14 @@ en:{
  'sw.mirror':'Left–right symmetry','sw.mirror_sub':'box mirror when stage 6 is off',
  'sw.rails':'Straight railings','sw.rails_sub':'for ships','sw.lod2':'Make LOD2','sw.lod2_sub':'8 %, 1024 texture',
  'sw.sam3_batch':'SAM 3 batched queries','sw.sam3_batch_sub':'two at a time (off: one at a time, a little slower)',
- 'sw.proj':'Projection correction','sw.proj_sub':'when the drawings are clearly orthographic, redraw them to the 20° rig from the first shape\'s depth (off: judge only)',
+ 'sw.proj':'Projection correction','sw.proj_sub':'(not used on the default path) when the drawings are clearly orthographic, redraw them to the 20° rig from the first shape\'s depth (off: judge only)',
  'sw.hf_online':'Allow model downloads','sw.hf_online_sub':'first run on a new PC',
  'sw.tex_repaint':'Texture: repaint with palette',
  'sw.tex_repaint_sub':'Off by default — repaints each face group with the sheet\'s palette over the projection. Cleans background bleed and blotchy faces; scratched or grained surfaces (metal ball, stone) get blotchy',
  'set.rough':'Material roughness','set.rough_sub':'0 (mirror) – 1 (matte). Empty = the generator\'s value. One value for the whole surface — applies on the next Generate texture',
  'set.metal':'Metallic strength','set.metal_sub':'0 (non-metal) – 1. Empty = default (0.8). Multiplies only where judged metal — then [Generate texture]',
  'set.lods':'LOD face counts','set.lods_sub':'From LOD0, comma-separated: full (as is) · a face count (100000) · a share of the original (35%). e.g. game 100000,30000,5000 / mobile 20000,5000,1500. Empty = full,35%. Each level is checked and untangled after reduction — then [Generate texture]',
- 'set.seedpick':'Seed candidates','set.seedpick_sub':'1–10 (default 5). Before the first generation, only the sparse structure of n seed candidates is sampled (~15 s each) and the one with the fewest cells only it fills and least like the majority structure is picked — that seed is used for regeneration and texture (1 = no pick). Empty = the generator\'s value. Not applied with a fixed seed — applies from Generate shape',
+ 'set.seedpick':'Seed candidates','set.seedpick_sub':'(not used on the default path — the seed is fixed) 1–10 (default 5). Before the first generation, only the sparse structure of n seed candidates is sampled (~15 s each) and the one with the fewest cells only it fills and least like the majority structure is picked — that seed is used for regeneration and texture (1 = no pick). Empty = the generator\'s value. Not applied with a fixed seed — applies from Generate shape',
  'res.not_yet':'not yet','res.shape_only':'Shape only','res.texture':'Texture','res.review':'Review image (full size)',
  'res.shape_only_msg':'Only the shape is made — check it, then press [Generate texture] on the left to add the texture.',
  'vram':'VRAM peak, this job {own} MiB (whole GPU peak {all} MiB — other programs included)',
@@ -1050,8 +1066,8 @@ ko:{
  'ask.auto':'판정대로','ask.asis':'그대로','ask.left90':'왼쪽 90°','ask.right90':'오른쪽 90°',
  'role.front':'정면','role.side':'측면','role.rear':'후면','role.side_mirror':'대칭 측면','role.top':'평면도','role.off':'(없음)',
  'step.analysis':'형상 분석','step.panels':'판별','step.views':'입력 준비','step.cameras':'카메라','step.witness':'깊이 증인',
- 'step.struct':'구조','step.generate':'1차 생성','step.project':'그림 투영','step.splat':'3DGS 근거','step.integrate':'4단계 통합',
- 'step.regen':'4단계 재생성','step.parts':'부품','step.relations':'관계','step.texture':'텍스처','step.repair':'5단계','step.shape':'6단계',
+ 'step.struct':'구조','step.generate':'뼈대','step.project':'그림 투영','step.splat':'3DGS 근거','step.integrate':'투표(통합)',
+ 'step.regen':'형상 생성','step.parts':'부품','step.relations':'관계','step.texture':'텍스처','step.repair':'5단계','step.shape':'6단계',
  'step.solidify':'닫힌 표면','step.rails':'난간','step.qem':'면 줄이기','step.tubes':'관','step.lines':'가는 선','step.bake':'굽기','step.lod':'LOD','step.sheet':'요약',
  'status.check':'시점 확인 대기','status.queued':'대기','status.running':'실행 중','status.done':'완료','status.failed':'실패','status.cancelled':'취소',
  'part.shape':'형상','part.texture':'텍스처','status.top_wait':'톱뷰 방향 선택 필요',
@@ -1065,14 +1081,14 @@ ko:{
  'sw.mirror':'좌우 대칭','sw.mirror_sub':'6단계가 없을 때 상자 대칭',
  'sw.rails':'곧은 난간','sw.rails_sub':'선박용','sw.lod2':'LOD2 만들기','sw.lod2_sub':'8 %, 1024 텍스처',
  'sw.sam3_batch':'SAM 3 묶음 질의','sw.sam3_batch_sub':'2개씩 (끄면 1개씩, 조금 느림)',
- 'sw.proj':'그림 투영 보정','sw.proj_sub':'정사영 도면이 분명하면 1차 형상 깊이로 20° 리그에 맞춰 다시 그림 (끄면 판정만)',
+ 'sw.proj':'그림 투영 보정','sw.proj_sub':'(기본 경로에서는 쓰지 않음) 정사영 도면이 분명하면 1차 형상 깊이로 20° 리그에 맞춰 다시 그림 (끄면 판정만)',
  'sw.hf_online':'모델 내려받기 허용','sw.hf_online_sub':'새 PC 첫 실행',
  'sw.tex_repaint':'텍스처: 팔레트 다시 칠하기',
  'sw.tex_repaint_sub':'기본 끔 — 그림 투영 위에 시트의 색 팔레트로 면 묶음마다 다시 칠함. 배경 번짐·얼룩진 면은 깔끔해지고, 긁힘·결이 있는 표면(쇠공·돌)은 얼룩이 짐',
  'set.rough':'재질 거칠기','set.rough_sub':'0(거울)~1(무광). 비우면 생성기 값. 표면 전체에 한 값 — 바꾼 뒤 텍스처 생성을 다시 누르면 적용',
  'set.metal':'금속성 강도','set.metal_sub':'0(비금속)~1. 비우면 기본(0.8). 금속으로 판정된 곳에만 곱함 — 바꾼 뒤 [텍스처 생성]',
  'set.lods':'LOD 면 수','set.lods_sub':'LOD0부터 쉼표로: full(원본 그대로)·면 수(100000)·원본 대비 비율(35%). 예) 게임 100000,30000,5000 / 모바일 20000,5000,1500. 비우면 full,35%. 단계마다 감축 뒤 무결성 검사·교차 정리 — 바꾼 뒤 [텍스처 생성]',
- 'set.seedpick':'시드 후보 수','set.seedpick_sub':'1~10 (기본 5). 1차 생성 전에 시드 후보 n개의 뼈대 구조만 빠르게 뽑아(후보당 약 15초), 혼자만 채운 칸이 적고 다수 구조와 덜 닮은 것을 고름 — 고른 시드로 재생성·텍스처까지 (1 = 고르지 않음). 비우면 생성기 값. 시드 고정을 켜면 적용 안 됨 — 형상 생성부터 적용',
+ 'set.seedpick':'시드 후보 수','set.seedpick_sub':'(기본 경로에서는 쓰지 않음 — 시드 고정) 1~10 (기본 5). 1차 생성 전에 시드 후보 n개의 뼈대 구조만 빠르게 뽑아(후보당 약 15초), 혼자만 채운 칸이 적고 다수 구조와 덜 닮은 것을 고름 — 고른 시드로 재생성·텍스처까지 (1 = 고르지 않음). 비우면 생성기 값. 시드 고정을 켜면 적용 안 됨 — 형상 생성부터 적용',
  'res.not_yet':'아직 없음','res.shape_only':'형상만','res.texture':'텍스처','res.review':'검토 그림 크게',
  'res.shape_only_msg':'형상만 만들어진 상태입니다 — 확인한 뒤 왼쪽의 [텍스처 생성]을 누르면 텍스처가 입혀집니다.',
  'vram':'VRAM 작업 몫 최대 {own} MiB (GPU 전체 최대 {all} MiB — 다른 프로그램 사용량 포함)',
