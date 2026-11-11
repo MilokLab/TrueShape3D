@@ -287,6 +287,17 @@ def seen_by_views(g, es, see, lo, h, views_dir):
     dev = 'cuda'
     P = torch.tensor(idx, dtype=torch.float32, device=dev) * h + torch.tensor(lo, dtype=torch.float32, device=dev)
     W = torch.stack([P[:, 0], -P[:, 2], P[:, 1]], 1)
+    Wm = None
+    if os.environ.get('SOLID_SEEN_MIRROR', '0') == '1':
+        # (11-12 test) one side view only: the side it looks at keeps its wheel arches open, the other side — seen by
+        # no drawing — had them filled (wheels stuck to the body). A point also counts as seen when its mirror image
+        # across the object's mid-plane is
+        occ_x = np.nonzero(g.any(axis=(1, 2)))[0]
+        cx = lo[0] + (occ_x.min() + occ_x.max()) / 2 * h
+        Pm = P.clone()
+        Pm[:, 0] = 2 * cx - Pm[:, 0]
+        Wm = torch.stack([Pm[:, 0], -Pm[:, 2], Pm[:, 1]], 1)
+        del Pm
     del P
     f_ = 1.0 / np.tan(fov / 2)
     # the occluder is the solid grid itself (its slab and closing), not the generator's mesh: the mesh's small gaps let
@@ -311,19 +322,20 @@ def seen_by_views(g, es, see, lo, h, views_dir):
                 dep_t.scatter_reduce_(0, (vv * S + uu)[ok_], zs[ok_], 'amin')
         dep_t = dep_t.reshape(S, S)
         del cs, zs, us, vs
-        for a in range(0, len(idx), 1 << 22):
-            c = W[a:a + (1 << 22)] @ w2c[:3, :3].T + w2c[:3, 3]
-            z = -c[:, 2]
-            u = ((f_ * c[:, 0] / z + 1) / 2 * S).floor().long()
-            v = ((1 - f_ * c[:, 1] / z) / 2 * S).floor().long()
-            ok = (z > 0) & (u >= 0) & (u < S) & (v >= 0) & (v < S)
-            d_s = dep_t[v.clamp(0, S - 1), u.clamp(0, S - 1)]
-            s_v[a:a + (1 << 22)] = ok & (z < d_s - 2 * h)
+        for WW in ([W] if Wm is None else [W, Wm]):
+            for a in range(0, len(idx), 1 << 22):
+                c = WW[a:a + (1 << 22)] @ w2c[:3, :3].T + w2c[:3, 3]
+                z = -c[:, 2]
+                u = ((f_ * c[:, 0] / z + 1) / 2 * S).floor().long()
+                v = ((1 - f_ * c[:, 1] / z) / 2 * S).floor().long()
+                ok = (z > 0) & (u >= 0) & (u < S) & (v >= 0) & (v < S)
+                d_s = dep_t[v.clamp(0, S - 1), u.clamp(0, S - 1)]
+                s_v[a:a + (1 << 22)] |= ok & (z < d_s - 2 * h)
         s_np = s_v.cpu().numpy()
         per[name] = int(s_np.sum())
         seen |= s_np
         del dep_t, s_v, w2c
-    del W, Ws
+    del W, Ws, Wm
     torch.cuda.empty_cache()
     out = np.zeros(g.shape, bool)
     out[tuple(idx[seen].T)] = True
@@ -384,7 +396,15 @@ def dual_contour(inside, dist, lo, h, th, bvh, lv=None):
     cells = dims - 1
     cid = lambda i, j, k: (i * cells[1] + j) * cells[2] + k
     P, N, C = [], [], []                        # crossings, normals, their four cells; and the quads
-    quads, flip = [], []
+    quads, flip, FREE = [], [], []
+    # (11-12 test, SOLID_DC_FREE=σ voxels; 0 = off) an edge both of whose ends lie farther than SOLID_DC_FREE_AT voxels
+    # from the generator's surface crosses a boundary the filling made (the escape fill's: a pickup's wheel arches),
+    # with no generator plane near it — its nearest one is some other surface, its normal points anywhere, the QEF's
+    # vertices came out as a coarse jagged stair. There the crossing and its normal come from the filled grid itself,
+    # blurred over σ voxels (its 0.5 level), a smooth boundary; edges near the generator are as before
+    fs = float(os.environ.get('SOLID_DC_FREE', '0'))
+    far_at = (max(lv or th, th) + float(os.environ.get('SOLID_DC_FREE_AT', '1.0'))) * h
+    S = ndimage.gaussian_filter(inside.astype(np.float32), fs) if fs > 0 else None
     for ax in range(3):
         a = [slice(None)] * 3
         b = [slice(None)] * 3
@@ -404,6 +424,14 @@ def dual_contour(inside, dist, lo, h, th, bvh, lv=None):
         t = np.where(dout > din + 1e-12, ((lv or th) * h - din) / np.maximum(dout - din, 1e-12), 0.5)
         t = np.clip(t, 0.0, 1.0)
         t = np.where(in0, t, 1.0 - t)           # from the lower end
+        free = np.zeros(len(idx), bool)
+        if S is not None:
+            free = np.minimum(d0, d1) > far_at
+            s0 = S[idx[:, 0], idx[:, 1], idx[:, 2]].astype(np.float64)
+            s1 = S[hi[:, 0], hi[:, 1], hi[:, 2]].astype(np.float64)
+            ts = np.where(np.abs(s0 - s1) > 1e-6, (s0 - 0.5) / np.where(np.abs(s0 - s1) > 1e-6, s0 - s1, 1.0), 0.5)
+            t = np.where(free, np.clip(ts, 0.0, 1.0), t)
+        FREE.append(free)
         p = lo + (idx + t[:, None] * np.eye(3)[ax]) * h
         P.append(p)
         cs = []
@@ -432,6 +460,19 @@ def dual_contour(inside, dist, lo, h, th, bvh, lv=None):
     # grid lies off it by the linear guess — a stair of its own); where no normal, the interpolated crossing
     Pd = torch.tensor(P, dtype=torch.float64, device='cuda')
     Pd = torch.where((Nn[:, 0] > 1e-9)[:, None], Q.double() + th * h * Nv, Pd)
+    FREE = np.concatenate(FREE)
+    DC_HELD['free_edges'] = int(FREE.sum())
+    if FREE.any():
+        # the free crossings: on the blurred grid's 0.5 level, facing down its gradient (trilinear, central differences)
+        g = (P[FREE] - lo) / h
+        e = np.eye(3)
+        grad = np.stack([ndimage.map_coordinates(S, (g + 0.5 * e[k]).T, order=1, mode='nearest')
+                         - ndimage.map_coordinates(S, (g - 0.5 * e[k]).T, order=1, mode='nearest') for k in range(3)], 1)
+        nrm = np.linalg.norm(grad, axis=1, keepdims=True)
+        nf = np.where(nrm > 1e-6, -grad / np.maximum(nrm, 1e-12), 0.0)
+        fi_ = torch.tensor(np.nonzero(FREE)[0], device='cuda')
+        Nv[fi_] = torch.tensor(nf, dtype=torch.float64, device='cuda')
+        Pd[fi_] = torch.tensor(P[FREE], dtype=torch.float64, device='cuda')
     # the QEF per cell: A = Σ n nᵀ, b = Σ n (n · p), m = Σ p
     ucell, inv = torch.unique(torch.tensor(C.reshape(-1), device='cuda'), return_inverse=True)
     inv = inv.reshape(-1, 4)
@@ -558,6 +599,10 @@ def main():
         src_i = np.clip(np.round(2 * cxi - np.arange(n[0])).astype(int), 0, n[0] - 1)
         lower = np.arange(n[0]) < cxi
         dist[lower] = dist[src_i[lower]]
+        # (11-12 note) the planes and normals dual contouring reads come from the generator's own surface, not from this
+        # mirror image: with MIRROR=1 the −X side's shape and planes disagree and it comes out rough all over (a test on
+        # the pickup; planes from the mirror image cleaned it). The pipeline runs solidify with MIRROR=0 (make_asset's
+        # mirror(): 0 whenever mesh_in is set — every run since 11-02), so it does not arise there
     solid = dist < th * h
     filled = ndimage.binary_fill_holes(solid)
     t2 = time.time()
