@@ -8,14 +8,14 @@
 | 순서 | 내용 | 시간·용량(대략) |
 |---|---|---|
 | 확인 | x86_64, NVIDIA 드라이버, GPU 연산 능력 8.0 이상, git, g++, Python 3.10(venv), 빈 공간 | — |
-| 외부 소스 | Pixal3D, TRELLIS.2(o-voxel), CuMesh, FlexGEMM, TripoSplat을 검증한 커밋 하나만(이력 없이, `--depth 1`) `runtime/src/`에 받기 | 수 분 |
+| 외부 소스 | Pixal3D, TRELLIS.2(o-voxel), CuMesh, FlexGEMM을 검증한 커밋 하나만(이력 없이, `--depth 1`) `runtime/src/`에 받기 | 수 분 |
 | CUDA 툴킷 | 시스템에 CUDA 12.4가 없으면 NVIDIA 툴킷을 root 없이 `runtime/cuda-12.4`에 설치(빌드 전용, 끝나면 지움) | 4.3 GB 다운로드 |
 | `envs/main` | 생성기 본체 환경. 고정 목록(`setup/requirements-main.txt`)을 그대로 설치 | 8.7 GB |
 | CUDA 확장 | CuMesh, FlexGEMM, o-voxel을 이 GPU의 연산 능력에 맞춰 빌드 | 20~60분 |
 | `envs/geo` | VGGT-1B-Commercial, MapAnything | 5.9 GB |
 | `envs/mono` | Depth Anything 3, MoGe-2 (FlexGEMM 한 벌을 소스에서 빌드) | 6.3 GB |
 | OpenGL | 시스템에 `libOpenGL.so.0`이 없을 때만 root 없이 `runtime/syslib`에 풀기 | 수 MB |
-| 가중치 | `setup/download_weights.py` — 아래 표 | 약 26 GB |
+| 가중치 | `setup/download_weights.py` — 아래 표 | 약 22 GB |
 
 환경을 세 개로 나눈 것은 각 모델이 요구하는 패키지 버전이 서로 부딪치기 때문입니다. 세 환경 모두 PyTorch 2.6.0 + CUDA
 12.4, Python 3.10입니다. 고정 목록은 검증한 환경을 `pip freeze`한 것이고, 설치는 의존성 해석 없이(`--no-deps`) 목록
@@ -38,7 +38,6 @@
 | DA3-BASE | `runtime/weights/native/depth-anything--DA3-BASE` | 0.25 GB | — |
 | MoGe-2 | `runtime/weights/native/Ruicheng--moge-2-vitl-normal` | 0.6 GB | — |
 | NAF, DINOv2 | torch 허브 캐시 | 1.2 GB | — |
-| TripoSplat (4단계 근거) | `runtime/src/TripoSplat/ckpts` | 3.6 GB | — |
 
 SAM 3, VGGT, MapAnything, DA3, MoGe-2는 Hugging Face 캐시(기본 `~/.cache/huggingface`, 다른 디스크면 설치와 실행 모두에서
 `HF_HOME`)로 받은 뒤, DINOv3와 함께 fp16 사본으로 바꿔 `runtime/weights/native/`에 두고 fp32 원본은 지웁니다
@@ -126,9 +125,7 @@ Hugging Face의 DINOv3는 Meta가 직접 승인합니다. 승인이 오지 않�
 | 배경 제거 | RMBG-2.0 | BiRefNet | RMBG-2.0은 비상업 라이선스 |
 | 래스터라이저 | nvdiffrast | `image_to_3d/raster.py`(순수 PyTorch) | nvdiffrast는 비상업 라이선스 |
 
-## TripoSplat (4단계 근거, 10-26)
+## TripoSplat (11-16 삭제)
 
-파이프라인은 TripoSplat 공식 코드와 가중치(`ckpts/`, Hugging Face `VAST-AI/TripoSplat`, MIT)를
-`runtime/src/TripoSplat`에 둡니다(다른 곳이면 `I3D_TRIPOSPLAT`). `install.sh`가 코드를 고정 커밋으로, `download_weights.py`가
-가중치(3.6 GB)를 고정 리비전으로 받습니다. 별도 환경 없이 main 환경에서 돕니다. 실행 조건: 가우시안 262,144개, 40스텝,
-시점당 약 82 s, VRAM 최대 약 5.6 GB.
+10-26부터 4단계 근거로 쓰던 TripoSplat(시점별 3DGS)은 11-16에 파이프라인에서 뺐습니다. 투표와 닫기의 구멍 메우기는
+깊이 증인이 맡습니다(`evidence/ballot_roles.py`). 이전 설치에 남은 `runtime/src/TripoSplat`(가중치 3.6 GB 포함)은 지워도 됩니다.

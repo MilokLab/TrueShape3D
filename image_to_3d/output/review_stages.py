@@ -53,8 +53,10 @@ def main():
     except (OSError, ValueError):
         vf = False
     if vf:
-        # (11-11, the default path) one generation on the voted skeleton: no separate first shape to show
-        rows_ = (('g2/raw.pt', '형상 생성\n(투표 뼈대)'), ('s5d/shape.pt', '5단계\n디테일'), ('s6/shape.pt', '6단계\n검사·정렬'))
+        # (11-13, the default path) the shape on the skeleton as it is, then again on the voted skeleton (only when
+        # the ballot changed it)
+        rows_ = (('s1/raw.pt', '1차 형상\n(뼈대 그대로)'), ('g2/raw.pt', '형상 재생성\n(투표 반영)'), ('s5d/shape.pt', '5단계\n디테일'),
+                 ('s6/shape.pt', '6단계\n검사·정렬'))
     for rel_, lab_ in rows_:
         pth = os.path.join(run, rel_)
         if not os.path.exists(pth):

@@ -44,12 +44,13 @@ from scipy.sparse.csgraph import connected_components
 from skimage import measure
 
 
-def see_through_patches(V, F, views_dir, splat_dir):
+def see_through_patches(V, F, views_dir, depth_dir):
     """(10-29 user: a car's trunk garnish and the shuttle's flanks came out with holes the drawings do not have — steep,
     reflective places the generator's decoder left open while its 32³ structure held them, so stage 4's per-cell
     integration never saw them) per drawn view, the pixels its picture calls the object (eroded 3 px) where our shape
-    lets the ray through to the background, of at least SOLID_PATCH_MIN (20) px: the view's 3DGS face patch there
-    (splat.py; its depth fitted to ours by a plane, as integrate.py does) made a small mesh — each 2×2 block of such
+    lets the ray through to the background, of at least SOLID_PATCH_MIN (20) px: the depth the witnesses agree on there
+    (depth_dir: ballot_roles.consensus_evidence on this shape, 11-16 — a TripoSplat 3DGS face patch per view before;
+    fitted to ours once more by a plane) made a small mesh — each 2×2 block of such
     pixels two triangles — added to the shape before the closing, which then makes it one surface with the rest.
     Two rules keep it a skin's patch (10-29, the crane): a hole's pixels only within its rim's depths ± the tolerance,
     and no block across a depth jump of over SOLID_PATCH_STEP pixel widths.
@@ -79,7 +80,7 @@ def see_through_patches(V, F, views_dir, splat_dir):
         seen[g] = ndimage.binary_dilation(pmg | (tri_g >= 0), iterations=1)
     PV, PF, rec, base = [], [], {}, 0
     for f in real:
-        ev = os.path.join(splat_dir, f[:-4] + '_evidence.npz')
+        ev = os.path.join(depth_dir, f[:-4] + '_evidence.npz')
         if not os.path.exists(ev):
             continue
         e = np.load(ev)
@@ -570,13 +571,13 @@ def main():
         m = trimesh.load(src, process=False)
     V = np.asarray(m.vertices, np.float64)
     Fm = np.asarray(m.faces)
-    if os.environ.get('SOLID_PATCH_VIEWS') and os.environ.get('SOLID_PATCH_SPLAT'):
-        pv, pf, prec = see_through_patches(V, Fm, os.environ['SOLID_PATCH_VIEWS'], os.environ['SOLID_PATCH_SPLAT'])
+    if os.environ.get('SOLID_PATCH_VIEWS') and os.environ.get('SOLID_PATCH_DEPTH'):
+        pv, pf, prec = see_through_patches(V, Fm, os.environ['SOLID_PATCH_VIEWS'], os.environ['SOLID_PATCH_DEPTH'])
         if len(pf):
             Fm = np.concatenate([Fm, pf + len(V)])
             V = np.concatenate([V, pv])
             m = trimesh.Trimesh(V, Fm, process=False)
-        print(f'[solidify] see-through holes patched from the views\' 3DGS: {prec}', flush=True)
+        print(f'[solidify] see-through holes patched at the witnesses\' consensus depth: {prec}', flush=True)
     h = 1.0 / R
     vlo, vhi = V.min(0), V.max(0)
     lo = vlo - 3 * h

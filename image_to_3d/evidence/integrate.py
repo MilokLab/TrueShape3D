@@ -3,30 +3,24 @@
 decides, and its two outputs are the generator's existing ways in: the sparse structure (SS_COORDS) and per-view weights
 per place (FUSE_PARTS format) for the regeneration.
 
-Evidence per 32³ cell is one of three: present, absent, no information. A provider speaks only where it observed:
-  3DGS face patch (per view: TripoSplat's surface facing that view's camera, splat.py) — present where its surface is,
-      absent along the ray in front of it (the view saw through), nothing behind it
-  depth witnesses (per view: VGGT-1B-Commercial — depth only, never its camera — MapAnything, DA3, MoGe-2) —
-      the same, each fitted to the first shape by scale and shift
-  struct_stage structures (bands, plates, contacts the drawings place, with STRUCT_CAM) — present, only for a structure
-      the first shape largely lacks (under half its cells reached): its box is too coarse to say more
-All of one view come from one picture: within a view the strongest word counts, never a sum. Across views and the
-structure stage (separate pictures):
-  present  P = 1 − Π(1 − p_g) over the groups that say present — more evidence can only raise it, never lower it
-  absent   the number of views that saw the cell empty (with nothing of the same view saying present there)
-Decision, once:
-  add      not in the first shape, P ≥ EV_ADD and no view saw it empty — nor on any view's picture background (a
-           background pixel hides nothing) — touching the shape or a piece of 3 cells or more
-  remove   in the first shape, seen empty by EV_REM_VIEWS (2) views or more and P = 0 and no view agreeing it is there
-  else     unchanged — present and absent both is a conflict, left to the generator (recorded)
+Evidence per 32³ cell is one of three: present, absent, no information. The providers are the depth witnesses, per
+view (MoGe-2, MapAnything, DA3; VGGT-1B-Commercial — depth only, never its camera — as the check on MoGe-2), each
+fitted to the first shape by scale and shift: present where its surface is and ours is not, absent along the ray in
+front of it (the view saw through), nothing behind it. The ballot itself — who votes on what with how many ballots,
+and the rule — is evidence/ballot_roles.py (11-16 user: the 3DGS face patches that voted here from 10-26 are gone;
+the witnesses' ballots by role took their place).
+Decision, once (ballot_roles.decide):
+  add      not in the first shape: a view says present, none empty, on every view's object (a picture's background
+           hides nothing), touching the shape or a piece of 3 cells or more
+  remove   in the first shape: two views or more say empty, and no ballot of any view says present or agree
+  else     unchanged — unknown stays as it is
 Weights: an added cell outside a view's outline gets EV_UNSEEN_W (0.2) from that view — not seen there, not absence.
-Weights per provider: 3DGS = its view's confidence (TripoSplat's silhouette fit and the depth fit's share),
-witnesses = EV_WIT_W (0.5) × their depth fit's share, structures = EV_STRUCT_W (0.4).
+The structure stage's structures (bands, plates, contacts the drawings place) do not vote (10-26: a structure's box is
+too coarse — voting with them swelled the shape); those the first shape largely lacks are recorded as a check.
 
 → <out>/structure.npz (coords32 [, coords64]), fuse.npz, integrate.json, evidence.png
-usage: python -m image_to_3d.evidence.integrate <views dir> <splat dir> <witness dir> <raw.pt> <out dir> [s_fuse.npz]
+usage: python -m image_to_3d.evidence.integrate <views dir> <witness dir> <raw.pt> <out dir> [s_fuse.npz]
 """
-import glob
 import json
 import math
 import os
@@ -43,19 +37,10 @@ from image_to_3d.repair import zoom_check as ZC
 S = 512
 EV_TOL = float(os.environ.get('EV_TOL', '0.03'))
 MIN_PX = int(os.environ.get('EV_MIN_PX', '20'))     # ≈ 10 % of a 32³ cell's footprint at 512² (≈ 15 × 15 px): a 1–2 px outline difference says nothing about a cell
-T_ADD = float(os.environ.get('EV_ADD', '0.6'))
-REM_VIEWS = int(os.environ.get('EV_REM_VIEWS', '2'))
-EMPTY_MIN = float(os.environ.get('EV_EMPTY_MIN', '0.5'))     # a view's word "empty" counts from this strength on
 W_UNSEEN = float(os.environ.get('EV_UNSEEN_W', '0.2'))
-W_WIT = float(os.environ.get('EV_WIT_W', '0.5'))
-# (10-26) 0: the structure stage's cells are the structure's whole box (a glider's band: 2 046 of 32³) — voting with them
-# swelled the shape (+60 cells); its "structures the first shape lacks" are recorded as a check, not counted
-W_STRUCT = float(os.environ.get('EV_STRUCT_W', '0'))
-EV_THIN = float(os.environ.get('EV_THIN', '3'))
-SIL_TOL = int(os.environ.get('EV_SIL_TOL', '6'))      # px at 512: another view's outline widened before its background says empty      # px at 512 from the edge: 'should be there' needs ≥ 6 px wide
+EV_THIN = float(os.environ.get('EV_THIN', '3'))       # px at 512 from the edge: 'should be there' and 'seen through' need ≥ 6 px wide
+SIL_TOL = int(os.environ.get('EV_SIL_TOL', '6'))      # px at 512: another view's outline widened before its background says empty
 G = 32
-WITNESSES = ('mapanything', 'da3', 'moge2')
-ONLY = []                       # (every provider speaks)
 
 
 def fit_plane(r, xy, tol, rng):
@@ -121,21 +106,6 @@ def shade(dep, valid):
     return np.where(valid[..., None], (np.clip(n @ L, 0, 1) * 0.8 + 0.2)[..., None].repeat(3, -1) * 255, 255).astype(np.uint8)
 
 
-
-
-def witness_depths(wdir, f):
-    """Each witness's depth of view f at S² (None where it has none): VGGT (single view, its points' z) and the others."""
-    out = {}
-    gp = os.path.join(wdir, 'single', f[:-4] + '_geo.npz')
-    if os.path.exists(gp):
-        out['vggt'] = np.load(gp)['pts'][0][..., 2]
-    for m in WITNESSES:
-        p = os.path.join(wdir, 'w_' + m, f[:-4] + '.npz')
-        if os.path.exists(p):
-            out[m] = np.load(p)['depth']
-    return {k: np.asarray(Image.fromarray(v.astype(np.float32)).resize((S, S), Image.NEAREST), np.float64) for k, v in out.items()}
-
-
 def votes(d_src, valid, dep, mv, pm, c2w, fov, tol):
     """One provider's surface d_src (generator units, on our rays) against the first shape's dep: per-cell counts of
     present (its surface where the shape has none or lies behind), agree, and seen-empty (the shape in front of it)."""
@@ -146,9 +116,8 @@ def votes(d_src, valid, dep, mv, pm, c2w, fov, tol):
     # the biplane's thin rods after stage 4)
     thick = ndimage.distance_transform_edt(inside) >= EV_THIN
     should = inside & thick & (~mv | (dep > d_src + tol))
-    # (11-01) and "seen through" likewise only where the opening is wider than a line: the 3DGS face patch is speckled
-    # with pinholes onto the splats' far side (the wrecking ball: 9 105 px of the front, its depth 0.24 behind ours at
-    # the median) — scattered over a cell's footprint they passed MIN_PX and removed the ball's skin cells
+    # (11-01) and "seen through" likewise only where the opening is wider than a line: pinholes scattered over a
+    # cell's footprint passed MIN_PX and removed skin cells (the wrecking ball, under the 3DGS face patch of then)
     empty = inside & mv & (dep < d_src - tol)
     core = ndimage.distance_transform_edt(empty) >= EV_THIN
     empty &= ndimage.distance_transform_edt(~core) < EV_THIN
@@ -174,8 +143,9 @@ def votes(d_src, valid, dep, mv, pm, c2w, fov, tol):
 
 
 def main():
-    vdir, sdir, wdir, raw_pt, out = sys.argv[1:6]
-    sfuse = sys.argv[6] if len(sys.argv) > 6 else None
+    vdir, wdir, raw_pt, out = sys.argv[1:5]
+    sfuse = sys.argv[5] if len(sys.argv) > 5 else None
+    from image_to_3d.evidence import ballot_roles as BR
     os.makedirs(out, exist_ok=True)
     meta = json.load(open(os.path.join(vdir, 'transforms.json')))
     frames = {f['file_path']: f for f in meta['frames']}
@@ -189,112 +159,54 @@ def main():
     else:
         occ[tuple((np.asarray(raw['structure64']).astype(int) // 2).T)] = True
     tol = EV_TOL * float((V.max(0) - V.min(0)).max())
-    rng = np.random.default_rng(0)
-    groups_present = []                      # per group (a view, or the structure stage): its present strength per cell
-    empty_views = np.zeros((G, G, G), int)
-    agree_any = np.zeros((G, G, G), bool)
+    views = {}                               # per view: camera, our depth, our mask, its picture's
     rec = dict(tolerance=round(tol, 4), views={})
     rows = []
+    # every picture's outline holds an added cell (widened by SIL_TOL px at 512 for the cameras' error): a view's
+    # picture background is seen empty too — nothing hides a background pixel
+    idx = np.argwhere(np.ones((G, G, G), bool))
+    insil = np.ones(len(idx), bool)
     for f in real:
         pic = np.asarray(Image.open(os.path.join(vdir, f)).convert('RGBA'))
         pm = np.asarray(Image.fromarray(pic[..., 3]).resize((S, S), Image.NEAREST)) > 127
         c2w = np.array(frames[f]['transform_matrix'])
         tri, dep, _ = ZC.render(V, F, c2w, fov, S)
         mv = tri >= 0
-        pres_g, empty_g, agree_g = np.zeros((G, G, G)), np.zeros((G, G, G)), np.zeros((G, G, G), bool)
+        views[f] = (c2w, dep, mv, pm)
+        rows.append((f, pic, dep, mv, c2w))
+        uv = project_cells(idx, c2w, fov).astype(int)
+        ok_ = (uv[:, 0] >= 0) & (uv[:, 0] < S) & (uv[:, 1] >= 0) & (uv[:, 1] < S)
+        on = np.zeros(len(idx), bool)
+        on[ok_] = ndimage.binary_dilation(pm, iterations=SIL_TOL)[uv[ok_, 1], uv[ok_, 0]]
+        insil &= on
+        # (a record: each witness's original run, the share of its depth within the tolerance of the first shape's)
         vr = {}
-        maps3 = None
-        # 3DGS face patch (splat.py): its scale is the picture's; shift and tilt fitted
-        ev = os.path.join(sdir, f[:-4] + '_evidence.npz')
-        if os.path.exists(ev) and (not ONLY or '3dgs' in ONLY):
-            e = np.load(ev)
-            zg, valid = e['depth'].astype(np.float64), e['valid']
-            info = json.load(open(os.path.join(sdir, f[:-4] + '.json')))
-            both = valid & mv & pm
-            if both.sum() >= 200:
-                yy, xx = np.nonzero(valid)
-                by, bx = np.nonzero(both)
-                p, inl = fit_plane(dep[both] - zg[both], np.stack([bx / S - 0.5, by / S - 0.5], 1), tol, rng)
-                za = np.full((S, S), np.inf)
-                za[valid] = zg[valid] + p[0] + p[1] * (xx / S - 0.5) + p[2] * (yy / S - 0.5)
-                w = float(np.clip((info['iou'] - 0.6) / 0.3, 0, 1) * inl)
-                v_ = votes(za, valid, dep, mv, pm, c2w, fov, tol)
-                pres_g = np.maximum(pres_g, w * v_['present'])
-                empty_g = np.maximum(empty_g, w * v_['empty'])
-                agree_g |= v_['agree']
-                vr['3dgs'] = dict(weight=round(w, 3), silhouette=info['iou'], fit_share=round(inl, 3), el=info['el'], pixels=v_['pixels'])
-                maps3 = (zg, valid, v_['maps'], w)
-        # depth witnesses (depth only): scale and shift fitted to the first shape
-        for m, dw in witness_depths(wdir, f).items():
-            if ONLY and m not in ONLY:
-                continue
-            ok = np.isfinite(dw) & (dw > 0) & mv & pm
-            if ok.sum() < 200:
-                continue
-            s_, t_ = fit_affine(dw[ok], dep[ok], tol, rng)
-            da = s_ * dw + t_
-            inl = float((np.abs(da[ok] - dep[ok]) < tol).mean())
-            w = W_WIT * inl
-            v_ = votes(da, np.isfinite(dw) & (dw > 0), dep, mv, pm, c2w, fov, tol)
-            pres_g = np.maximum(pres_g, w * v_['present'])
-            empty_g = np.maximum(empty_g, w * v_['empty'])
-            agree_g |= v_['agree']
-            vr[m] = dict(weight=round(w, 3), fit_share=round(inl, 3), pixels=v_['pixels'])
-        # one view = one picture: its own present cancels its own empty
-        empty_g[pres_g > 0] = 0
-        groups_present.append(pres_g)
-        empty_views += (empty_g >= EMPTY_MIN).astype(int)
-        agree_any |= agree_g
+        for m in ('vggt', 'mapanything', 'da3', 'moge2'):
+            da = BR.fitted(wdir, m, 'orig', f, dep, mv & pm, tol, S)
+            if da is not None:
+                ok = np.isfinite(da) & mv & pm
+                vr[m] = dict(fit_share=round(float((np.abs(da[ok] - dep[ok]) < tol).mean()), 3))
         rec['views'][f] = vr
-        rows.append((f, pic, dep, mv, maps3, c2w))
-        print(f'[integrate] {f}: ' + ', '.join(f'{k} w {v["weight"]}' for k, v in vr.items()), flush=True)
-    # the structure stage's structures (bands, plates, contacts the drawings place): present
+        print(f'[integrate] {f}: depth fit share ' + ', '.join(f'{k} {v["fit_share"]}' for k, v in vr.items()), flush=True)
+    # the structure stage's structures (bands, plates, contacts the drawings place): a check, not a vote
     if sfuse and os.path.exists(sfuse):
-        # (a check, stage 4: a structure's box is coarse — only a structure the first shape largely lacks speaks)
         z = np.load(sfuse)
         c = np.clip(z['cells64'].astype(int) // 2, 0, G - 1)
         near = ndimage.binary_dilation(occ, structure=np.ones((3, 3, 3)))
-        sg = np.zeros((G, G, G))
         lacking = []
         for pid in np.unique(z['part']):
             cc = np.unique(c[z['part'] == pid], axis=0)
             kept = float(near[tuple(cc.T)].mean())
-            if kept < 0.5 and W_STRUCT > 0:
-                sg[tuple(cc.T)] = W_STRUCT
             if kept < 0.5:
                 lacking.append(dict(structure=int(pid), kept=round(kept, 3), cells=len(cc)))
-        groups_present.append(sg)
-        rec['structures'] = dict(lacking=lacking, weight=W_STRUCT)
-    P = 1 - np.prod([1 - g for g in groups_present], axis=0) if groups_present else np.zeros((G, G, G))
-    # a view's picture background is seen empty too — nothing hides a background pixel (10-26: the side's 3DGS laid
-    # cells beyond the wing tips, where the front picture shows background): a cell to add must fall on every other
-    # view's object (its outline widened by SIL_TOL px at 512 for the cameras' error)
-    cand = np.argwhere(~occ & (P >= T_ADD) & (empty_views == 0))
-    sil_empty = np.zeros((G, G, G), bool)
-    for f in real:
-        al = np.asarray(Image.open(os.path.join(vdir, f)).convert('RGBA'))[..., 3]
-        pm_ = ndimage.binary_dilation(np.asarray(Image.fromarray(al).resize((S, S), Image.NEAREST)) > 127, iterations=SIL_TOL)
-        if len(cand):
-            uv = project_cells(cand, np.array(frames[f]['transform_matrix']), fov).astype(int)
-            ok_ = (uv[:, 0] >= 0) & (uv[:, 0] < S) & (uv[:, 1] >= 0) & (uv[:, 1] < S)
-            on = np.zeros(len(cand), bool)
-            on[ok_] = pm_[uv[ok_, 1], uv[ok_, 0]]
-            sil_empty[tuple(cand[~on].T)] = True
-    rec['add_on_background'] = int(sil_empty.sum())
+        rec['structures'] = dict(lacking=lacking)
     # the decision, once
-    add = ~occ & (P >= T_ADD) & (empty_views == 0) & ~sil_empty
-    lab, n = ndimage.label(add, structure=np.ones((3, 3, 3)))
-    touch = ndimage.binary_dilation(occ, structure=np.ones((3, 3, 3)))
-    keep = [i for i in range(1, n + 1) if (lab == i).sum() >= 3 or (touch & (lab == i)).any()]
-    add = np.isin(lab, keep)
-    remove = occ & (empty_views >= REM_VIEWS) & (P == 0) & ~agree_any
-    conflict = (P > 0) & (empty_views > 0)
+    remove, add, rec['ballot'] = BR.decide(views, wdir, occ, insil.reshape((G, G, G)), fov, tol)
     new = (occ | add) & ~remove
-    rec.update(first_pass_cells=int(occ.sum()), added=int(add.sum()), removed=int(remove.sum()), conflicts=int(conflict.sum()),
-               changed=bool(add.any() or remove.any()),
-               rule=dict(add=f'P >= {T_ADD} and no view saw it empty', remove=f'{REM_VIEWS}+ views saw it empty, P = 0, none agree',
-                         combine='within a view the strongest; across views 1 - prod(1 - p)', min_px=MIN_PX,
-                         weights=dict(witness=W_WIT, structures=W_STRUCT, unseen=W_UNSEEN)))
+    rec.update(first_pass_cells=int(occ.sum()), added=int(add.sum()), removed=int(remove.sum()),
+               unknown=rec['ballot']['unknown_cells'], changed=bool(add.any() or remove.any()),
+               rule=dict(add='a view present, none empty, in every outline, touching the shape or 3+ cells',
+                         remove='2+ views empty, no ballot present or agree', min_px=MIN_PX, unseen_weight=W_UNSEEN))
     save = dict(coords32=np.argwhere(new).astype(np.int32))
     if 'structure64' in raw:
         s64 = np.asarray(raw['structure64']).astype(int)
@@ -306,8 +218,7 @@ def main():
     if len(ai):
         seen = np.ones((len(ai), len(real)), np.float32)
         for j, f in enumerate(real):
-            al = np.asarray(Image.open(os.path.join(vdir, f)).convert('RGBA'))[..., 3]
-            pm = ndimage.binary_dilation(np.asarray(Image.fromarray(al).resize((S, S), Image.NEAREST)) > 127, iterations=4)
+            pm = ndimage.binary_dilation(views[f][3], iterations=4)
             uv = project_cells(ai, np.array(frames[f]['transform_matrix']), fov).astype(int)
             ok = (uv[:, 0] >= 0) & (uv[:, 0] < S) & (uv[:, 1] >= 0) & (uv[:, 1] < S)
             ins = np.zeros(len(ai), bool)
@@ -318,40 +229,31 @@ def main():
                             seen=seen, files=np.array(real))
     json.dump(rec, open(os.path.join(out, 'integrate.json'), 'w'), indent=1, ensure_ascii=False)
     print(f'[integrate] decision: {rec["first_pass_cells"]} cells → +{rec["added"]} −{rec["removed"]} '
-          f'({rec["conflicts"]} in conflict, left as they are)', flush=True)
+          f'({rec["unknown"]} unknown, left as they are)', flush=True)
     picture(os.path.join(out, 'evidence.png'), rows, add, remove, fov)
 
 
 def picture(path, rows, add, remove, fov):
     T = 300
     font = label_font(15)
-    canvas = Image.new('RGB', (T * 4, (T + 24) * max(len(rows), 1) + 54), 'white')
+    canvas = Image.new('RGB', (T * 3, (T + 24) * max(len(rows), 1) + 30), 'white')
     d = ImageDraw.Draw(canvas)
-    for i, (f, pic, dep, mv, maps3, c2w) in enumerate(rows):
-        y = i * (T + 24) + 48
+    for i, (f, pic, dep, mv, c2w) in enumerate(rows):
+        y = i * (T + 24) + 24
         shown = np.where(pic[..., 3:] > 127, pic[..., :3], 255).astype(np.uint8)
         canvas.paste(Image.fromarray(shown).resize((T, T)), (0, y))
         base = shade(dep, mv).astype(float)
-        if maps3 is not None:
-            zg, valid, (agree, should, empty), w = maps3
-            canvas.paste(Image.fromarray(shade(np.where(valid, zg, 0), valid)).resize((T, T)), (T, y))
-            ev = base.copy()
-            for m, c in ((agree, (60, 170, 80)), (should, (220, 50, 40)), (empty, (40, 100, 230))):
-                ev[m] = 0.45 * (base[m] if c[0] != 220 else 255) + 0.55 * np.array(c)
-            canvas.paste(Image.fromarray(ev.astype(np.uint8)).resize((T, T)), (2 * T, y))
-            d.text((4, y - 20), f'{f} — 3DGS 가중치 {w:.2f}', fill='black', font=font)
-        else:
-            d.text((4, y - 20), f'{f} — 3DGS 없음', fill='black', font=font)
+        canvas.paste(Image.fromarray(base.astype(np.uint8)).resize((T, T)), (T, y))
         ch = base.copy()
         for idx, c in ((np.argwhere(add), (220, 50, 40)), (np.argwhere(remove), (40, 100, 230))):
             if len(idx):
                 uv = project_cells(idx, c2w, fov).astype(int)
                 for u_, v_ in uv:
                     ch[max(0, v_ - 3):v_ + 4, max(0, u_ - 3):u_ + 4] = c
-        canvas.paste(Image.fromarray(ch.astype(np.uint8)).resize((T, T)), (3 * T, y))
-    d.text((T + 4, 2), '3DGS 면 조각', fill='black', font=font)
-    d.text((2 * T + 4, 2), '1차 형상 위 3DGS 근거: 초록 일치·빨강 있어야 함·파랑 비어 보임', fill='black', font=font)
-    d.text((3 * T + 4, 22), '결정(모든 제공자): 빨강 더함·파랑 뺌', fill='black', font=font)
+        canvas.paste(Image.fromarray(ch.astype(np.uint8)).resize((T, T)), (2 * T, y))
+        d.text((4, y - 20), f, fill='black', font=font)
+    d.text((T + 4, 2), '1차 형상', fill='black', font=font)
+    d.text((2 * T + 4, 2), '결정: 빨강 더함·파랑 뺌', fill='black', font=font)
     canvas.save(path)
 
 

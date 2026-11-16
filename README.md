@@ -7,7 +7,7 @@
 그림 한 장만 넣으면 보이지 않는 면은 생성 모델이 추측합니다.
 
 생성 모델([Pixal3D](https://github.com/TencentARC/Pixal3D)) 앞뒤에 그림을 읽는 단계가 붙어 있습니다. 시트에서 시점별
-그림과 카메라를 찾고, 깊이 증인과 시점별 TripoSplat 3DGS(그 시점을 향한 면 조각만)를 있음·없음·모름의 증거로 모아 한 곳에서만
+그림과 카메라를 찾고, 깊이 증인 네 모델의 시점별 깊이를 있음·없음·모름의 증거로 모아 한 곳에서만
 결정합니다(못 본 시점은 "없음"을 말하지 않음). 그 뒤 원래 그림과 대조해 디테일을 고치고 정렬합니다. 단계 설명은 [docs/OVERVIEW.md](docs/OVERVIEW.md)에 있습니다.
 
 *English summary at the end.*
@@ -19,7 +19,7 @@
 | OS | Linux x86_64, 또는 Windows 10/11의 WSL2 (검증: WSL2 Ubuntu 22.04) |
 | GPU | NVIDIA RTX 30 시리즈 이상, VRAM 8 GB 이상 (검증: RTX 3060 Ti 8 GB). FlashAttention 2 때문에 20 시리즈 이하는 안 됩니다 |
 | RAM | 16 GB 이상 (32 GB 권장). 작업 중 최대 약 11 GB를 씁니다 |
-| 디스크 | 설치 후 약 37 GB(실행 환경 약 10.5 GB + 가중치 약 26 GB — 받은 모델은 fp16 사본으로 바꾸고 원본은 지움, 부분별 실측의 합산 추정), 설치 중 그보다 몇 GB 더, 작업 하나에 1 GB 안팎(끝나면 중간 파일을 지움) |
+| 디스크 | 설치 후 약 33 GB(실행 환경 약 10.5 GB + 가중치 약 22 GB — 받은 모델은 fp16 사본으로 바꾸고 원본은 지움, 부분별 실측의 합산 추정), 설치 중 그보다 몇 GB 더, 작업 하나에 1 GB 안팎(끝나면 중간 파일을 지움) |
 | 프로그램 | git, gcc/g++ 11~13, Python 3.10(venv 포함), [Blender](https://www.blender.org/download/) (5.0에서 검증) |
 | 계정 | Hugging Face 계정. 승인이 필요한 모델 세 개를 받는 데 씁니다(아래 2번) |
 
@@ -46,7 +46,7 @@ cd TrueShape3D
 그다음 [Access Tokens](https://huggingface.co/settings/tokens)에서 **Read** 권한 토큰을 만들어 둡니다. 설치할 때
 환경변수로 넘기거나(`HF_TOKEN=hf_...`), 설치 뒤 `runtime/envs/main/bin/hf auth login`으로 로그인합니다.
 
-**3. 설치 스크립트** — 실행 환경 세 개(PyTorch 등 세 환경이 같은 버전으로 쓰는 패키지는 `envs/shared`에 한 번만), 외부 소스, CUDA 확장 빌드, 가중치를 `runtime/`에 받습니다(합계 약 37 GB).
+**3. 설치 스크립트** — 실행 환경 세 개(PyTorch 등 세 환경이 같은 버전으로 쓰는 패키지는 `envs/shared`에 한 번만), 외부 소스, CUDA 확장 빌드, 가중치를 `runtime/`에 받습니다(합계 약 33 GB).
 네트워크와 CPU에 따라 1~2시간 걸립니다. 중간에 실패하면 다시 실행하세요. 끝난 단계는 건너뜁니다.
 
 ```bash
@@ -87,8 +87,8 @@ runtime/envs/main/bin/python -m image_to_3d.make_asset samples/biplane_4v_v2.png
 
 **실측 (RTX 3060 Ti 8 GB, WSL2, 자동차 4시점 시트, `low`, 텍스처·LOD 포함, 2026-10-27):** 전체 약 33분, VRAM 최대 약
 5.2 GiB(이 프로그램 몫), RAM 최대 약 11 GB, 작업 폴더 1.4 GB. 이 측정 뒤 면 줄이기를 fast-simplification으로 바꿔 그 단계가
-약 10분에서 1분 안팎으로 줄었으므로 전체는 약 24분으로 예상합니다(전체 재측정은 아직). 시간이 가장 많이 드는 곳은
-시점별 3DGS(약 5분)와 깊이 증인(약 2.5분)입니다.
+약 10분에서 1분 안팎으로 줄었으므로 전체는 약 24분으로 예상합니다(전체 재측정은 아직). 11-16에 시점별 3DGS 단계(이 측정에서 약 5분)를 빼고 깊이 증인의 투표로
+바꿨으므로 그만큼 더 줄어듭니다(재측정 전).
 
 ## 구성
 
@@ -102,7 +102,7 @@ runtime/envs/main/bin/python -m image_to_3d.make_asset samples/biplane_4v_v2.png
 | `image_to_3d/views/` | 시트 읽기, 배경 제거(BiRefNet), 시점 그림 준비 |
 | `image_to_3d/camera/` | 카메라 정합, 깊이 증인(VGGT·MapAnything·Depth Anything 3·MoGe-2) |
 | `image_to_3d/structure/` | 시점 사이 구조 대응 |
-| `image_to_3d/evidence/` | 4단계 근거(시점별 TripoSplat 3DGS 면 조각)와 통합 결정 |
+| `image_to_3d/evidence/` | 4단계 통합 결정(깊이 증인의 역할별 투표)과 닫기용 합의 깊이 |
 | `image_to_3d/generation/` | Pixal3D 다중 시점 생성(8 GB용 메모리 절약) |
 | `image_to_3d/parts/`, `repair/` | 부품 나누기·관계, 원본 대조 수리 |
 | `image_to_3d/mesh/`, `blender/`, `output/` | 메시 마감(면 줄이기, Blender 마무리), 텍스처 굽기·검토 그림·형상 분석 |
@@ -132,12 +132,12 @@ A local generator that turns drawings — a turnaround sheet (front, side, rear 
 front view — into a 3D asset whose shape holds up: a textured mesh at real size (metres) with LODs, for games as well as
 3D printing and physics, plus a review picture and a shape analysis that shows how far the metadata a simulation
 computes with (mass properties, the collision boundary) stands from the visible mesh. Around the generative model
-(Pixal3D, multi-view) it reads the drawing: finds the views and their cameras, then gathers evidence — depth witnesses and
-one TripoSplat 3DGS per view, of which only the patch facing that view is kept — as present / absent / unknown, and
+(Pixal3D, multi-view) it reads the drawing: finds the views and their cameras, then gathers evidence — the per-view depths of four
+depth witnesses, each voting in its role — as present / absent / unknown, and
 decides in one place only (a view that did not see a spot never says it is absent). Then detail fixes and alignment
 against the drawing. The web page is in Korean.
 
-**Requirements:** Linux x86_64 or WSL2, NVIDIA RTX 30 series or newer with 8 GB+ VRAM, 16 GB+ RAM, about 37 GB of disk (a few GB more during the install),
+**Requirements:** Linux x86_64 or WSL2, NVIDIA RTX 30 series or newer with 8 GB+ VRAM, 16 GB+ RAM, about 33 GB of disk (a few GB more during the install),
 git, gcc/g++ 11–13, Python 3.10 with venv, Blender (tested with 5.0), and a Hugging Face account with access to
 `facebook/sam3`, `facebook/VGGT-1B-Commercial` and `facebook/dinov3-vitl16-pretrain-lvd1689m`.
 

@@ -38,7 +38,7 @@ STATE = os.path.join(JOBS, 'jobs.json')
 os.makedirs(JOBS, exist_ok=True)
 LOCK = threading.Lock()
 RUNNING = {}                      # job id → Popen of its make_asset run
-STEPS = ['panels', 'views', 'cameras', 'witness', 'struct', 'generate', 'project', 'splat', 'integrate', 'regen', 'parts', 'relations',
+STEPS = ['panels', 'views', 'cameras', 'witness', 'struct', 'generate', 'project', 'integrate', 'regen', 'parts', 'relations',
          'repair', 'solidify', 'rails', 'qem', 'shape', 'tubes', 'lines', 'sheet', 'analysis', 'texture', 'bake', 'lod']   # (make_asset's order)
 # (the shape part runs through the shape analysis — 10-25 user: it is part of the run; 'analysis' alone: older jobs' part)
 PARTS = {'shape': STEPS[:STEPS.index('analysis') + 1], 'texture': STEPS[STEPS.index('texture'):], 'analysis': ['analysis']}
@@ -64,7 +64,7 @@ SWITCHES = {
     # (10-29 user: the texture trials, each to be tried in the page — all off: the bake as before)
     # (11-01 user) the texture per region of the 3D shape — the default; off: the projection as before (regions wins)
     # (11-02 user) the texture is the drawings' pixels projected (bake.py's default, TEX_MODE=project) with the normal
-    # map's edges rounded (normal_bake's default) — the parts / regions / snap / 3DGS switches gone from the page: on the
+    # map's edges rounded (normal_bake's default) — the parts / regions / snap switches gone from the page: on the
     # wrecking ball, the stone and both cranes only the projection kept the sheet's look; the palette repaint stays a
     # choice (it cleaned the grab truck's deck, it spotted the ball)
     'tex_repaint': (False, 'env TEX_REPAINT=1'),
@@ -960,7 +960,7 @@ en:{
  'ask.auto':'As judged','ask.asis':'As is','ask.left90':'90° left','ask.right90':'90° right',
  'role.front':'Front','role.side':'Side','role.rear':'Rear','role.side_mirror':'Mirrored side','role.top':'Plan','role.off':'(none)',
  'step.analysis':'Shape analysis','step.panels':'Detect views','step.views':'Prepare input','step.cameras':'Cameras','step.witness':'Depth witnesses',
- 'step.struct':'Structure','step.generate':'Skeleton','step.project':'Projection','step.splat':'3DGS evidence','step.integrate':'Ballot (integration)',
+ 'step.struct':'Structure','step.generate':'Skeleton','step.project':'Projection','step.integrate':'Ballot (integration)',
  'step.regen':'Shape generation','step.parts':'Parts','step.relations':'Relations','step.texture':'Texture','step.repair':'Stage 5','step.shape':'Stage 6',
  'step.solidify':'Closed surface','step.rails':'Railings','step.qem':'QEM','step.tubes':'Tubes','step.lines':'Thin lines','step.bake':'Bake','step.lod':'LOD','step.sheet':'Summary',
  'status.check':'Waiting for view check','status.queued':'Queued','status.running':'Running','status.done':'Done','status.failed':'Failed','status.cancelled':'Cancelled',
@@ -1066,7 +1066,7 @@ ko:{
  'ask.auto':'판정대로','ask.asis':'그대로','ask.left90':'왼쪽 90°','ask.right90':'오른쪽 90°',
  'role.front':'정면','role.side':'측면','role.rear':'후면','role.side_mirror':'대칭 측면','role.top':'평면도','role.off':'(없음)',
  'step.analysis':'형상 분석','step.panels':'판별','step.views':'입력 준비','step.cameras':'카메라','step.witness':'깊이 증인',
- 'step.struct':'구조','step.generate':'뼈대','step.project':'그림 투영','step.splat':'3DGS 근거','step.integrate':'투표(통합)',
+ 'step.struct':'구조','step.generate':'뼈대','step.project':'그림 투영','step.integrate':'투표(통합)',
  'step.regen':'형상 생성','step.parts':'부품','step.relations':'관계','step.texture':'텍스처','step.repair':'5단계','step.shape':'6단계',
  'step.solidify':'닫힌 표면','step.rails':'난간','step.qem':'면 줄이기','step.tubes':'관','step.lines':'가는 선','step.bake':'굽기','step.lod':'LOD','step.sheet':'요약',
  'status.check':'시점 확인 대기','status.queued':'대기','status.running':'실행 중','status.done':'완료','status.failed':'실패','status.cancelled':'취소',

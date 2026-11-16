@@ -20,7 +20,6 @@ not the texture's. No learned component (runtime/envs/main/bin/python; bake.py, 
                with the nearest covered texel
 """
 import json
-import math
 import os
 
 import cv2
@@ -235,59 +234,6 @@ def segment_faces(col, area, adj, ang, k, fold, min_area):
     return np.unique(root, return_inverse=True)[1]
 
 
-def gaussians_in_frame(splat_dir, views_dir, name, c2w, fov, V_gen, F, keep_box=None):
-    """A view's 3DGS (splat.py's TripoSplat ply) — its face patch only, the Gaussians facing that view's camera that
-    stage 4 takes as evidence (10-29 user: the reliable part, never the whole cloud) — carried into the generator
-    frame: its fitted input camera (the silhouette search, as splat.evidence) and its box onto the view picture, the
-    depth's shift fitted to our shape on that patch → (points [n, 3], Lab colours [n, 3]), or None."""
-    from image_to_3d.evidence import splat as SP
-    from image_to_3d.evidence import integrate as I
-    from image_to_3d.repair import zoom_check as ZC
-    ply = os.path.join(splat_dir, name[:-4] + '.ply')
-    seen_png = os.path.join(splat_dir, name[:-4] + '_input.png')
-    if not (os.path.exists(ply) and os.path.exists(seen_png)):
-        return None
-    v = SP.read_ply(ply)
-    xyz = np.stack([v['x'], v['y'], v['z']], 1).astype(np.float64)
-    opq = 1 / (1 + np.exp(-np.asarray(v['opacity'], np.float64))) > SP.OP_MIN
-    rgb = np.clip(0.5 + 0.28209479 * np.stack([v['f_dc_0'], v['f_dc_1'], v['f_dc_2']], 1), 0, 1)
-    seen = np.asarray(Image.open(seen_png).convert('RGB')).astype(int).sum(-1) > 40
-    seen = ndimage.binary_opening(seen, iterations=1)
-    ax0, ay0, ax1, ay1 = SP.box_of(seen)
-    idx = np.nonzero(opq)[0]
-    sub = xyz[np.random.default_rng(0).choice(idx, min(SP.SUB, len(idx)), replace=False)]
-    top = 'top' in name
-    _, (r, u, f) = SP.search(sub, SP.boxed(seen), (ax1 - ax0) / (ay1 - ay0), 0.5 if top else 0.15, 20 if top else -15)
-    Q = xyz @ np.stack([r, u, f]).T
-    _, face = SP.face_patch(Q, opq)
-    lo, hi = np.percentile(Q[opq, :2], 0.5, axis=0), np.percentile(Q[opq, :2], 99.5, axis=0)
-    s_gs = math.sqrt((ax1 - ax0) / (hi[0] - lo[0]) * (ay1 - ay0) / (hi[1] - lo[1]))
-    c_ply = np.array([(lo[0] + hi[0]) / 2, -(lo[1] + hi[1]) / 2])
-    S = SP.S
-    al = np.asarray(Image.open(os.path.join(views_dir, name)).convert('RGBA'))[..., 3]
-    pm = np.asarray(Image.fromarray(al).resize((S, S), Image.NEAREST)) > 127
-    bx0, by0, bx1, by1 = SP.box_of(pm)
-    sx, sy = (bx1 - bx0) / (ax1 - ax0), (by1 - by0) / (ay1 - ay0)
-    px_seen = (np.stack([Q[:, 0], -Q[:, 1]], 1) - c_ply) * s_gs + [(ax0 + ax1) / 2, (ay0 + ay1) / 2]
-    px = np.stack([bx0 + (px_seen[:, 0] - ax0) * sx, by0 + (px_seen[:, 1] - ay0) * sy], 1)
-    depth = Q[:, 2] * s_gs * math.sqrt(sx * sy) / SP.PX_PER_UNIT
-    _, dep, _ = ZC.render(V_gen, F, c2w, fov, S)
-    k = face & opq
-    xi, yi = px[k, 0].astype(int).clip(0, S - 1), px[k, 1].astype(int).clip(0, S - 1)
-    ok = np.isfinite(dep[yi, xi]) & (dep[yi, xi] > 0) & (dep[yi, xi] < 1e3)
-    if ok.sum() < 200:
-        return None
-    shift = float(np.median(dep[yi[ok], xi[ok]] - depth[k][ok]))
-    pts = I.backproject(px[k, 0], px[k, 1], depth[k] + shift, c2w, fov)
-    lab = lab_of(rgb[k].astype(np.float32))
-    if keep_box is not None:
-        # only the Gaussians near the places asked about (10-29 user: not the whole cloud)
-        lo_, hi_ = keep_box
-        m = ((pts >= lo_) & (pts <= hi_)).all(1)
-        pts, lab = pts[m], lab[m]
-    return pts, lab
-
-
 def paint(gen, uv, verts_glb, faces, normals_glb, views_dir):
     """gen uint8 [H, W, 3] (the generator's bake) → (base colour uint8 [H, W, 3], roughness float [H, W], record).
 
@@ -298,8 +244,8 @@ def paint(gen, uv, verts_glb, faces, normals_glb, views_dir):
       vote     per region the observations binned in Lab (TEX_BIN, 10); a bin passes with TEX_VOTE (8 %) of the region's
                weight; a bright bin one view alone holds (≥ 15 L over the region's main colour) is a reflection, not
                paint — left out, counted as gloss
-      thin     a region with no bin passing (or no view): the other views' 3DGS face patches near it vote at 0.3, then
-               the panel majority (folds over 10°), then the generator's colour (T0)
+      thin     a region with no bin passing (or no view): the panel majority (folds over 10°), then the generator's
+               colour (T0) (11-16: the other views' 3DGS face patches voted first here until the 3DGS was taken out)
       paint    an observed texel the passing colour nearest its own observation (so a drawn line with its votes stays,
                at the texture's resolution); an unobserved texel its region's main colour; all colours snapped to one
                palette (one paint, one colour — T1b's merging); islands under TEX_ISLAND (400 at 4096²) merged
@@ -454,39 +400,7 @@ def paint(gen, uv, verts_glb, faces, normals_glb, views_dir):
             gloss[r] += kw_np[i] / rw[r]               # a bright colour one view alone holds: a reflection
             continue
         groups[r].append((kc[i], kw_np[i]))
-    # thin regions: no passing colour — the other views' 3DGS face patches, then the panel majority, then T0
-    thin = [r for r in range(nr) if not groups[r]]
-    gs_used = 0
-    splat_dir = os.path.join(os.path.dirname(os.path.abspath(views_dir)), 'splat')
-    if thin and os.path.isdir(splat_dir) and os.environ.get('TEX_GS', '1') == '1':
-        from scipy.spatial import cKDTree
-        cen_g = V_gen[F].mean(1)
-        rad = 0.01 * float((V_gen.max(0) - V_gen.min(0)).max())
-        tf = np.isin(reg, thin)
-        box = (cen_g[tf].min(0) - 2 * rad, cen_g[tf].max(0) + 2 * rad)
-        gs = []
-        for vi, (name, _s, c2w, _S, _o, _p) in enumerate(views):
-            if name == 'view03_azim270.png':
-                continue
-            try:
-                g_ = gaussians_in_frame(splat_dir, views_dir, name, c2w, fov, V_gen, F, keep_box=box)
-            except Exception as e:
-                print(f'[texture] 3DGS {name}: not used ({e})', flush=True)
-                g_ = None
-            if g_ is not None and len(g_[0]):
-                gs.append((cKDTree(g_[0]), g_[1]))
-        for r in thin:
-            fr_ = np.nonzero(reg == r)[0]
-            fr_ = fr_[np.random.default_rng(0).choice(len(fr_), min(len(fr_), 200), replace=False)]
-            cols = []
-            for tree, glb_ in gs:
-                hits = np.unique(np.concatenate([np.asarray(h, int) for h in tree.query_ball_point(cen_g[fr_], rad)] + [np.zeros(0, int)]))
-                if len(hits) >= 20:
-                    cols.append(np.median(glb_[hits], 0))
-            if cols:
-                groups[r].append((np.median(np.array(cols), 0), 1.0))
-                gs_used += 1
-    rec['regions_from_3dgs'] = gs_used
+    # thin regions: no passing colour — the panel majority, then T0
     panel = TC.panels_of(np.asarray(verts_glb, np.float64), F, float(os.environ.get('TEX_PANEL_DEG', '10')))
     # one palette over the passing colours (T1b's merging), every colour snapped to it
     allg = [(c, w) for r in range(nr) for c, w in groups[r]]

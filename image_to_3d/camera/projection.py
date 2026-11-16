@@ -2,8 +2,8 @@
 another (11-01 user: the pictures come at any field of view while every stage reads them through Pixal3D's rig — 20°,
 3.1192 away; that fit is taken to matter most, and a misfit read again at every stage grows).
 
-Runs after the first shape (make_asset step 'project', between 'generate' and 'splat'); everything after it — the
-3DGS patches, stage 4's votes, the second pass, the parts, the texture — reads the redrawn views.
+Runs after the first shape (make_asset step 'project', between 'generate' and 'integrate'); everything after it —
+stage 4's votes, the second pass, the parts, the texture — reads the redrawn views.
 
   1 judge    the first shape's surface points (200 k), each read on every picture whose camera sees it, per field
              of view (1 … 40°; the camera moved along its axis so the origin's scale stays; the shape's outline

@@ -25,12 +25,13 @@ usage: python -m image_to_3d.make_asset <sheet.png> <out_dir> --length <m> [--mi
 The flow (docs/OVERVIEW.md, docs/STEPS.md): evidence gathered, decided in one place —
   panels · views · cameras   the views on the sheet, cut out and framed; their cameras (drawn tilt, pitch, the 1:3
             quarter turns; a plan view's turn chosen in the web page is kept)
-  witness · struct   depth witnesses (VGGT-1B-Commercial per view, MapAnything, DA3, MoGe-2 — depth only) and the
-            structure stage (the views' structures matched, recorded)
+  witness · struct   depth witnesses (VGGT-1B-Commercial per view, MapAnything, DA3, MoGe-2 — depth only; their
+            further ballots on transformed views) and the structure stage (the views' structures matched, recorded)
   generate  the seed picked, then the first pass (Pixal3D, the shape only; the ballot: per voxel each view's features by
             whether it saw the place — seen, hidden, unknown)
-  splat · integrate · regen   TripoSplat face patches per view; the integration layer (the one decision: cells added or
-            removed); the second pass on that structure when it changed anything (same seed, voxel-keyed noise)
+  integrate · regen   the integration layer (the one decision: cells added or removed, by the depth witnesses'
+            ballots — evidence/ballot_roles.py); the second pass on that structure when it changed anything (same
+            seed, voxel-keyed noise)
   parts · relations · repair   parts and relations of the kept shape; stage 5 detail (repairs, plates re-made,
             face-on cut on two views)
   solidify · rails · qem · shape · tubes · lines   one closed surface (dual contouring, the skins' hollows filled);
@@ -45,7 +46,6 @@ The WSL file cache is emptied before the heavy steps (cameras, solidify, qem) an
 back from WSL, and a game running beside would stutter. Timings, memory peaks and the decisions in out_dir/make_asset.json.
 """
 import argparse
-import glob
 import json
 import os
 import re
@@ -61,9 +61,10 @@ GEO_PY = paths.GEO_PY       # VGGT / MapAnything (geo_cameras.py)
 # the shape first (up to the review sheet), the texture last (user 10-18: two buttons in the web page — --until sheet,
 # then --from texture). The texture reads stage 4's kept shape (raw.pt) and stages 5–6 read g2 / s1, s5: no step
 # between needs the colour volume, so moving it changes no shape
-# the evidence flow (10-26, docs/OVERVIEW.md): generate → splat → integrate → regen, the integration the one decision
+# the evidence flow (10-26, docs/OVERVIEW.md): generate → integrate → regen, the integration the one decision
+# (11-16 user: the step 'splat' — a TripoSplat 3DGS per view — taken out; the witnesses' ballots do its two jobs)
 # (10-27: the stage 2–6 path before it — stage4 and its acceptance by score — taken out)
-STEPS = ['panels', 'views', 'cameras', 'witness', 'struct', 'generate', 'project', 'splat', 'integrate', 'regen', 'parts', 'relations',
+STEPS = ['panels', 'views', 'cameras', 'witness', 'struct', 'generate', 'project', 'integrate', 'regen', 'parts', 'relations',
          'repair', 'solidify', 'rails', 'qem', 'shape', 'tubes', 'lines', 'sheet', 'analysis', 'texture', 'bake', 'lod']
 # (11-02 user) stage 6 after solidify and QEM: on the one closed single-layer surface (0.5–0.7 M faces), not the
 # generator's 6.6 M double skin; stage 5 stays before solidify (its repairs need the generator's separate pieces)
@@ -94,15 +95,12 @@ def weight_files():
         'generate': nat('ss_flow_img_dit_1_3B_64_bf16_mv') + [f'{paths.P3D_WEIGHTS}/ckpts/ss_dec_conv3d_16l8_fp16.safetensors'] + shape + dino,
         'parts': hf('facebook--sam3', 'model.safetensors'),
         'texture': nat('slat_flow_imgshape2tex_dit_1_3B_1024_bf16_mv', 'tex_dec_next_dc_f16c32_fp16', 'shape_dec_next_dc_f16c32_fp16') + dino,
-        'splat': sorted(f for f in glob.glob(f'{paths.TRIPOSPLAT}/ckpts/*/*') if os.path.isfile(f)),
     }
 
 
 _PREFETCHED = set()
-PREFETCH_AT = {'cameras': 'witness', 'qem': 'texture', 'generate': 'splat'}     # step running → the step whose weights are read meanwhile
-# (10-27) the read waits for this line in the log: TripoSplat's weights only once the first pass has loaded its last model,
-# so the read falls in its sampling, not beside its own loads (the TripoSplat load was 24–30 s from the disk)
-PREFETCH_WAIT = {'generate': '[load] slat_flow_img2shape_dit_1_3B_1024'}
+PREFETCH_AT = {'cameras': 'witness', 'qem': 'texture'}     # step running → the step whose weights are read meanwhile
+PREFETCH_WAIT = {}     # step running → the log line its read-ahead waits for (none now)
 
 
 def prefetch(files, wait=None):
@@ -297,7 +295,7 @@ def blender(args, log):
 # s6's shape and parts (the colour follows stage 6; the shape analysis reads the parts), integrate/ (the texture is fused
 # with its weights), the thin lines and railings.
 # A run started again from an earlier step makes them anew. POST_CLEAN=0: all kept
-CLEAN_DIRS = ['s0', 's1', 's3', 'g2', 'g2s3', 's5x', 'splat', 'witness', 'witness_proj', 'mask_cache', 'qem_probes',
+CLEAN_DIRS = ['s0', 's1', 's3', 'g2', 'g2s3', 's5x', 'witness', 'witness_proj', 'witness_patch', 'mask_cache', 'qem_probes',
               'gen_generate', 'gen_tex', 'views_geo']
 CLEAN_FILES = ['dense.ply', 'dense_nr.ply', 'qem.ply', 'hull.ply', 'hull6.ply', 'final_gen.ply', 'final.blend', 'lod1.blend', 'lod2.blend',
                'lod1.ply', 'lod2.ply', 'proxy.ply', 'proxy_cull.ply', 'proxy_nr.ply', 'proxy_nr_removed.ply', 'post_mesh.json']
@@ -380,9 +378,10 @@ def main():
     ap.add_argument('--max-views', dest='max_views', type=int, default=5)
     ap.add_argument('--until', default=None, help='stop after this step')
     ap.add_argument('--vote-first', dest='vote_first', type=int, default=1,
-                    help='1 (default, 11-11 user): the skeleton alone first (~11 s), the ballot / integration on it, then the '
-                         'shape generated once on the voted skeleton — no first full shape, no redraw (project), no seed pick '
-                         '(the seed fixed: --seed, else 42); 0: the path before (first shape, project, splat, integrate, regen)')
+                    help='1 (default, 11-11 user): the skeleton alone first (~11 s), the shape generated on it as it is, the '
+                         'ballot / integration on that shape (11-13), then the shape generated again on the voted skeleton '
+                         'when the ballot changed it — no redraw (project), no seed pick (the seed fixed: --seed, else 42); '
+                         '0: the path before (first shape with the seed pick, project, integrate, regen)')
     ap.add_argument('--quality', default='low', choices=['low', 'high'])
     ap.add_argument('--seed', type=int, default=None)
     ap.add_argument('--ask-plan', dest='ask_plan', type=int, default=0,
@@ -407,8 +406,6 @@ def main():
         if name not in todo:
             return
         # (10-19: no drop before generate any more — its weights are read in ahead, see prefetch)
-        # (10-27: none before splat any more — the first pass's weights stay for stage 4's second pass, TripoSplat's
-        # are read in during the first pass)
         if name in ('cameras', 'solidify', 'qem'):
             drop_caches(log)
         # read ahead only where the disk is otherwise idle (10-19, measured on the green owl: the disk is what the
@@ -703,36 +700,70 @@ def main():
             vggt.join()
             if err:
                 raise err[0]
+        witness_ballots(w)
 
-    def splat():
-        """One TripoSplat 3DGS per drawn view, its view-facing patch as a depth map on that view's
-        picture (evidence/splat.py) — evidence only."""
-        run([PY, *M('splat'), VD(), P('splat')], log)
+    def witness_ballots(w):
+        """(11-13 … 11-16 user) the ballot's further ballots: each a real run on transformed views
+        (evidence/ballot_roles.py) → <w>/aug/<transform>/w_<model>/; VGGT's on the GPU (~2 s a view set; its original
+        stays the CPU run above)."""
+        from image_to_3d.evidence import ballot_roles as BR
+        need = BR.runs()
+        for t, ms in need.items():
+            av = os.path.join(w, 'aug', t)
+            if not os.path.exists(os.path.join(av, 'views', 'aug.json')):
+                BR.make_views(VD(), os.path.join(av, 'views'), t)
+                shutil.copy2(os.path.join(av, 'views', 'aug.json'), os.path.join(av, 'aug.json'))
+            for m in ms:
+                o = os.path.join(av, 'w_' + m)
+                if os.path.isdir(o) and os.listdir(o):
+                    continue
+                try:
+                    if m == 'vggt':
+                        real_ = json.load(open(os.path.join(av, 'views', 'views.json')))['real']
+                        run([GEO_PY, *M('geo_cameras'), 'vggt', os.path.join(av, 'views'), '--each', o + '_geo'] + real_, log,
+                            env={'DEVICE': 'cuda'})
+                        os.makedirs(o, exist_ok=True)
+                        import numpy as np
+                        for f in real_:
+                            np.savez_compressed(os.path.join(o, f[:-4] + '.npz'),
+                                                depth=np.load(os.path.join(o + '_geo', f[:-4] + '_geo.npz'))['pts'][0][..., 2])
+                    else:
+                        run([GEO_PY if m == 'mapanything' else MONO_PY, *M('geo_witness'), m, os.path.join(av, 'views'), o], log)
+                except SystemExit as e:
+                    rec.setdefault('witness_failed', {})[f'{m}/{t}'] = str(e)[:200]
+                    print(f'[make_asset] ballot {m}/{t} failed — left out ({str(e)[:100]})', flush=True)
 
     def integrate():
-        """The one decision: each view's patch against the first pass in that view's camera, weighed
-        once into the structure and the weights the second pass takes (evidence/integrate.py)."""
+        """The one decision: the witnesses' ballots against the first pass in each view's camera, once, into
+        the structure and the weights the second pass takes (evidence/integrate.py, ballot_roles.py)."""
         first = P('s1/raw.pt')
         if a.vote_first:
-            # (11-11) the skeleton's 64³ occupancy as the surface the evidence is fitted to (no first shape)
+            # (11-13 user) the evidence fitted to the shape generated on the skeleton as it is (the first shape),
+            # not to the skeleton's own 64³ blocks (11-11): where the true surface lies inside a block the blocks gave
+            # no "agree", and a whole cell went with the empty space beside it — the pickup's bed floor under a wheel
+            # cover, and both covers came out open. Fitted to the first shape the ballot is the path before's again
+            # (the pickup: the same cells to the cell); the cost is this one generation (~80–95 s)
             import numpy as np
-            import torch
-            from skimage import measure
-            z = np.load(P('s0/skel.npz'))
-            occ = np.zeros((64, 64, 64), np.float32)
-            occ[tuple(z['dec64'].astype(int).T)] = 1
-            v, fc, _, _ = measure.marching_cubes(np.pad(occ, 2), 0.5)
-            first = P('s0/skel_raw.pt')
-            torch.save(dict(vertices=torch.tensor((v - 2 + 0.5) / 64 - 0.5, dtype=torch.float32),
-                            faces=torch.tensor(np.ascontiguousarray(fc), dtype=torch.int64),
-                            structure32=torch.tensor(z['coords'].astype(np.int64))), first)
-        run([PY, *M('integrate'), VD(), P('splat'), WD(), first, P('integrate'), P('s0/s_fuse.npz')], log)
+
+            def coords():
+                np.savez(P('s0/skel_coords.npz'), coords32=np.load(P('s0/skel.npz'))['coords'].astype(np.int32))
+
+            def again():
+                generate()
+                coords()
+            coords()
+            real = json.load(open(os.path.join(VD(), 'views.json')))['real']
+            os.makedirs(P('s1'), exist_ok=True)
+            # (its features too: when the ballot changes nothing this shape is kept, and the parts read them)
+            gen_raw(VD(), len(real), first, extra={'SS_COORDS': P('s0/skel_coords.npz'), 'TEX': '0', 'SAVE_FEAT': P('s1/feat.npz')},
+                    reframed=again)
+        run([PY, *M('integrate'), VD(), WD(), first, P('integrate'), P('s0/s_fuse.npz')], log)
         rec['integrate'] = {k: v for k, v in json.load(open(P('integrate/integrate.json'))).items() if k != 'views'}
 
     def regen():
         """The second pass on the integration's structure and weights — only when it changed
         anything; otherwise the first pass is kept as it is."""
-        if not a.vote_first and not json.load(open(P('integrate/integrate.json'))).get('changed'):
+        if not json.load(open(P('integrate/integrate.json'))).get('changed'):
             rec['regen_used'] = 's1'
             if os.path.isdir(P('g2')):
                 shutil.rmtree(P('g2'))               # (a second pass from an earlier run would read as this one's)
@@ -745,17 +776,11 @@ def main():
         if os.path.exists(P('integrate/fuse.npz')):
             extra['FUSE_PARTS'] = P('integrate/fuse.npz')
         def again():
-            shutil.rmtree(P('splat'), ignore_errors=True)
             generate()
-            splat()
             integrate()
         gen_raw(VD(), len(real), P('g2/raw.pt'), extra=extra, reframed=again if a.vote_first else None)
         shutil.copy2(P('g2/raw.pt'), P('raw.pt'))
         rec['regen_used'] = 'g2'
-        if a.vote_first:
-            # (11-11) this is the one generation: also the 'first shape' later pictures read
-            os.makedirs(P('s1'), exist_ok=True)
-            shutil.copy2(P('g2/raw.pt'), P('s1/raw.pt'))
 
     def relations():
         """Relations against the drawn views (witness votes, parts re-organised, place checks, frame and
@@ -857,13 +882,18 @@ def main():
         # own voxels 0.75 · grid / ref): at 768 with 0.75 of its own voxels the surface stood 0.26 voxel out all round
         ref = 1024 if a.imported else max(1024, shape_res())
         g = solid_grid()
-        # (10-29) the holes a drawn view sees through where its picture has the object, patched from its 3DGS
+        # (10-29) the holes a drawn view sees through where its picture has the object, patched at the depth the
+        # witnesses agree on for this same shape (11-16: their consensus, ballot_roles.py — the 3DGS's before)
         mi = rec.get('mesh_in', 'raw.pt')
         if mi == 's6/shape.pt' and os.path.exists(P('s5d/shape.pt')):
             mi = 's5d/shape.pt'                          # (a job made before 11-02, run again: stage 6 now comes after)
+        patches = P('witness_patch')
+        if not a.imported:
+            shutil.rmtree(patches, ignore_errors=True)
+            run([PY, *M('ballot_roles'), 'consensus', P(mi), VD(), WD(), patches], log)
         run([PY, *M('solidify'), P(mi), P('dense.ply'), str(g), f'{0.75 * g / ref:.4f}'], log,
             env={'MIRROR': str(mirror())} if a.imported else
-            {'MIRROR': str(mirror()), 'SOLID_PATCH_VIEWS': VD(), 'SOLID_PATCH_SPLAT': P('splat')})
+            {'MIRROR': str(mirror()), 'SOLID_PATCH_VIEWS': VD(), 'SOLID_PATCH_DEPTH': patches})
 
     def rails():
         if not a.rails:
@@ -890,7 +920,7 @@ def main():
         for f in ('hull6.ply', 'smooth6.ply'):            # (stage 6's of the mesh before: stale now)
             if os.path.exists(P(f)):
                 os.remove(P(f))
-        run([PY, *M('post_mesh'), P('dense_nr.ply'), o, str(1.0 / solid_grid())], log)
+        run([PY, *M('post_mesh'), P('dense_nr.ply'), o, str(1.0 / solid_grid())], log, env={'POST_VIEWS': VD()})
         rec['qem'] = json.load(open(P('post_mesh.json')))
 
     def tubes():
@@ -970,12 +1000,6 @@ def main():
         if os.path.exists(P('texture_parts.json')):
             tv = json.load(open(P('texture_parts.json'))).get('views', {})
             cc['texture_align'] = {k: dict(v.get('align', {}), read_off_the_object=v.get('read_off_the_object')) for k, v in tv.items()}
-        sp = {}
-        for f in sorted(glob.glob(P('splat/view*.json'))):
-            j_ = json.load(open(f))
-            sp[os.path.basename(f)[:-5] + '.png'] = {k: j_.get(k) for k in ('iou', 'az', 'el', 'roll')}
-        if sp:
-            cc['3dgs_camera'] = sp                          # (TripoSplat's own camera as its outline tells it)
         if os.path.exists(P('integrate/integrate.json')):
             iv = json.load(open(P('integrate/integrate.json'))).get('views', {})
             cc['depth_fit_share'] = {v: {k: x.get('fit_share') for k, x in d.items()} for v, d in iv.items()}

@@ -64,7 +64,6 @@ if ! done_ sources; then
   clone https://github.com/microsoft/TRELLIS.2.git TRELLIS.2 75fbf0183001ed9876c8dbb35de6b68552ee08bd   # (o-voxel)
   clone https://github.com/JeffreyXiang/CuMesh.git CuMesh 12289e1062f0603f2f0d0771b02e1395d247f26f
   clone https://github.com/JeffreyXiang/FlexGEMM.git FlexGEMM 6dd94a859c26ee8246888502eada3dd8ad85532e
-  clone https://github.com/VAST-AI-Research/TripoSplat.git TripoSplat d8db9e018b413dd9c4a9fe22463781bf98e8e68d   # (stage 4's evidence; weights: download_weights.py)
   mark sources
 fi
 

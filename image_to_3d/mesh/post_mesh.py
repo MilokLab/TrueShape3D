@@ -13,7 +13,9 @@ usage: post_mesh.py <dense.ply> <out dir> <voxel>
              give edges of about POST_EDGE (2.8) voxels over the surface's area (the shuttle: about 1 M — the remesher
              takes 2.5 min there; at 2 voxels, 1.9 M, it took 10); the flat shells it leaves taken out
   2 smooth   rolling guidance normal filtering over POST_SIGMA (2.5) voxels, vertices held to 3 voxels (10-29 user:
-             at 3 a car's roof and rear window creases, a few degrees, faded)
+             at 3 a car's roof and rear window creases, a few degrees, faded); since 11-13 (user, POST_DETAIL, default
+             1) only where every drawing that sees the place shows it plain over a wide reach — a grille's folds were
+             smoothed away with the rest (mesh/detail_weight.py; the views dir as POST_VIEWS, make_asset passes it)
              (surface_denoise.py): the generator's stair and wobble eased, folds kept; a vertex whose move makes
              its faces cross others put back
   3 repair   duplicate and degenerate faces out, non-manifold edges repaired, small holes filled, one orientation —
@@ -237,6 +239,12 @@ def main():
     rec['even'] = dict(target=target, faces=int(len(Ft)), flat_shells_dropped=flat, seconds=round(time.time() - t, 1))
     t = time.time()
     Vs, st = SD.denoise(Vt.float(), Ft.long(), voxel, sigma_s=SIGMA, k=64, max_voxels=3.0)
+    if os.environ.get('POST_DETAIL', '1') == '1' and os.environ.get('POST_VIEWS'):
+        # (11-13 user: the default; POST_DETAIL=0 the whole surface as before) the smoothing only where the drawings
+        # show the place plain over a wide reach (detail_weight.py): a grille kept, a bonnet smoothed
+        from image_to_3d.mesh import detail_weight as DW
+        sv, st['detail'] = DW.strength(Vt.float(), Ft.long(), os.environ['POST_VIEWS'], voxel, SIGMA)
+        Vs = Vt.float() + sv[:, None] * (Vs - Vt.float())
     Vb, n_back = uncrossed(Vt.cpu().numpy(), Vs.cpu().numpy(), Ft.cpu().numpy(), voxel)
     Vs = torch.tensor(Vb, dtype=torch.float32, device='cuda')
     rec['smooth'] = dict(st, put_back_from_crossing=n_back, seconds=round(time.time() - t, 1))
