@@ -53,7 +53,10 @@ def see_through_patches(V, F, views_dir, depth_dir):
     fitted to ours once more by a plane) made a small mesh — each 2×2 block of such
     pixels two triangles — added to the shape before the closing, which then makes it one surface with the rest.
     Two rules keep it a skin's patch (10-29, the crane): a hole's pixels only within its rim's depths ± the tolerance,
-    and no block across a depth jump of over SOLID_PATCH_STEP pixel widths.
+    and no block across a depth jump of over SOLID_PATCH_STEP pixel widths. A third (11-17 user: thin plates and
+    stair-like pieces on the ship, the pickup, the crane's tracks, the biplane — each a patch held by one of its sides):
+    a piece stands only when our surface encloses it — SOLID_PATCH_RIM (0.9) of its outline's pixels meeting our
+    surface in 3D (0: one pixel meeting is enough, as before).
     → (vertices, faces) to append, record"""
     from image_to_3d.evidence import integrate as I
     from image_to_3d.repair import zoom_check as ZC
@@ -66,6 +69,7 @@ def see_through_patches(V, F, views_dir, depth_dir):
     rng = np.random.default_rng(0)
     min_px = int(os.environ.get('SOLID_PATCH_MIN', '20'))
     step = float(os.environ.get('SOLID_PATCH_STEP', '3'))
+    rim_min = float(os.environ.get('SOLID_PATCH_RIM', '0.9'))
     # (11-03 user: the space plane's tail grew long speckled "wings" behind its trailing edges — the rear view's 3DGS
     # depth there hung the patch out behind the tail, where its rim's depths (the wing, long along that view's rays)
     # did not stop it) a patch is one view's evidence and stands only where the other views do not call the place
@@ -156,6 +160,20 @@ def see_through_patches(V, F, views_dir, depth_dir):
         ncomp, comp = connected_components(g, directed=False)
         meets = np.zeros(ncomp, bool)
         meets[comp[touch[vv, uu]]] = True
+        # (11-17) a hole in a skin has the skin all round it: the piece's outline (its pixels with a neighbour outside
+        # it) lies over our surface at our depth. A piece held by one side — a plate hung from an edge, between two
+        # parts, a stair down a flank — has most of its outline in the open
+        cimg = -np.ones((S + 2, S + 2), int)
+        cimg[vv + 1, uu + 1] = comp
+        ci = cimg[1:-1, 1:-1]
+        edge = np.zeros((S, S), bool)
+        for dy, dx in ((0, 1), (2, 1), (1, 0), (1, 2)):
+            edge |= (ci >= 0) & (cimg[dy:dy + S, dx:dx + S] != ci)
+        n_edge = np.bincount(ci[edge], minlength=ncomp)
+        n_meet = np.bincount(ci[edge & touch], minlength=ncomp)
+        enclosed = n_meet >= rim_min * np.maximum(n_edge, 1)
+        open_rim = meets & ~enclosed
+        meets &= enclosed
         Fv = Fv[meets[comp[Fv[:, 0]]]]
         used = np.unique(Fv)
         remap = -np.ones(nvx, int)
@@ -166,7 +184,8 @@ def see_through_patches(V, F, views_dir, depth_dir):
         pieces = np.unique(comp[np.unique(np.concatenate([a[k], b[k], c[k], d[k]]))]) if k.any() else np.zeros(0, int)
         rec[f] = dict(holes=int(n), pixels=int(kept.sum()), off_rim=int((hole & ~within).sum()),
                       cut_blocks=int((q & ~smooth).sum()), pieces=int(len(pieces)),
-                      floating_dropped=int((~meets[pieces]).sum()), other_views_empty=int((~ok).sum()))
+                      floating_dropped=int((~meets[pieces] & ~open_rim[pieces]).sum()),
+                      open_rim_dropped=int(open_rim[pieces].sum()), other_views_empty=int((~ok).sum()))
     if not PV:
         return np.zeros((0, 3)), np.zeros((0, 3), int), rec
     return np.concatenate(PV), np.concatenate(PF), rec
@@ -290,9 +309,10 @@ def seen_by_views(g, es, see, lo, h, views_dir):
     W = torch.stack([P[:, 0], -P[:, 2], P[:, 1]], 1)
     Wm = None
     if os.environ.get('SOLID_SEEN_MIRROR', '0') == '1':
-        # (11-12 test) one side view only: the side it looks at keeps its wheel arches open, the other side — seen by
-        # no drawing — had them filled (wheels stuck to the body). A point also counts as seen when its mirror image
-        # across the object's mid-plane is
+        # (11-12 test; 11-16: make_asset.py turns it on when the drawings themselves are mirror symmetric — the views
+        # that show the width agreeing, cameras.py symmetry) one side view only: the side it looks at keeps its wheel
+        # arches open, the other side — seen by no drawing — had them filled (wheels stuck to the body). A point also
+        # counts as seen when its mirror image across the object's mid-plane is
         occ_x = np.nonzero(g.any(axis=(1, 2)))[0]
         cx = lo[0] + (occ_x.min() + occ_x.max()) / 2 * h
         Pm = P.clone()
@@ -340,8 +360,21 @@ def seen_by_views(g, es, see, lo, h, views_dir):
     torch.cuda.empty_cache()
     out = np.zeros(g.shape, bool)
     out[tuple(idx[seen].T)] = True
+    # (11-16) the candidates lying against the seen space with no wall between: seen too. The test above leaves the two
+    # voxels in front of a surface unseen (its margin against the z-buffer's own error), and the surface's 3×3 splat
+    # another one and a half beside a wall's edge — a layer of candidates along every floor and wall the picture
+    # looks at. Joined to a hollow that is filled it was filled with it: a skin over the pickup's bed floor and walls,
+    # ending in a step where the open middle (no candidate) begins — 64 % of the fill's exposed boundary on the pickup
+    # touched the seen space, 69 % of that under 4 voxels thick. SOLID_SEEN_GROW voxels (3; 0: as before), through
+    # candidates only — never through the solid
+    grow = int(os.environ.get('SOLID_SEEN_GROW', '3'))
+    n_grow = 0
+    if grow > 0 and seen.any():
+        out2 = ndimage.binary_dilation(out, iterations=grow, mask=cand)
+        n_grow = int(out2.sum()) - int(out.sum())
+        out = out2
     print(f'[solidify] hollow candidates a drawn view sees directly: {int(seen.sum()):,} of {len(idx):,} '
-          f'(per view {per}) — treated as open', flush=True)
+          f'(per view {per}), +{n_grow:,} lying against them — treated as open', flush=True)
     return out
 
 
@@ -377,6 +410,67 @@ def escape_fill(g, see=None, open_max=None, views=None):
     return g2, int((g2 & ~g).sum()), see
 
 
+def unshown_pieces(V, F, views_dir):
+    """(11-17 user: a line and a scrap in the air beside the crane, dashes over the biplane's wing — pieces the
+    generator's shape already held loose, kept through the closing, QEM and the finish) the closed surface's pieces
+    that do not join its largest one, each asked of every drawn view: a view speaks only where it sees the piece
+    alone — over half of the piece's pixels off the rest of the shape — and says 'there' when over half of those lie
+    on its drawing's object (a pixel's margin, as the patches' rule). Nothing of a real object hangs in the air, so
+    the piece has to be shown: it goes unless some view says 'there' (11-17 user's call. Tried first: gone only when
+    two views say 'empty' and none 'there', the rule of removing — 1 of 50 pieces went; the views mostly see a piece
+    over the rest of the shape and do not speak). No size: a loose part the drawings show (a biplane's wire, a wheel)
+    stays. SOLID_LOOSE=0: off. → (faces kept [bool], record)"""
+    from image_to_3d.repair import zoom_check as ZC
+    from image_to_3d.parts.part_split import project as _project, R as _R
+    n, comp = connected_components(coo_matrix((np.ones(2 * len(F)), (np.r_[F[:, 0], F[:, 1]], np.r_[F[:, 1], F[:, 2]])),
+                                              shape=(len(V), len(V))), directed=False)
+    keep = np.ones(len(F), bool)
+    if n < 2:
+        return keep, dict(pieces=1, loose=0, removed=0)
+    fc = comp[F[:, 0]]
+    v0, v1, v2 = V[F[:, 0]], V[F[:, 1]], V[F[:, 2]]
+    area = np.bincount(fc, weights=np.linalg.norm(np.cross(v1 - v0, v2 - v0), axis=1), minlength=n)
+    main = int(np.argmax(area))
+    loose = np.setdiff1d(np.unique(fc), [main])
+    S = 512
+    meta = json.load(open(os.path.join(views_dir, 'transforms.json')))
+    frames = {f['file_path']: f for f in meta['frames']}
+    fov = float(meta['camera_angle_x'])
+    real = json.load(open(os.path.join(views_dir, 'views.json')))['real']
+    there = np.zeros(n, int)
+    for g in real:
+        c2w = np.array(frames[g]['transform_matrix'])
+        al = np.asarray(Image.open(os.path.join(views_dir, g)).convert('RGBA'))[..., 3]
+        pm = ndimage.binary_dilation(np.asarray(Image.fromarray(al).resize((S, S), Image.NEAREST)) > 127, iterations=1)
+        tri, _, _ = ZC.render(V, F, c2w, fov, S)
+        first = np.where(tri >= 0, fc[np.maximum(tri, 0)], -1)             # the piece each pixel's ray meets first
+        uv = _project(V, c2w, fov) * (S / _R)
+        u, v = np.floor(uv[:, 0]).astype(int), np.floor(uv[:, 1]).astype(int)
+        inside = (u >= 0) & (u < S) & (v >= 0) & (v < S)
+        for j in loose:
+            m = (comp == j) & inside
+            if not m.any():
+                continue
+            px = np.unique(v[m] * S + u[m])
+            # alone: the ray meets this piece first, or nothing (a piece thinner than a pixel), and no other piece
+            # of the shape lies on the pixel — the rest of the shape drawn without it
+            fj = first.ravel()[px]
+            alone = (fj == j) | (fj < 0)
+            if alone.any():
+                others = np.zeros(S * S, bool)
+                o = inside & (comp != j)
+                others[v[o] * S + u[o]] = True
+                alone &= ~others[px]
+            if alone.sum() * 2 <= len(px):
+                continue                                                   # (not seen alone: this view does not speak)
+            if pm.ravel()[px[alone]].sum() * 2 > alone.sum():
+                there[j] += 1
+    gone = [int(j) for j in loose if there[j] == 0]
+    keep = ~np.isin(fc, gone)
+    return keep, dict(pieces=int(n), loose=int(len(loose)), removed=len(gone),
+                      removed_area_share=round(float(area[gone].sum() / area.sum()), 5) if gone else 0.0)
+
+
 DC_HELD = {}                  # (the last dual_contour's vertices held in their cells, at their centres; faces still crossing)
 
 
@@ -398,12 +492,12 @@ def dual_contour(inside, dist, lo, h, th, bvh, lv=None):
     cid = lambda i, j, k: (i * cells[1] + j) * cells[2] + k
     P, N, C = [], [], []                        # crossings, normals, their four cells; and the quads
     quads, flip, FREE = [], [], []
-    # (11-12 test, SOLID_DC_FREE=σ voxels; 0 = off) an edge both of whose ends lie farther than SOLID_DC_FREE_AT voxels
+    # (11-12 test; 11-16 default, SOLID_DC_FREE=σ voxels 1.5; 0 = off) an edge both of whose ends lie farther than SOLID_DC_FREE_AT voxels
     # from the generator's surface crosses a boundary the filling made (the escape fill's: a pickup's wheel arches),
     # with no generator plane near it — its nearest one is some other surface, its normal points anywhere, the QEF's
     # vertices came out as a coarse jagged stair. There the crossing and its normal come from the filled grid itself,
     # blurred over σ voxels (its 0.5 level), a smooth boundary; edges near the generator are as before
-    fs = float(os.environ.get('SOLID_DC_FREE', '0'))
+    fs = float(os.environ.get('SOLID_DC_FREE', '1.5'))
     far_at = (max(lv or th, th) + float(os.environ.get('SOLID_DC_FREE_AT', '1.0'))) * h
     S = ndimage.gaussian_filter(inside.astype(np.float32), fs) if fs > 0 else None
     for ax in range(3):
@@ -655,6 +749,14 @@ def main():
             if not k_:
                 break
         out_m = dual_contour(g, dist, lo, h, th, bvh, lv)
+        if os.environ.get('SOLID_LOOSE', '1') == '1' and os.environ.get('SOLID_PATCH_VIEWS'):
+            kf, lrec = unshown_pieces(np.asarray(out_m.vertices, np.float64), np.asarray(out_m.faces),
+                                      os.environ['SOLID_PATCH_VIEWS'])
+            if not kf.all():
+                out_m.update_faces(kf)
+                out_m.remove_unreferenced_vertices()
+            print(f'[solidify] loose pieces no drawing shows removed (no view sees the piece alone on its '
+                  f'drawing\'s object): {lrec}', flush=True)
         out_m.export(out)
         print(f'[solidify] grid {n.tolist()} (voxel {h:.5f}), solid {solid.sum():,} → filled {filled.sum():,} voxels '
               f'({t1 - t0:.0f} s distance); {n_cav:,} voxels of cavities sealed by the slab filled; '

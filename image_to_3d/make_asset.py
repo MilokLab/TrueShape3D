@@ -888,12 +888,21 @@ def main():
         if mi == 's6/shape.pt' and os.path.exists(P('s5d/shape.pt')):
             mi = 's5d/shape.pt'                          # (a job made before 11-02, run again: stage 6 now comes after)
         patches = P('witness_patch')
+        seen_mirror = 0
         if not a.imported:
             shutil.rmtree(patches, ignore_errors=True)
             run([PY, *M('ballot_roles'), 'consensus', P(mi), VD(), WD(), patches], log)
+            if a.mirror:
+                # (11-16) the drawings themselves mirror symmetric (the views that show the width agreeing): an empty
+                # space counts as seen by a drawing when its mirror place is — one side view left the other side's
+                # wheel arches filled. Asked of these views each time (they may have been drawn again)
+                run([PY, *M('cameras'), 'symmetry', VD(), P('symmetry.json')], log)
+                rec['drawn_symmetry'] = json.load(open(P('symmetry.json')))
+                seen_mirror = 1 if rec['drawn_symmetry']['strength'] > 0 else 0
         run([PY, *M('solidify'), P(mi), P('dense.ply'), str(g), f'{0.75 * g / ref:.4f}'], log,
             env={'MIRROR': str(mirror())} if a.imported else
-            {'MIRROR': str(mirror()), 'SOLID_PATCH_VIEWS': VD(), 'SOLID_PATCH_DEPTH': patches})
+            {'MIRROR': str(mirror()), 'SOLID_PATCH_VIEWS': VD(), 'SOLID_PATCH_DEPTH': patches,
+             'SOLID_SEEN_MIRROR': str(seen_mirror)})
 
     def rails():
         if not a.rails:
