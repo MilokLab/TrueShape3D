@@ -139,17 +139,27 @@ def views_of(views_dir):
 
 
 def sam3_instances(views_dir, cache):
-    """Every word's instances on every drawn view (grey ground) — packed at R², cached per object."""
+    """Every word's instances on every drawn view (grey ground) — packed at R², cached per object (with the words and
+    the view rule it was made with: another vocabulary makes it again).
+    (11-18 user) Across the views: the first two drawn views (front, side) are asked every word; a later view only
+    the words that scored SAM3_VIEW_KEEP (0.05 — a sixth of the 0.3 an instance needs) or more in one of them. On 109
+    views of 38 objects' records the five test objects kept 1002 of 1002 instances with 60 % of the queries (0.1: 99.7 %,
+    56 %). A part neither of the first two views shows at all is the case it can miss. SAM3_VIEW_KEEP=0: every word on
+    every view, as before."""
+    words = [w['word'] for w in json.load(open(os.path.join(HERE, 'sam3_part_vocab.json')))['words']]
+    keep_at = float(os.environ.get('SAM3_VIEW_KEEP', '0.05'))
+    tag = dict(words=words, view_keep=keep_at)
     if cache and os.path.exists(cache):
         z = np.load(cache, allow_pickle=True)
-        return z['rec'].item()
+        if 'made' in z and z['made'].item() == tag:
+            return z['rec'].item()
+        print('[part_split] SAM 3 cache made with other words or another view rule — made again', flush=True)
     from image_to_3d.parts.parts import Sam3Parts
     from image_to_3d import tick, acc
     S3 = Sam3Parts()
     tick('part_split SAM 3 model load', key='sam', sync=True)
-    words = [w['word'] for w in json.load(open(os.path.join(HERE, 'sam3_part_vocab.json')))['words']]
-    rec = {}
-    for f, _ in views_of(views_dir)[0]:
+    rec, best = {}, {}
+    for vi, (f, _) in enumerate(views_of(views_dir)[0]):
         a = np.asarray(Image.open(os.path.join(views_dir, f)).convert('RGBA'))
         al = a[..., 3:4].astype(np.float32) / 255
         rgb = (a[..., :3] * al + np.array([200, 200, 200]) * (1 - al)).astype(np.uint8)
@@ -159,9 +169,13 @@ def sam3_instances(views_dir, cache):
             torch.cuda.synchronize()
             acc('sam3 image encoding', time.time() - tq)
         insts = []
+        asked = words if vi < 2 or keep_at <= 0 else [w for w in words if best.get(w, 0.0) >= keep_at]
         with torch.autocast('cuda', dtype=torch.bfloat16):
-            res = S3.query_many(view, words)
-        for w, (ms, sc) in zip(words, res):
+            res = S3.query_many(view, asked)
+        if vi < 2:
+            for w in asked:
+                best[w] = max(best.get(w, 0.0), S3.max_score[w])
+        for w, (ms, sc) in zip(asked, res):
             tq = time.time()
             for m, s in zip(ms, sc):
                 small = np.asarray(Image.fromarray(m).resize((R, R), Image.NEAREST))
@@ -170,13 +184,13 @@ def sam3_instances(views_dir, cache):
             acc('instances resized to R² and packed', time.time() - tq)
         rec[f] = dict(obj=np.packbits(np.asarray(Image.fromarray(a[..., 3] > 127).resize((R, R), Image.NEAREST))),
                       insts=insts)
-        print(f'[part_split] SAM 3 {f}: {len(insts)} instances from {len(words)} words', flush=True)
+        print(f'[part_split] SAM 3 {f}: {len(insts)} instances from {len(asked)} of {len(words)} words', flush=True)
     # done with SAM 3 (fp32, ≈ 3.4 GB): off the GPU before the mesh work (10-15 VRAM: 6.2 GB peak with it resident)
     S3.model.to('cpu')
     del view
     torch.cuda.empty_cache()
     if cache:
-        np.savez_compressed(cache, rec=np.array(rec, dtype=object))
+        np.savez_compressed(cache, rec=np.array(rec, dtype=object), made=np.array(tag, dtype=object))
     return rec
 
 

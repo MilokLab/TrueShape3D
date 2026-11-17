@@ -1,5 +1,5 @@
 {
- "about": "SAM 3 part-evidence vocabulary (stage 2): 238 words \u2014 part/shape nouns (SA-Co, WordNet) + part names across fields, cut by greedy set cover on SAM 3 text embedding at 0.54 (191) joined with the one at 0.48 (87; 47 not in the first). Many masks per view are used as merge/split evidence, never the top one alone (user, 2026-10-06).",
+ "about": "SAM 3 part-evidence vocabulary (stage 2): 191 words (11-18 user: 238 → 191). The 238: part/shape nouns (SA-Co, WordNet) + part names across fields, cut by greedy set cover on SAM 3 text embedding at 0.54 (191) joined with the one at 0.48 (87; 47 not in the first) (10-06). 11-18: the words that only find what other words find taken out — a word's duplicates judged by what SAM 3 segments, not by its meaning (a wing word finding a car's wheels): all 238 words on 109 views of 38 objects (the five test objects and the 33 game assets' views), instances in one view with mask IoU >= 0.9 counted as one part, the fewest words whose instances stand for every instance (greedy cover) kept (85 of the 132 that found anything; 47 out); the 106 words that found nothing kept (no evidence either way). Each object left out in turn: 97.5 % of its instances still found as the same part. Many masks per view are used as merge/split evidence, never the top one alone (user, 2026-10-06).",
  "words": [
   {
    "word": "jackhammer"
@@ -8,22 +8,10 @@
    "word": "propeller blade"
   },
   {
-   "word": "spigot"
-  },
-  {
    "word": "headband"
   },
   {
-   "word": "flute"
-  },
-  {
-   "word": "chime"
-  },
-  {
    "word": "rail"
-  },
-  {
-   "word": "detector"
   },
   {
    "word": "altar"
@@ -33,9 +21,6 @@
   },
   {
    "word": "steeple"
-  },
-  {
-   "word": "breastplate"
   },
   {
    "word": "bedcover"
@@ -60,9 +45,6 @@
   },
   {
    "word": "notebook"
-  },
-  {
-   "word": "heater"
   },
   {
    "word": "bathroom"
@@ -101,9 +83,6 @@
    "word": "backrest"
   },
   {
-   "word": "barrel"
-  },
-  {
    "word": "wristwatch"
   },
   {
@@ -122,22 +101,10 @@
    "word": "speedometer"
   },
   {
-   "word": "clipboard"
-  },
-  {
    "word": "telephone"
   },
   {
-   "word": "shoehorn"
-  },
-  {
    "word": "hem"
-  },
-  {
-   "word": "fuselage"
-  },
-  {
-   "word": "aileron"
   },
   {
    "word": "door"
@@ -200,9 +167,6 @@
    "word": "collar"
   },
   {
-   "word": "tape"
-  },
-  {
    "word": "rifle"
   },
   {
@@ -213,9 +177,6 @@
   },
   {
    "word": "primer"
-  },
-  {
-   "word": "propeller"
   },
   {
    "word": "hull"
@@ -234,9 +195,6 @@
   },
   {
    "word": "hook"
-  },
-  {
-   "word": "pulley"
   },
   {
    "word": "wall"
@@ -263,13 +221,7 @@
    "word": "leg"
   },
   {
-   "word": "product"
-  },
-  {
    "word": "short"
-  },
-  {
-   "word": "gemstone"
   },
   {
    "word": "computer"
@@ -290,9 +242,6 @@
    "word": "enclosure"
   },
   {
-   "word": "clamp"
-  },
-  {
    "word": "nail"
   },
   {
@@ -305,13 +254,7 @@
    "word": "engraving"
   },
   {
-   "word": "xylophone"
-  },
-  {
    "word": "bezel"
-  },
-  {
-   "word": "housing"
   },
   {
    "word": "ophthalmoscope"
@@ -329,9 +272,6 @@
    "word": "float"
   },
   {
-   "word": "heat shield"
-  },
-  {
    "word": "rocket booster"
   },
   {
@@ -339,9 +279,6 @@
   },
   {
    "word": "deck"
-  },
-  {
-   "word": "porthole"
   },
   {
    "word": "hood"
@@ -392,15 +329,6 @@
    "word": "flower"
   },
   {
-   "word": "rock"
-  },
-  {
-   "word": "moss"
-  },
-  {
-   "word": "paw"
-  },
-  {
    "word": "shell"
   },
   {
@@ -419,16 +347,10 @@
    "word": "shoe"
   },
   {
-   "word": "ball"
-  },
-  {
    "word": "structure"
   },
   {
    "word": "curtain"
-  },
-  {
-   "word": "monument"
   },
   {
    "word": "chicken"
@@ -440,19 +362,10 @@
    "word": "towel"
   },
   {
-   "word": "facade"
-  },
-  {
-   "word": "cover"
-  },
-  {
    "word": "sweatshirt"
   },
   {
    "word": "dashboard"
-  },
-  {
-   "word": "shutter"
   },
   {
    "word": "bookshelf"
@@ -476,12 +389,6 @@
    "word": "sole"
   },
   {
-   "word": "cross"
-  },
-  {
-   "word": "bell"
-  },
-  {
    "word": "hedge"
   },
   {
@@ -491,34 +398,16 @@
    "word": "oximeter"
   },
   {
-   "word": "cartoon"
-  },
-  {
-   "word": "stretcher"
-  },
-  {
    "word": "tableware"
   },
   {
    "word": "cladding"
   },
   {
-   "word": "patina"
-  },
-  {
    "word": "overlay"
   },
   {
-   "word": "steamer"
-  },
-  {
    "word": "layer"
-  },
-  {
-   "word": "battlement"
-  },
-  {
-   "word": "crusher"
   },
   {
    "word": "cutout"
@@ -533,19 +422,10 @@
    "word": "stile"
   },
   {
-   "word": "lathe"
-  },
-  {
    "word": "skylight"
   },
   {
-   "word": "seal"
-  },
-  {
    "word": "quarters"
-  },
-  {
-   "word": "magnet"
   },
   {
    "word": "lager"
@@ -563,9 +443,6 @@
    "word": "shroud"
   },
   {
-   "word": "goalpost"
-  },
-  {
    "word": "microchip"
   },
   {
@@ -579,9 +456,6 @@
   },
   {
    "word": "oar"
-  },
-  {
-   "word": "watchtower"
   },
   {
    "word": "playpen"
@@ -632,13 +506,7 @@
    "word": "dial"
   },
   {
-   "word": "overhang"
-  },
-  {
    "word": "button"
-  },
-  {
-   "word": "pen"
   },
   {
    "word": "seatbelt"
@@ -671,9 +539,6 @@
    "word": "chain"
   },
   {
-   "word": "bowl"
-  },
-  {
    "word": "leaf"
   },
   {
@@ -701,16 +566,10 @@
    "word": "fortification"
   },
   {
-   "word": "column"
-  },
-  {
    "word": "backpack"
   },
   {
    "word": "strip"
-  },
-  {
-   "word": "gasket"
   },
   {
    "word": "refractometer"

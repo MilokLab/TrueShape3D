@@ -6,6 +6,7 @@ part_split.py and taken out 10-18 (git history before that commit).
 import os
 import time
 
+import numpy as np
 import torch
 from image_to_3d import paths  # noqa: E402  (the models' fp16 copies, 11-02)
 
@@ -59,9 +60,15 @@ class Sam3Parts:
     def query_many(self, view, texts, threshold=THRESHOLD, batch=None):
         """query() for several words, `batch` (SAM3_BATCH, default 2) per forward: the view's features repeated, each word's
         own cached text features stacked (the same ones query() uses). 10-15: 48 words, batch 2: every score equal, every
-        mask but one equal (12 px of 26 000), 1.8× faster, peak 5.05 GB; batch 4 2.5× but 5.8 GB (over 6 on the device)."""
+        mask but one equal (12 px of 26 000), 1.8× faster, peak 5.05 GB; batch 4 2.5× but 5.8 GB (over 6 on the device).
+        (11-18 user: 3 by default where it fits.) A forward none of whose words scores over the threshold (score = sigmoid of the
+        query logit × sigmoid of the presence logit, as the post-processing reads it — about nine queries in ten) gives
+        no instance: its post-processing (every mask scaled to the picture, to the CPU) is skipped, the result the same.
+        self.max_score[word]: each word's best score in the view (any value — the hierarchical search's record)."""
         from transformers.models.sam3.modeling_sam3 import Sam3VisionEncoderOutput
-        B = int(batch or os.environ.get('SAM3_BATCH', '2'))
+        # (11-18) 3 by default when the card has the room (peak 5.6–6.0 GB on 109 views at 3, 5.05 at 2 — 10-15), else 2
+        B = int(batch or os.environ.get('SAM3_BATCH') or (3 if torch.cuda.mem_get_info()[0] >= 6.8e9 else 2))
+        self.max_score = {}
         if B <= 1:
             return [self.query(view, w, threshold) for w in texts]
         out_all = []
@@ -90,6 +97,15 @@ class Sam3Parts:
                     object.__setattr__(emb, k, val)
             am = torch.cat([self.text[w][1] for w in ws])
             out = self.model(vision_embeds=vb, text_embeds=emb, attention_mask=am)
+            sc = out.pred_logits.float().sigmoid()
+            if getattr(out, 'presence_logits', None) is not None:
+                sc = sc * out.presence_logits.float().sigmoid()
+            best = sc.reshape(n, -1).max(1).values.cpu().numpy()
+            self.max_score.update({w: float(b) for w, b in zip(ws, best)})
+            if not (best > threshold).any():
+                H, W = view['sizes'][0]
+                out_all += [(np.zeros((0, H, W), bool), np.zeros(0, np.float32)) for _ in ws]
+                continue
             rs = self.proc.post_process_instance_segmentation(out, threshold=threshold, mask_threshold=0.5,
                                                               target_sizes=view['sizes'] * n)
             out_all += [(r['masks'].cpu().numpy().astype(bool), r['scores'].float().cpu().numpy()) for r in rs]

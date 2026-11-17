@@ -59,7 +59,7 @@ SWITCHES = {
     # (11-17 user: only what the settled pipeline needs on the page) gone from it, each at its default and still an
     # argument or an environment variable of make_asset: thin lines (--lines 1), symmetry (--mirror 1: decided from the
     # drawings), straight railings (--rails 0, legacy), LOD2 (the LOD face counts say it), SAM 3 batched queries
-    # (SAM3_BATCH 2), the projection correction and the seed candidates (not on the default path), model downloads
+    # (SAM3_BATCH: 3 or 2 by the free memory), the projection correction and the seed candidates (not on the default path), model downloads
     # (HF_ONLINE: the weights come at the installation, a run reads them offline)
     # (11-17 user) stage 5 and 6 stay; each of their functions and the thin lines a switch, all on — with the repairs,
     # the face-on cut and the alignment all off the parts and their relations are not made either (~3 min less)
@@ -385,7 +385,7 @@ def command(j):
     if j.get('part') == 'shape':
         cmd += ['--until', 'analysis']
     # the texture's colours: make_asset's one texture line (projection registered + blended, then matched) — no choice (10-18)
-    env = {'TIME_DETAIL': '1', 'SAM3_BATCH': '2', 'PROJ': '1'}
+    env = {'TIME_DETAIL': '1', 'PROJ': '1'}            # (SAM3_BATCH: parts.py picks 3 or 2 by the card's free memory)
     if sw.get('tex_repaint'):
         env['TEX_REPAINT'] = '1'
     if j.get('mat_rough') is not None:
