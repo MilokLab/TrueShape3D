@@ -624,7 +624,14 @@ def main():
         os.makedirs(P('s1'), exist_ok=True)
         if a.vote_first:
             # (11-11) the skeleton only, its 64³ decoder output kept (s0/skel.npz); one seed, no pick
-            rec['seed_used'] = a.seed if a.seed is not None else int(rec.get('seed_used', 42))
+            # (11-18 user) no seed given: a new random one per job, not a fixed 42 — the page showed "random when
+            # unchecked" while every run took 42; a job continued from a later step keeps the seed it used
+            if a.seed is not None:
+                rec['seed_used'] = a.seed
+            elif rec.get('seed_used') is None:
+                import secrets
+                rec['seed_used'] = secrets.randbelow(2 ** 31)
+            print(f'[make_asset] seed {rec["seed_used"]}', flush=True)
             os.makedirs(P('s0'), exist_ok=True)
             run([PY, *M('generate_mv'), P('gen'), vd], log,
                 env=dict({'RES': str(a.res), 'NUM_VIEWS': str(len(real)), 'POST': '0', 'TEX': '0', 'BALLOT_PNG': P('ballot.png'),

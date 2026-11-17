@@ -1251,7 +1251,7 @@ $('#flip').onchange=()=>{sure=true;const j=J.find(x=>x.id===sel);if(j)ask(j)};
 window.onresize=()=>{const j=J.find(x=>x.id===sel);if(j)drawViews(j)};
 $('#go').onclick=async()=>{const j=J.find(x=>x.id===sel);if(!j)return;
  const body={views:views.map(v=>({index:v.index,role:v.role,on:v.on})),flip:$('#flip').checked,top_rot:topRot,label:$('#label').value,length:+$('#length').value,
-  quality:q,seed:$('#seedfix').checked?$('#seed').value:'',outdir:od.value.trim(),switches:sw,mat_rough:($('#matRough')||{}).value||'',mat_metal:($('#matMetal')||{}).value||'',seed_pick:($('#seedPick')||{}).value||'',lods:($('#lods')||{}).value||''};
+  quality:q,seed:$('#seedfix').checked?$('#seed').value:($('#seed').value=String(Math.floor(Math.random()*2**31))),outdir:od.value.trim(),switches:sw,mat_rough:($('#matRough')||{}).value||'',mat_metal:($('#matMetal')||{}).value||'',seed_pick:($('#seedPick')||{}).value||'',lods:($('#lods')||{}).value||''};
  const r=await fetch('/api/job/'+j.id+'/start',{method:'POST',body:JSON.stringify(body)});const o=await r.json();
  $('#msg').textContent=r.ok?t('go.shape_queued'):errText(o.error,o.args);refresh();};
 $('#tex').onclick=async()=>{const j=J.find(x=>x.id===sel);if(!j)return;
