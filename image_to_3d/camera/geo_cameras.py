@@ -70,7 +70,7 @@ def run_vggt(paths, dev):
         # angles within 1.2° and points within 0.1 % of the object of the CPU fp32 run, 160 s → 3 s)
         wdt = torch.bfloat16 if (dev == 'cuda' and os.environ.get('VGGT_DTYPE', 'bf16') == 'bf16') else None
         if key not in _MODELS:
-            m_ = VGGT.from_pretrained(i3d_paths.model('facebook/VGGT-1B-Commercial'))
+            m_ = i3d_paths.built(lambda: VGGT.from_pretrained(i3d_paths.model('facebook/VGGT-1B-Commercial')))   # (11-18: 25 → 3 s, same weights)
             m_.track_head = None        # (only used with query points, never given here — its weights not carried)
             if wdt:
                 # the aggregator's linear and conv weights only (most of the model): its heads run part of their work
@@ -110,7 +110,7 @@ def run_vggt(paths, dev):
 def run_mapanything(paths, dev):
     from mapanything.models import MapAnything
     from mapanything.utils.image import load_images
-    model = MapAnything.from_pretrained(i3d_paths.model('facebook/map-anything-apache')).to(dev).eval()
+    model = i3d_paths.built(lambda: MapAnything.from_pretrained(i3d_paths.model('facebook/map-anything-apache'))).to(dev).eval()
     views = load_images(paths)
     with torch.no_grad():
         preds = model.infer(views, memory_efficient_inference=True, use_amp=dev == 'cuda', amp_dtype='bf16',

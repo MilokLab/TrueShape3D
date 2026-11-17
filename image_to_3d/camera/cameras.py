@@ -373,7 +373,7 @@ AXIS_NAME = ('x 폭', 'y 길이', 'z 높이')
 
 def _dino_patches(vdir, views, ids, S=512, P=16):
     from transformers import AutoModel
-    model = AutoModel.from_pretrained(paths.DINO).to('cuda').eval()
+    model = paths.built(lambda: AutoModel.from_pretrained(paths.DINO)).to('cuda').eval()
     g = S // P
     out = {}
     for i in ids:

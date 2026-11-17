@@ -32,7 +32,7 @@ def bg_model_mask(image):
         import torch
         from transformers import AutoModelForImageSegmentation
         from image_to_3d import held
-        net = held('birefnet', lambda: AutoModelForImageSegmentation.from_pretrained(BIREFNET_DIR, trust_remote_code=True))
+        net = held('birefnet', lambda: paths.built(lambda: AutoModelForImageSegmentation.from_pretrained(BIREFNET_DIR, trust_remote_code=True)))
         net = net.to('cuda', torch.float16).eval()
         mean = torch.tensor([0.485, 0.456, 0.406], device='cuda').view(1, 3, 1, 1)
         std = torch.tensor([0.229, 0.224, 0.225], device='cuda').view(1, 3, 1, 1)

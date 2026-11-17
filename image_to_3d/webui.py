@@ -291,13 +291,17 @@ def chosen_gpu(st=None):
 
 
 def gpu_env(g):
-    """A job's environment for its GPU: only that card visible (every step uses 'the' CUDA device), and the token cap
-    in proportion to its memory (TOKEN_CAP 8 000 was set for 8 GB) unless TOKEN_CAP is set by hand."""
+    """A job's environment for the GPU chosen on the page: only that card visible (every step uses 'the' CUDA device),
+    its memory (GPU_GB — make_asset runs the depth witnesses side by side on 16 GB or more), and the shape's and the
+    texture's token caps in proportion to it (TOKEN_CAP 8 000 and TEX_TOKEN_CAP 12 000 were set for 8 GB) unless set
+    by hand (11-18: the settings follow the card chosen, nothing to pick)."""
     if not g:
         return {}
-    env = {'CUDA_VISIBLE_DEVICES': g['uuid']}
+    env = {'CUDA_VISIBLE_DEVICES': g['uuid'], 'GPU_GB': f"{g['mem'] / 1024:.1f}"}
     if not os.environ.get('TOKEN_CAP'):
         env['TOKEN_CAP'] = str(int(8000 * g['mem'] / 8192))
+    if not os.environ.get('TEX_TOKEN_CAP'):
+        env['TEX_TOKEN_CAP'] = str(max(12000, int(12000 * g['mem'] / 8192)))
     return env
 
 

@@ -104,10 +104,26 @@ def texels(UV, F, V, N, H, W, HV, HF):
     return dict(cov=cov.cpu().numpy(), fid=fid.cpu().numpy(), uvw=uvw, point=q, record=rec)
 
 
+_NEAREST = {}
+
+
+def nearest_covered(cov):
+    """(iy, ix): each texel's nearest covered texel (scipy's exact distance transform), kept per coverage mask — one
+    bake fills its colour, material, normal and occlusion maps over the same charts (11-18 optimisation: five
+    transforms of 4096² took 9.7 s; the same mask gives the same indices)."""
+    import hashlib
+    from scipy import ndimage
+    key = (cov.shape, hashlib.blake2b(np.packbits(cov).tobytes(), digest_size=16).digest())
+    if key not in _NEAREST:
+        _NEAREST.clear()
+        _, (iy, ix) = ndimage.distance_transform_edt(~cov, return_indices=True)
+        _NEAREST[key] = (iy, ix)
+    return _NEAREST[key]
+
+
 def fill_gutters(img, cov):
     """The texels no face covers take their nearest covered texel's value (bilinear lookups across a seam)."""
-    from scipy import ndimage
     if (~cov).any():
-        _, (iy, ix) = ndimage.distance_transform_edt(~cov, return_indices=True)
+        iy, ix = nearest_covered(cov)
         img[~cov] = img[iy[~cov], ix[~cov]]
     return img

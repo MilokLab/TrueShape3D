@@ -84,7 +84,7 @@ def _model():
         from transformers import AutoModel
         from image_to_3d import held
         dev = 'cuda' if torch.cuda.is_available() else 'cpu'
-        _D['model'] = held('dinov3', lambda: AutoModel.from_pretrained(DINO, dtype=torch.float32)).to(dev).eval()   # (fp16: NaN features)
+        _D['model'] = held('dinov3', lambda: paths.built(lambda: AutoModel.from_pretrained(DINO, dtype=torch.float32))).to(dev).eval()   # (fp16: NaN features)
         _D['dev'] = dev
 
 

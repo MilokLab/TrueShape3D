@@ -30,14 +30,14 @@ PRELOAD = ('numpy', 'scipy.ndimage', 'scipy.spatial', 'torch', 'torch.nn.functio
 def _birefnet():
     from transformers import AutoModelForImageSegmentation
     from image_to_3d import paths
-    return AutoModelForImageSegmentation.from_pretrained(paths.BIREFNET, trust_remote_code=True).eval()
+    return paths.built(lambda: AutoModelForImageSegmentation.from_pretrained(paths.BIREFNET, trust_remote_code=True)).eval()
 
 
 def _dinov3():
     import torch
     from transformers import AutoModel
     from image_to_3d import paths
-    return AutoModel.from_pretrained(paths.DINO, dtype=torch.float32).eval()
+    return paths.built(lambda: AutoModel.from_pretrained(paths.DINO, dtype=torch.float32)).eval()
 
 
 def _moge2():
@@ -46,7 +46,7 @@ def _moge2():
     # GPUs this project runs on (8.0+, Triton installed) without asking. Checked: a forked child's depth equal to 0.0)
     from moge.model.v2 import MoGeModel
     from image_to_3d import paths
-    return MoGeModel.from_pretrained(paths.model('Ruicheng/moge-2-vitl-normal', 'model.pt')).eval()
+    return paths.built(lambda: MoGeModel.from_pretrained(paths.model('Ruicheng/moge-2-vitl-normal', 'model.pt'))).eval()
 
 
 MODEL_LOADERS = {'birefnet': _birefnet, 'dinov3': _dinov3, 'moge2': _moge2}

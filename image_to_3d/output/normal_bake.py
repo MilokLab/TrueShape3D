@@ -112,7 +112,8 @@ def bake(V, F, UV, N, HV, HF, H, W, chunk=1 << 21):
     c = cov.cpu().numpy()
     img[c] = torch.nn.functional.normalize(out, dim=1).cpu().numpy()
     # the empty texels from their nearest covered one: no flat line where a bilinear lookup crosses a seam
-    _, (iy, ix) = ndimage.distance_transform_edt(~c, return_indices=True)
+    from image_to_3d.output.high_low import nearest_covered
+    iy, ix = nearest_covered(c)
     img = img[iy, ix]
     return np.clip(np.round((img * 0.5 + 0.5) * 255), 0, 255).astype(np.uint8), float(flat.float().mean())
 

@@ -85,10 +85,9 @@ runtime/envs/main/bin/python -m image_to_3d.make_asset samples/biplane_4v_v2.png
 카드에 맞춘 값)을 넘으면 128씩 낮춥니다. 가늘고 긴 물체(선박 등)는 1536까지 올라가고, 크고 꽉 찬 물체는 1024 이하로
 내려갑니다. 뒤따르는 닫힌 면 만들기와 면 수 감축도 그 해상도를 따라갑니다.
 
-**실측 (RTX 3060 Ti 8 GB, WSL2, 자동차 4시점 시트, `low`, 텍스처·LOD 포함, 2026-10-27):** 전체 약 33분, VRAM 최대 약
-5.2 GiB(이 프로그램 몫), RAM 최대 약 11 GB, 작업 폴더 1.4 GB. 이 측정 뒤 면 줄이기를 fast-simplification으로 바꿔 그 단계가
-약 10분에서 1분 안팎으로 줄었으므로 전체는 약 24분으로 예상합니다(전체 재측정은 아직). 11-16에 시점별 3DGS 단계(이 측정에서 약 5분)를 빼고 깊이 증인의 투표로
-바꿨으므로 그만큼 더 줄어듭니다(재측정 전).
+**실측 (RTX 3060 Ti 8 GB, WSL2, 복엽기 4시점 시트, `low`, 텍스처·LOD 포함, 2026-11-18):** 처음부터 끝까지 약 16분,
+VRAM 최대 약 5.6 GB(이 프로그램 몫), RAM 최대 약 16 GB(RAM 24 GB 기기에서 증인 단계의 CPU 병행 포함 — 16 GB 기기는 차례로
+돌려 더 적게 씀). 이전 측정(2026-10-27, 자동차, 약 33분) 뒤 면 줄이기 교체, 3DGS 단계 삭제, 모델 읽기·굽기 최적화가 들어갔습니다.
 
 ## 구성
 
@@ -147,9 +146,9 @@ HF_TOKEN=hf_... setup/install.sh        # 1–2 h, everything into runtime/
 ./asset_maker.sh                        # http://localhost:8765 (Windows/WSL: double-click asset_maker.cmd)
 ```
 
-Measured on an RTX 3060 Ti 8 GB (WSL2, a car's four-view sheet, `low`, texture and LODs included, 2026-10-27): about
-33 min, about 5.2 GiB VRAM, about 11 GB RAM. The face reduction has since moved to fast-simplification (about 10 min →
-about 1 min), so about 24 min is expected (not re-measured end to end yet).
+Measured on an RTX 3060 Ti 8 GB (WSL2, a biplane's four-view sheet, `low`, texture and LODs included, 2026-11-18): about
+16 min end to end, about 5.6 GB VRAM, about 16 GB RAM (on a 24 GB machine, the witnesses' CPU run alongside; a 16 GB
+machine runs them one after another).
 **Built with DINOv3** — Meta's DINOv3 conditions the generator and gives the part features ([DINOv3 License](https://ai.meta.com/resources/models-and-libraries/dinov3-license)).
 **License:** source-available, free for noncommercial use — [PolyForm Noncommercial 1.0.0](LICENSE). Using the
 generator for a commercial purpose (for example to make assets for a paid game, products for sale or client work, or

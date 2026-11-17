@@ -106,7 +106,7 @@ Hugging Face의 DINOv3는 Meta가 직접 승인합니다. 승인이 오지 않�
 `PYTHONPATH=. runtime/envs/main/bin/python setup/download_weights.py`
 
 **VRAM 부족(out of memory)** — 다른 GPU 프로그램(게임, 브라우저의 하드웨어 가속 등)을 끄세요. 그래도 부족하면
-`TOKEN_CAP`을 낮춥니다(기본 8,000. 낮을수록 형상 해상도가 내려갑니다).
+`TOKEN_CAP`을 낮춥니다(기본 8,000. 낮을수록 형상 해상도가 내려갑니다). 웹 화면에서 GPU를 고르면 그 VRAM에 맞춰 형상·텍스처 토큰 상한(`TOKEN_CAP`, `TEX_TOKEN_CAP`)이 비례해 커지고, VRAM 16 GB·RAM 32 GB 이상이면 깊이 증인 모델 두 묶음을 동시에 돌립니다(`GPU_GB`, `WITNESS_PARALLEL_GB`; 11-18).
 
 **Windows에서 `asset_maker.cmd`가 바로 닫힘** — 설치가 끝나지 않은 경우입니다. 창에 남은 메시지를 확인하세요.
 저장소가 기본 WSL 배포판이 아닌 곳에 있으면, 탐색기에서 `\\wsl.localhost\<배포판>\...` 경로로 들어가 실행하면 그

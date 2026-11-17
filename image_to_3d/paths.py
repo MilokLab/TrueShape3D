@@ -144,3 +144,37 @@ def label_font(size):
                  '/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf']
         _FONT.append(next((c for c in cands if c and os.path.exists(c)), None))
     return ImageFont.truetype(_FONT[0], size) if _FONT[0] else ImageFont.load_default(size)
+
+
+def no_init():
+    """A context in which a model is built without drawing its starting weights: the initialisers (torch.nn.init's and
+    Tensor.uniform_ / normal_) leave the tensor as allocated. Only for a model whose every weight is then loaded from
+    its file (strict) — 11-18 optimisation: MapAnything spent 13 of its 33 s load drawing random numbers it then
+    overwrote. Checked bit for bit against the usual load where it is used."""
+    import contextlib
+    import torch
+
+    @contextlib.contextmanager
+    def ctx():
+        names = [n for n in ('uniform_', 'normal_', 'trunc_normal_', 'kaiming_uniform_', 'kaiming_normal_', 'xavier_uniform_',
+                             'xavier_normal_', 'constant_', 'zeros_', 'ones_', 'orthogonal_', 'eye_') if hasattr(torch.nn.init, n)]
+        saved = {n: getattr(torch.nn.init, n) for n in names}
+        tsaved = {n: getattr(torch.Tensor, n) for n in ('uniform_', 'normal_')}
+        try:
+            for n in names:
+                setattr(torch.nn.init, n, lambda t, *a, **k: t)
+            for n in tsaved:
+                setattr(torch.Tensor, n, lambda self, *a, **k: self)
+            yield
+        finally:
+            for n, f in saved.items():
+                setattr(torch.nn.init, n, f)
+            for n, f in tsaved.items():
+                setattr(torch.Tensor, n, f)
+    return ctx()
+
+
+def built(make):
+    """make() under no_init() — for a loader passed as a function (the resident models' held())."""
+    with no_init():
+        return make()

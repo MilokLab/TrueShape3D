@@ -214,10 +214,19 @@ def main():
         coords, attrs, share = no_black(coords, attrs, g, *((HV, HF) if HV is not None else (V, F)))
         print(f'[bake] surface reading only empty voxels: {share:.3f} → filled from the nearest held colour', flush=True)
     f = torch.tensor(F, dtype=torch.int32)
-    glb = o_voxel.postprocess.to_glb(
-        vertices=v.cuda(), faces=f.cuda(), attr_volume=attrs, coords=coords,
-        attr_layout=r['layout'], grid_size=g, aabb=[[-0.5, -0.5, -0.5], [0.5, 0.5, 0.5]],
-        decimation_target=len(v) * 4, texture_size=size, remesh=False, use_tqdm=False)
+    # (11-18 optimisation) with the master (HIGH) every texel of to_glb's textures is written again below — the covered
+    # ones read on the master, the rest from their nearest covered one — so its inpainting of the gaps (Telea, four
+    # 4096² maps: 17 s) is left out there; the output the same, pixel for pixel
+    import contextlib
+    from unittest import mock
+    skip_inpaint = (contextlib.nullcontext() if HV is None else
+                    mock.patch.object(o_voxel.postprocess.cv2, 'inpaint',            # (as cv2: one channel back as 2-D)
+                                      lambda img, *a, **k: img[..., 0] if img.ndim == 3 and img.shape[-1] == 1 else img))
+    with skip_inpaint:
+        glb = o_voxel.postprocess.to_glb(
+            vertices=v.cuda(), faces=f.cuda(), attr_volume=attrs, coords=coords,
+            attr_layout=r['layout'], grid_size=g, aabb=[[-0.5, -0.5, -0.5], [0.5, 0.5, 0.5]],
+            decimation_target=len(v) * 4, texture_size=size, remesh=False, use_tqdm=False)
     # the shading normals split at the folds over SHADE_SHARP (30°; 0 = trimesh's own, every face around a vertex
     # averaged) and weighted toward the large faces (shade_normals.py, 10-28 user) — before the colours and the normal
     # map, which read them: the corners whose normal stood over 20° off their face 14 % → 3.6 % on the shuttle
@@ -335,7 +344,8 @@ def main():
         ao = np.ones((Hh, Ww), np.float32)
         ao[cov] = aot[0, ..., 0].cpu().numpy()[cov]
         if (~cov).any():
-            _, (iy, ix) = ndi.distance_transform_edt(~cov, return_indices=True)
+            from image_to_3d.output.high_low import nearest_covered
+            iy, ix = nearest_covered(cov)
             ao[~cov] = ao[iy[~cov], ix[~cov]]
         mr = np.asarray(mrt.convert('RGB')).copy() if mrt is not None else np.stack(
             [np.full((Hh, Ww), 255, np.uint8), np.full((Hh, Ww), int(255 * (mat.roughnessFactor or 1.0)), np.uint8),

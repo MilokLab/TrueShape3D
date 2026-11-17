@@ -309,9 +309,9 @@ def project(tex, uv, verts_glb, faces, normals_glb, views_dir, gen_grid, master=
     # charts and the triangles too small in UV to hold a texel centre — still held the generator's colours to_glb's
     # inpaint put there before this recolouring (a black car's: dark), and a face samples them; each now takes the
     # colour of the nearest covered texel (23 % of the car's gutter texels were > 40 levels darker than their chart)
-    from scipy import ndimage
+    from image_to_3d.output.high_low import nearest_covered
     covn = cov.cpu().numpy()
     if (~covn).any() and covn.any():
-        _, (iy, ix) = ndimage.distance_transform_edt(~covn, return_indices=True)
+        iy, ix = nearest_covered(covn)
         res[~covn] = res[iy[~covn], ix[~covn]]
     return res, share

@@ -67,7 +67,9 @@ def run_mapanything(sets):
     # (336) instead: a third of the tokens
     from image_to_3d import tick
     tick('witness MapAnything imports', key='w')
-    model = MapAnything.from_pretrained(paths.model('facebook/map-anything-apache')).to('cuda').eval()
+    with paths.no_init():                       # (11-18: built without random weights — the file's, bit for bit; 43 → ~4 s)
+        model = MapAnything.from_pretrained(paths.model('facebook/map-anything-apache'))
+    model = model.to('cuda').eval()
     tick('witness MapAnything model load', key='w', sync=True)
     for vs, out in sets:
         views = [dict(img=torch.tensor(v['rgb']), intrinsics=torch.tensor(v['K']), camera_poses=torch.tensor(v['c2w']),
@@ -87,7 +89,7 @@ def run_da3(sets):
     from depth_anything_3.api import DepthAnything3
     from image_to_3d import tick
     tick('witness DepthAnything3 imports', key='w')
-    model = DepthAnything3.from_pretrained(paths.model('depth-anything/DA3-BASE')).to('cuda')
+    model = paths.built(lambda: DepthAnything3.from_pretrained(paths.model('depth-anything/DA3-BASE'))).to('cuda')
     tick('witness DepthAnything3 model load', key='w', sync=True)
     for vs, out in sets:
         ext = np.stack([np.linalg.inv(v['c2w']) for v in vs])            # OpenCV world-to-camera
@@ -104,7 +106,7 @@ def run_moge2(sets):
     from moge.model.v2 import MoGeModel
     from image_to_3d import tick
     tick('witness MoGeModel imports', key='w')
-    model = MoGeModel.from_pretrained(paths.model('Ruicheng/moge-2-vitl-normal', 'model.pt')).to('cuda').eval()
+    model = paths.built(lambda: MoGeModel.from_pretrained(paths.model('Ruicheng/moge-2-vitl-normal', 'model.pt'))).to('cuda').eval()
     tick('witness MoGeModel model load', key='w', sync=True)
     for vs, out in sets:
         for v in vs:

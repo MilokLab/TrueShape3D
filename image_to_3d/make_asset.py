@@ -99,6 +99,26 @@ def weight_files():
     }
 
 
+def gpu_gb():
+    """The memory of the GPU this job runs on, GB: GPU_GB (the web page sets it for the card chosen), else the visible
+    card's total by nvidia-smi; 0 when it cannot say."""
+    if os.environ.get('GPU_GB'):
+        return float(os.environ['GPU_GB'])
+    try:
+        out = subprocess.run(['nvidia-smi', '--query-gpu=memory.total', '--format=csv,noheader,nounits',
+                              '-i', gpu_smi.visible_gpu()], capture_output=True, text=True, timeout=20).stdout
+        return float(out.split()[0]) / 1024
+    except (OSError, ValueError, IndexError, subprocess.SubprocessError):
+        return 0.0
+
+
+def hw_parallel_witnesses():
+    """(11-18) The depth witnesses' two processes at once: the card WITNESS_PARALLEL_GB (16) or more, RAM 32 GB or more."""
+    import psutil
+    return (gpu_gb() >= float(os.environ.get('WITNESS_PARALLEL_GB', '16'))
+            and psutil.virtual_memory().total >= 32 * 2 ** 30 * 0.97)
+
+
 _PREFETCHED = set()
 PREFETCH_AT = {'cameras': 'witness', 'qem': 'texture'}     # step running → the step whose weights are read meanwhile
 PREFETCH_WAIT = {}     # step running → the log line its read-ahead waits for (none now)
@@ -710,7 +730,8 @@ def main():
         # then its transformed ones — in its one process: every depth equal to the separate runs' (MoGe-2's three sets
         # and MapAnything's two on the pickup, max difference 0), its weights read once instead of two or three times)
         n_v = len(json.load(open(os.path.join(VD(), 'views.json')))['real'])
-        for py, models in ((GEO_PY, ('mapanything',)), (MONO_PY, ('da3', 'moge2'))):
+
+        def env_group(py, models):
             for m in models:
                 if n_v < 2 and m in ('mapanything', 'da3'):
                     continue
@@ -725,6 +746,21 @@ def main():
                         if not (os.path.isdir(o_.replace('{model}', m)) and os.listdir(o_.replace('{model}', m))):
                             rec.setdefault('witness_failed', {})[f'{m}/{t}' if t else m] = str(e)[:200]
                     print(f'[make_asset] witness {m} failed — left out ({str(e)[:100]})', flush=True)
+        groups = ((GEO_PY, ('mapanything',)), (MONO_PY, ('da3', 'moge2')))
+        if hw_parallel_witnesses():
+            # (11-18, the GPU chosen) a card of WITNESS_PARALLEL_GB (16) or more and RAM of 32 GB: MapAnything (7.7 GB
+            # peak) and DA3 / MoGe-2 (~3 GB) in their two processes at once — each its own process as before, the
+            # results theirs alone; on an 8 GB card one after the other as before
+            import threading
+            ths = [threading.Thread(target=env_group, args=g_) for g_ in groups]
+            for th in ths:
+                th.start()
+            for th in ths:
+                th.join()
+            print('[make_asset] witness: MapAnything beside DA3 / MoGe-2 (the GPU has room)', flush=True)
+        else:
+            for g_ in groups:
+                env_group(*g_)
         # VGGT's transformed views on the GPU (~2 s a view set; its original stays the CPU run above)
         for t, av_views, o in aug.get('vggt', []):
             if os.path.isdir(o) and os.listdir(o):
