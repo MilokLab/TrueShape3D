@@ -10,7 +10,9 @@ env:   SEED (42), I3D_PIXAL3D (runtime/src/Pixal3D), P3D_WEIGHTS (runtime/weight
             low: the cascade's 32³ → 512 shape only, no HR shape, no texture (comparisons; not make_asset's path)
        TEX (1 | 0, default 1): 0 = the shape only — saved with its latent so that TEX_FROM textures it later
        TEX_FROM=<raw.pt>: the texture stage only (1024 texture flow at the shape's resolution / 16) on the shape latent
-            saved there; the mesh and structure kept, the colour volume added (SAVE_RAW, or the same file)
+            saved there; the mesh and structure kept, the colour volume added (SAVE_RAW, or the same file);
+            with TEX_MESH=<final.ply> (11-18) on that finished shape instead, encoded by TRELLIS.2's shape encoder
+            (texture_on_mesh: TEX_RES 1024, TEX_TOKEN_CAP 12000)
        POST (1 | 0, default 1): 0 = no GLB here, only SAVE_RAW (the mesh/ and output/ steps post-process it)
 
 Pixal3D (TencentARC, SIGGRAPH 2026, MIT; github.com/TencentARC/Pixal3D) builds on TRELLIS.2 but conditions every voxel
@@ -814,6 +816,53 @@ def texture(pipe, views, shape_slat, res, tex_params, seed):
     return m
 
 
+def texture_on_mesh(pipe, views, mesh_path, tex_params, seed):
+    """(11-18 user) The texture stage on the finished shape itself: the mesh (the generator's frame) encoded by
+    TRELLIS.2's shape encoder (MIT, microsoft/TRELLIS.2-4B — the encoder of the shape VAE Pixal3D decodes with; as its
+    Trellis2TexturingPipeline.encode_shape_slat) at TEX_RES (1024, the texture flow's own resolution — 11-18: 1280
+    drew the car's straight edges and broad panels worse), lowered by 128 while the tokens exceed TEX_TOKEN_CAP
+    (12 000: 11.7 k peaked at 5.8 GB, 16.8 k ran out of 8 GB in the decoders), then Pixal3D's texture flow on that
+    latent and the decode → (MeshWithVoxel, resolution)."""
+    import numpy as np
+    import trimesh
+    from pixal3d import models as p3m
+    from pixal3d.modules.sparse import SparseTensor
+    t = time.time()
+    m = trimesh.load(mesh_path, process=False, force='mesh')
+    V = torch.from_numpy(np.clip(np.asarray(m.vertices, np.float32), -0.4999, 0.4999))   # (o_voxel's box: the unit cube)
+    F = torch.from_numpy(np.asarray(m.faces, np.int64))
+    res = int(os.environ.get('TEX_RES', '1024'))
+    cap, floor = int(os.environ.get('TEX_TOKEN_CAP', '12000')), 512
+    enc = p3m.from_pretrained(os.path.join(WEIGHTS, 'ckpts/shape_enc_next_dc_f16c32_fp16')).to(pipe.device).eval()
+    while True:
+        vi, dv, it = o_voxel.convert.mesh_to_flexible_dual_grid(V, F, grid_size=res, aabb=[[-0.5] * 3, [0.5] * 3], face_weight=1.0,
+                                                                boundary_weight=0.2, regularization_weight=1e-2)
+        verts = SparseTensor(feats=dv * res - vi, coords=torch.cat([torch.zeros_like(vi[:, :1]), vi], -1)).to(pipe.device)
+        with torch.no_grad():
+            slat = enc(verts, verts.replace(it).to(pipe.device))
+        del verts
+        n = slat.coords.shape[0]
+        if n <= cap or res - 128 < floor:
+            break
+        print(f'[texture] encoded at {res}: {n} tokens over {cap} — {res - 128}', flush=True)
+        res -= 128
+    enc.cpu()
+    del enc
+    gc.collect()
+    torch.cuda.empty_cache()
+    print(f'[texture] the finished shape ({len(F):,} faces) encoded at {res}: {n} tokens ({time.time() - t:.1f} s)', flush=True)
+    torch.manual_seed(seed)
+    cond = pipe.get_proj_cond_shape(pipe.image_cond_model_tex_1024, [views], slat.coords, **_cam(views),
+                                    grid_resolution_override=res // 16)
+    flow = pipe.models['tex_slat_flow_model_1024']
+    tex = pipe.sample_tex_slat(cond, flow, slat, tex_params)
+    del cond
+    flow.cpu()                                                            # (its 2.6 GB off the card before the decoders)
+    gc.collect()
+    torch.cuda.empty_cache()
+    return pipe.decode_latent(slat, tex, res)[0], res
+
+
 PICK_LOG = {}
 
 
@@ -1090,10 +1139,15 @@ def main():
         from pixal3d.modules.sparse import SparseTensor
         src = os.path.normpath(os.path.join(CWD, os.environ['TEX_FROM']))
         r = torch.load(src, weights_only=False)
-        slat = SparseTensor(feats=r['shape_slat_feats'].float().to(pipe.device), coords=r['shape_slat_coords'].int().to(pipe.device))
-        g_ = int(r['shape_res'])
-        m = texture(pipe, views, slat, g_, tex_p, seed)
-        r.update(attrs=m.attrs.detach().cpu(), coords=m.coords.detach().cpu(), grid=g_, layout=pipe.pbr_attr_layout)
+        if os.environ.get('TEX_MESH'):
+            # (11-18 user) on the finished shape (TEX_MESH, make_asset's final.ply) — texture_on_mesh
+            m, g_ = texture_on_mesh(pipe, views, os.path.normpath(os.path.join(CWD, os.environ['TEX_MESH'])), tex_p, seed)
+        else:
+            slat = SparseTensor(feats=r['shape_slat_feats'].float().to(pipe.device), coords=r['shape_slat_coords'].int().to(pipe.device))
+            g_ = int(r['shape_res'])
+            m = texture(pipe, views, slat, g_, tex_p, seed)
+        r.update(attrs=m.attrs.detach().cpu(), coords=m.coords.detach().cpu(), grid=g_, layout=pipe.pbr_attr_layout,
+                 tex_on_mesh=bool(os.environ.get('TEX_MESH')))
         torch.save(r, save or src)
         json.dump(dict(seconds=round(time.time() - t0), pipeline=f'texture on the {g_} shape of {src}', seed=seed, views=views_dir,
                        stages=stages, fusion=fus), open(f'{out}_generate.json', 'w'), indent=1)

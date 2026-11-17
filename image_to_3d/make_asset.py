@@ -94,7 +94,8 @@ def weight_files():
         + hf('Ruicheng--moge-2-vitl-normal', 'model.pt'),
         'generate': nat('ss_flow_img_dit_1_3B_64_bf16_mv') + [f'{paths.P3D_WEIGHTS}/ckpts/ss_dec_conv3d_16l8_fp16.safetensors'] + shape + dino,
         'parts': hf('facebook--sam3', 'model.safetensors'),
-        'texture': nat('slat_flow_imgshape2tex_dit_1_3B_1024_bf16_mv', 'tex_dec_next_dc_f16c32_fp16', 'shape_dec_next_dc_f16c32_fp16') + dino,
+        'texture': nat('slat_flow_imgshape2tex_dit_1_3B_1024_bf16_mv', 'tex_dec_next_dc_f16c32_fp16', 'shape_dec_next_dc_f16c32_fp16') + dino
+        + [f'{paths.P3D_WEIGHTS}/ckpts/shape_enc_next_dc_f16c32_fp16.safetensors'],
     }
 
 
@@ -807,9 +808,12 @@ def main():
             # (11-01) an imported glb: its own colours, metallic and roughness as the volume bake.py samples
             run([PY, *M('import_volume'), P('source.glb'), P('raw.pt'), '512' if a.quality == 'low' else '1024'], log)
             return
-        """The texture once, on the shape stage 4 kept (stages 1 and 4 make the shape only): Pixal3D's 1024 texture flow
-        on that shape's saved latent, the views fused as for that shape → raw.pt gets the colour / metallic / roughness
-        volume bake.py samples onto the finished mesh (stages 5–6 and the post-process change the mesh, not the volume)."""
+        """The texture once, on the finished shape (11-18 user): final.ply encoded by TRELLIS.2's shape encoder at 1024
+        and Pixal3D's 1024 texture flow run on that latent, the views fused as for the kept shape (generate_mv
+        texture_on_mesh) → raw.pt gets the colour / metallic / roughness volume bake.py samples, made where the
+        surface now is (stages 5–6 and the post-process already in it). Before 11-18 the flow ran on the generated
+        shape's latent, at its resolution (896 for a car under the token cap), and the colour was carried along the
+        later moves — the 11-18 test: the edges, handles, grille and tyres sharper and no carried-colour gaps."""
         # the texture fused as the kept shape was: the integration's weights when its second pass is kept
         use = rec.get('regen_used', 's1')
         fz = {'FUSE_PARTS': P('integrate/fuse.npz')} if use == 'g2' and os.path.exists(P('integrate/fuse.npz')) else {}
@@ -817,7 +821,8 @@ def main():
         # not gen_raw: its out-of-memory retry reframes the views, which a texture on a shape already made cannot follow.
         # On "out of memory" (10-16 owl: the texture decoder started with 6.85 GB reserved — the shape decode's — and the
         # 8 GB card had nothing left) once more with the decoders in pieces (DEC_CHUNK, decoder_chunks.py: a lower peak)
-        env_t = dict({'NUM_VIEWS': str(len(real)), 'POST': '0', 'SAVE_RAW': P('raw.pt'), 'TEX_FROM': P('raw.pt')},
+        env_t = dict({'NUM_VIEWS': str(len(real)), 'POST': '0', 'SAVE_RAW': P('raw.pt'), 'TEX_FROM': P('raw.pt'),
+                      'TEX_MESH': P('final.ply')},
                      **({'FUSE': a.fuse} if a.fuse != 'none' and len(real) > 2 else {}), **gen_env(), **fz)
         try:
             run([PY, *M('generate_mv'), P('gen_tex'), VD()], log, env=env_t, nice=True)
@@ -1057,11 +1062,9 @@ def main():
     def bake():
         rails_ply = P('final_rails.ply') if os.path.exists(P('final_rails.ply')) else 'none'
         t0 = lod_levels()[0][1]
-        if os.path.exists(P('paint_master.npz')):         # (a new texture: the master's regions decided again)
-            os.remove(P('paint_master.npz'))
         run([PY, *M('bake'), P('raw.pt'), reduced(0, t0) if t0 else P('final.ply'), P('lod0.glb'), str(a.tex), rails_ply, '0'], log,
-            env=dict({'MIRROR': str(mirror()), 'MPU': str(mpu()), 'NORMAL_HIGH': normal_high(),
-                      'TEX_RECORD': P('texture_parts.json')}, **lines_env(), **tex_env(), **shape_env(), **master_env()))
+            env=dict({'MIRROR': str(mirror()), 'MPU': str(mpu()), 'NORMAL_HIGH': normal_high()},
+                     **lines_env(), **tex_env(), **shape_env(), **master_env()))
         corrections()
 
     def corrections():
@@ -1069,9 +1072,6 @@ def main():
         through a camera — the rig, or a model's own — must read them alike; the moves pile up). With the drawings' projection
         the rig's, each is near none; large and of different directions per view, the projection does not fit. A record."""
         cc = {}
-        if os.path.exists(P('texture_parts.json')):
-            tv = json.load(open(P('texture_parts.json'))).get('views', {})
-            cc['texture_align'] = {k: dict(v.get('align', {}), read_off_the_object=v.get('read_off_the_object')) for k, v in tv.items()}
         if os.path.exists(P('integrate/integrate.json')):
             iv = json.load(open(P('integrate/integrate.json'))).get('views', {})
             cc['depth_fit_share'] = {v: {k: x.get('fit_share') for k, x in d.items()} for v, d in iv.items()}
@@ -1096,14 +1096,14 @@ def main():
         return {'SHAPE': P(mi)} if mi.endswith('shape.pt') else {}
 
     def tex_env():
-        # the texture's colours from the drawn views (bake.py → texture_parts.py); an imported glb has none — its
+        # the drawings' detail on the texture (bake.py → texture_color.project); an imported glb has none — its
         # volume is its own colours
         return {} if a.imported else {'VIEWS_DIR': P(rec.get('views_dir', 'views'))}
 
     def master_env():
         # (11-02 user) every level's texture read on the dense master (final.ply) through each texel's point on it
-        # (bake.py HIGH → high_low.py); the regions decided on the master once, kept for the next levels (PAINT_CACHE)
-        return {'HIGH': P('final.ply'), 'PAINT_CACHE': P('paint_master.npz')}
+        # (bake.py HIGH → high_low.py)
+        return {'HIGH': P('final.ply')}
 
     def lod():
         """LOD1 on (--lods): each cut from the master, its texture half the one before (at most 2048, at least 512), the

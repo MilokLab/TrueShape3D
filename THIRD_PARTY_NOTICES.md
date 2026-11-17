@@ -17,6 +17,7 @@ This list is a summary, not legal advice: check the original license texts befor
 | Model | Used for | License | Notes |
 |---|---|---|---|
 | [Pixal3D](https://huggingface.co/TencentARC/Pixal3D) (incl. TRELLIS.2 decoders) | shape and texture generation | MIT | |
+| [TRELLIS.2-4B](https://huggingface.co/microsoft/TRELLIS.2-4B) shape encoder (`shape_enc_next_dc_f16c32_fp16`) | encodes the finished shape for the texture stage | MIT | |
 | [DINOv3 ViT-L/16](https://huggingface.co/facebook/dinov3-vitl16-pretrain-lvd1689m) | generator conditioning, part features | DINOv3 License (Meta) | gated; prohibited-use clauses; notice on redistribution |
 | [SAM 3](https://huggingface.co/facebook/sam3) | part evidence (stage 2) | SAM License (Meta) | gated; prohibited-use clauses |
 | [VGGT-1B-Commercial](https://huggingface.co/facebook/VGGT-1B-Commercial) | depth witness (its camera estimate is not used) | VGGT License (acceptable use policy) | gated; **not** the non-commercial VGGT-1B |

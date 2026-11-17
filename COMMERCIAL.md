@@ -39,7 +39,7 @@ GitHub 프로필 [@MilokLab](https://github.com/MilokLab)에 있는 연락 수�
 
 ## 이 프로젝트의 라이선스로 해결되지 않는 것
 
-이 생성기는 여러 AI 모델(Pixal3D, DINOv3, SAM 3, VGGT-1B-Commercial 등)을 내려받아 씁니다. 각 모델에는 따로 라이선스가 있고,
+이 생성기는 여러 AI 모델(Pixal3D, TRELLIS.2 형상 인코더, DINOv3, SAM 3, VGGT-1B-Commercial 등)을 내려받아 씁니다. 각 모델에는 따로 라이선스가 있고,
 상업 허가를 받더라도 **모델의 조건은 그대로 지켜야 합니다**(예: DINOv3·SAM 3·VGGT의 금지 용도 조항). 정리는
 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)에 있습니다.
 

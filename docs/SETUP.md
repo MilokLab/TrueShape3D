@@ -15,7 +15,7 @@
 | `envs/geo` | VGGT-1B-Commercial, MapAnything | 5.9 GB |
 | `envs/mono` | Depth Anything 3, MoGe-2 (FlexGEMM 한 벌을 소스에서 빌드) | 6.3 GB |
 | OpenGL | 시스템에 `libOpenGL.so.0`이 없을 때만 root 없이 `runtime/syslib`에 풀기 | 수 MB |
-| 가중치 | `setup/download_weights.py` — 아래 표 | 약 22 GB |
+| 가중치 | `setup/download_weights.py` — 아래 표 | 약 23 GB |
 
 환경을 세 개로 나눈 것은 각 모델이 요구하는 패키지 버전이 서로 부딪치기 때문입니다. 세 환경 모두 PyTorch 2.6.0 + CUDA
 12.4, Python 3.10입니다. 고정 목록은 검증한 환경을 `pip freeze`한 것이고, 설치는 의존성 해석 없이(`--no-deps`) 목록
@@ -30,6 +30,7 @@
 | 모델 | 받는 곳 | 크기 | 승인 |
 |---|---|---|---|
 | Pixal3D 다중 시점(흐름 모델 4개 + 디코더) | `runtime/weights/Pixal3D` | 12.7 GB(받을 때는 fp32 원본을 한 파일씩 받아 변환) | — |
+| TRELLIS.2 형상 인코더(텍스처를 최종 형상 위에 만들 때) | `runtime/weights/Pixal3D/ckpts` | 0.7 GB | — |
 | DINOv3 ViT-L/16 | `runtime/weights/native/facebook--dinov3-vitl16-pretrain-lvd1689m` | 0.6 GB | 필요 |
 | BiRefNet | `runtime/weights/birefnet_general` | 0.4 GB | — |
 | SAM 3 | `runtime/weights/native/facebook--sam3` | 1.6 GB | 필요 |

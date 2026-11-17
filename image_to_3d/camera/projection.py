@@ -84,11 +84,34 @@ def moved(c2w, fov0, fov):
     return M
 
 
+def silhouette_align(ours, pic, S):
+    """A shift (px) and a scale about the centre taking our silhouette onto the picture's (IoU, searched at 256) →
+    (IoU, scale, shift x, shift y). (Moved from the texture's former regions module, 11-18.)"""
+    import cv2
+    s_ = 256
+    A = torch.tensor(cv2.resize(ours.astype(np.uint8), (s_, s_), interpolation=cv2.INTER_NEAREST), device='cuda').float()
+    B = torch.tensor(cv2.resize(pic.astype(np.uint8), (s_, s_), interpolation=cv2.INTER_NEAREST), device='cuda').float()
+    best = (-1, 1.0, 0.0, 0.0)
+    yy, xx = torch.meshgrid(torch.arange(s_, device='cuda').float(), torch.arange(s_, device='cuda').float(), indexing='ij')
+    for sc in np.arange(0.96, 1.041, 0.01):
+        for ty in range(-10, 11):
+            for tx in range(-10, 11):
+                # the picture's pixel (x, y) shows our point at ((x − c − t) / s + c)
+                sx = ((xx - s_ / 2 - tx) / sc + s_ / 2).round().long()
+                sy = ((yy - s_ / 2 - ty) / sc + s_ / 2).round().long()
+                ok = (sx >= 0) & (sx < s_) & (sy >= 0) & (sy < s_)
+                W_ = torch.zeros_like(A)
+                W_[ok] = A[sy[ok], sx[ok]]
+                iou = float((W_ * B).sum() / ((W_ + B) > 0).sum().clamp(min=1))
+                if iou > best[0]:
+                    best = (iou, float(sc), tx * S / s_, ty * S / s_)
+    return best
+
+
 def judge(W, F, imgs, c2w0, fov0, degs=DEGS, n=200_000, seed=0):
     """→ {deg: (spread, points seen twice)} — see the module's step 1."""
     import trimesh
     from image_to_3d.mesh.bvh import BVH
-    from image_to_3d.output import texture_regions as TR
     P, _ = trimesh.sample.sample_surface(trimesh.Trimesh(W, F, process=False), n, seed=seed)
     bvh = BVH(W, F)
     size = float(np.ptp(W, 0).max())
@@ -112,7 +135,7 @@ def judge(W, F, imgs, c2w0, fov0, degs=DEGS, n=200_000, seed=0):
             v = S / 2 - f * c[:, 1] / -c[:, 2]
             # (the shape's outline fitted to the picture's by a shift and a scale, as the texture does: a first shape a
             # little off in size or place moves a view's points as a whole — the projection moves its near parts only)
-            _, sc_, tx_, ty_ = TR.align(outline(bvh, M, fov, S), img[..., 3] > 0, S)
+            _, sc_, tx_, ty_ = silhouette_align(outline(bvh, M, fov, S), img[..., 3] > 0, S)
             u, v = (u - S / 2) * sc_ + S / 2 + tx_, (v - S / 2) * sc_ + S / 2 + ty_
             ui, vi = np.clip(u.astype(int), 0, S - 1), np.clip(v.astype(int), 0, S - 1)
             inside = vis & (u >= 0) & (u < S) & (v >= 0) & (v < S) & (img[vi, ui, 3] > 0)

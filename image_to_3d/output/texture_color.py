@@ -189,146 +189,23 @@ def register(picture, render, cov):
     return flow, ok, np.where(ok, soft, 0).astype(np.float32)
 
 
-def palette(views_dir):
-    """The sheet's own colours: its drawn objects' pixels (the views' cut-outs, alpha > 0.8) in CIE Lab, k-means into
-    TEX_PAL_K (12), centres closer than TEX_PAL_MERGE (ΔE 8) merged by their pixel counts, those under TEX_PAL_MIN
-    (0.3 %) of the pixels dropped → (Lab [n, 3], RGB 0–1 [n, 3], share [n])."""
-    import cv2
-    px = []
-    for _, im, *_ in _views(views_dir, mirror=False)[0]:
-        a = im[..., 3] > 0.8
-        px.append(im[..., :3][a])
-    px = np.concatenate(px).astype(np.float32)
-    rng = np.random.default_rng(0)
-    px = px[rng.choice(len(px), min(len(px), 400000), replace=False)]
-    lab = cv2.cvtColor(px.reshape(-1, 1, 3), cv2.COLOR_RGB2LAB).reshape(-1, 3)
-    k = int(os.environ.get('TEX_PAL_K', '12'))
-    _, lb, cen = cv2.kmeans(lab, k, None, (cv2.TERM_CRITERIA_EPS + cv2.TERM_CRITERIA_MAX_ITER, 50, 0.2), 3,
-                            cv2.KMEANS_PP_CENTERS)
-    cnt = np.bincount(lb.reshape(-1), minlength=k).astype(np.float64)
-    cen = cen.astype(np.float64)
-    merge = float(os.environ.get('TEX_PAL_MERGE', '8'))
-    while True:
-        d = np.linalg.norm(cen[:, None] - cen[None], axis=-1) + np.eye(len(cen)) * 1e9
-        i, j = np.unravel_index(np.argmin(d), d.shape)
-        if d[i, j] >= merge:
-            break
-        cen[i] = (cen[i] * cnt[i] + cen[j] * cnt[j]) / (cnt[i] + cnt[j])
-        cnt[i] += cnt[j]
-        cen, cnt = np.delete(cen, j, 0), np.delete(cnt, j)
-    # (T1b, 10-29) one paint lit and shaded is two clusters of one chroma at two lightnesses (the shuttle's white body:
-    # #dbdceb and #b4b5bd): centres within TEX_PAL_AB (6) in a/b and TEX_PAL_L (16) in L are one colour, the more
-    # frequent one's
-    mab, mL = float(os.environ.get('TEX_PAL_AB', '6')), float(os.environ.get('TEX_PAL_L', '16'))
-    while len(cen) > 1:
-        dab = np.linalg.norm(cen[:, None, 1:] - cen[None, :, 1:], axis=-1)
-        dl = np.abs(cen[:, None, 0] - cen[None, :, 0])
-        ok = (dab < mab) & (dl < mL) & ~np.eye(len(cen), dtype=bool)
-        if not ok.any():
-            break
-        i, j = np.unravel_index(np.argmin(np.where(ok, dab + dl, 1e9)), ok.shape)
-        hi_, lo_ = (i, j) if cnt[i] >= cnt[j] else (j, i)
-        cnt[hi_] += cnt[lo_]
-        cen, cnt = np.delete(cen, lo_, 0), np.delete(cnt, lo_)
-    keep = cnt / cnt.sum() >= float(os.environ.get('TEX_PAL_MIN', '0.003'))
-    cen, cnt = cen[keep], cnt[keep]
-    rgb = cv2.cvtColor(cen.astype(np.float32).reshape(-1, 1, 3), cv2.COLOR_LAB2RGB).reshape(-1, 3)
-    share = cnt / cnt.sum()
-    print(f'[texture] palette: {len(cen)} colours from the sheet — ' + ', '.join(
-        f'#{"".join(f"{int(round(c * 255)):02x}" for c in np.clip(x, 0, 1))} {s_:.1%}' for x, s_ in zip(rgb, share)), flush=True)
-    return cen.astype(np.float32), np.clip(rgb, 0, 1).astype(np.float32), share
-
-
-def _box(x, r):
-    """Box sum of [C, H, W] over (2r+1)² by summed-area tables."""
-    c = torch.nn.functional.pad(x, (r + 1, r, r + 1, r)).cumsum(1).cumsum(2)
-    return c[:, 2 * r + 1:, 2 * r + 1:] - c[:, :-2 * r - 1, 2 * r + 1:] - c[:, 2 * r + 1:, :-2 * r - 1] + c[:, :-2 * r - 1, :-2 * r - 1]
-
-
-def _guided(I, P, M, r, eps):
-    """He et al.'s guided filter of each P[c] by the grey guide I, normalised by the mask-weights M (each texel's say;
-    0 off the charts — the gutters lend nothing)."""
-    n = _box(M[None], r)[0].clamp(min=1e-6)
-    mean = lambda x: _box(x * M, r) / n
-    mI = mean(I[None])[0]
-    vI = mean((I * I)[None])[0] - mI * mI
-    mP = mean(P)
-    cIP = mean(I[None] * P) - mI[None] * mP
-    a = cIP / (vI[None] + eps)
-    b = mP - a * mI[None]
-    return mean(a) * I[None] + mean(b)
-
-
-def panels_of(V, F, deg):
-    """The surface split at its folds: faces joined across edges folding less than deg (the vertices merged by
-    position — a UV seam is no fold) → panel id per face."""
-    import trimesh
-    from scipy.sparse import coo_matrix
-    from scipy.sparse.csgraph import connected_components
-    q = np.round(V / max(float(np.ptp(V, 0).max()), 1e-12) * 2 ** 22).astype(np.int64)
-    _, top = np.unique(q, axis=0, return_inverse=True)
-    m = trimesh.Trimesh(np.zeros((top.max() + 1, 3)), top.reshape(-1)[F], process=False)
-    fn = np.cross(V[F[:, 1]] - V[F[:, 0]], V[F[:, 2]] - V[F[:, 0]])
-    fn /= np.maximum(np.linalg.norm(fn, axis=1, keepdims=True), 1e-20)
-    adj = m.face_adjacency
-    ok = (fn[adj[:, 0]] * fn[adj[:, 1]]).sum(1) >= np.cos(np.radians(deg))
-    a = adj[ok]
-    _, lab = connected_components(coo_matrix((np.ones(len(a)), (a[:, 0], a[:, 1])), shape=(len(F), len(F))), directed=False)
-    return lab
-
-
-def repaint(img, cov, conf, pal, tid=None, panel=None):
-    """The texture painted again in the palette's colours (10-28 user): each texel takes ONE sheet colour, chosen by
-    cost-volume filtering (Hosni et al. 2011 — a fast stand-in for a labelling MRF): per palette colour, its squared Lab
-    distance to the texel's colour (the views' where they see it, the calibrated generator's elsewhere; capped at
-    ΔE 40), each texel's say weighted by how much of its colour is the views' (0.3 + 0.7 · conf), filtered by a
-    guided filter on the texel colours' lightness — a texel's choice follows its neighbours within one colour region,
-    never across a drawn edge — and the cheapest colour taken. No colour the sheet does not have; the gutters lend
-    nothing.  img [H, W, 3] 0–1 (cuda), cov [H, W] bool, conf [H, W] → [H, W, 3]."""
-    import cv2
-    pal_lab, pal_rgb, _ = pal
-    H, W = cov.shape
-    lab = torch.tensor(cv2.cvtColor(np.ascontiguousarray(img.cpu().numpy(), np.float32), cv2.COLOR_RGB2LAB), device='cuda')
-    r = max(1, int(round(float(os.environ.get('TEX_REPAINT_R', '4')) * H / 4096)))
-    eps = float(os.environ.get('TEX_REPAINT_EPS', '1e-3'))
-    M = cov.float() * (0.3 + 0.7 * conf)
-    I = lab[..., 0] / 100
-    best, arg = torch.full((H, W), 1e9, device='cuda'), torch.zeros((H, W), dtype=torch.long, device='cuda')
-    for i, c in enumerate(pal_lab):
-        cost = ((lab - torch.tensor(c, device='cuda')) ** 2).sum(-1).clamp(max=40.0 ** 2) / 40.0 ** 2
-        f = _guided(I, cost[None], M, r, eps)[0]
-        upd = f < best
-        best, arg = torch.where(upd, f, best), torch.where(upd, torch.full_like(arg, i), arg)
-    if tid is not None and panel is not None and os.environ.get('TEX_PANEL', '1') == '1':
-        # (T1b, 10-29) the texels no view sees surely (conf < 0.5) take the colour most of their panel's surely seen
-        # texels have, when the panel has at least TEX_PANEL_MIN (200) of them — the generator's blotches inside one
-        # painted panel are its paint; the seen texels keep their own (the drawn details stay)
-        pid = torch.full((H, W), -1, dtype=torch.long, device='cuda')
-        pid[cov] = torch.tensor(panel, device='cuda').long()[tid[cov]]
-        seen = cov & (conf >= 0.5)
-        k = len(pal_lab)
-        np_ = int(panel.max()) + 1
-        votes = torch.zeros(np_ * k, device='cuda').index_add_(0, pid[seen] * k + arg[seen], torch.ones(int(seen.sum()), device='cuda')).reshape(np_, k)
-        maj = votes.argmax(1)
-        enough = votes.sum(1) >= float(os.environ.get('TEX_PANEL_MIN', '200'))
-        unseen = cov & ~seen & (pid >= 0)
-        take = unseen & enough[pid.clamp(min=0)]
-        arg = torch.where(take, maj[pid.clamp(min=0)], arg)
-        print(f'[texture] panels: {np_:,} by folds over {os.environ.get("TEX_PANEL_DEG", "10")}°, {float(take.sum() / cov.sum()):.1%} of '
-              f'the texels took their panel\'s colour', flush=True)
-    out = torch.tensor(pal_rgb, device='cuda')[arg]
-    share = torch.bincount(arg[cov], minlength=len(pal_lab)).float() / cov.sum()
-    print(f'[texture] repaint: radius {r} texels — share per colour ' + ' '.join(f'{float(s_):.1%}' for s_ in share), flush=True)
-    return torch.where(cov[..., None], out, img)
-
-
-def project(tex, uv, verts_glb, faces, normals_glb, views_dir, base_used, master=None):
-    """tex uint8 [H, W, 3] (the generator's bake), the to_glb mesh (pre-ROT) → (tex with the views' colours where they
-    see the surface, share of the used texels coloured from the views).
+def project(tex, uv, verts_glb, faces, normals_glb, views_dir, gen_grid, master=None):
+    """tex uint8 [H, W, 3] (the generator's bake), the to_glb mesh (pre-ROT), gen_grid the colour volume's cells over
+    the object → (tex: the generator's colours brought to the sheet's, the drawings' fine detail added where the views
+    see the surface; share of the used texels given detail).
+    (11-18 user) The generator's colours stay whole — since 11-18 the texture flow's own colours on the finished shape
+    (generate_mv.texture_on_mesh, 1024) — and the drawings add their detail alone: each sheet picture high-passed at
+    TEX_DETAIL_CELLS (2) cells of that volume as they stand in the picture (alpha-normalised: the background lends
+    nothing), read where the colour would be read, weighted as the views were and by the registration's say. The
+    pictures' colours are no longer blended in: the registration took a patch and refused the next, and each patch's
+    colour differed from the generator's — the texture's blotches on every object (11-18 test: the generator alone
+    was the cleanest; the views' share 10–53 %, most of the rest refused by the rules, not unseen).
     master (11-02 user): dict(point [k, 3] the covered texels' points on the dense master and normal [k, 3] its face's,
     both to_glb's frame, as torch; V, F the master in the generator's frame) — each texel projected from its master
     point, seen or hidden by the master's depth: a cut LOD's own surface (10k faces from 700k) stands off the master and
     read the pictures off it."""
+    import cv2
+    from PIL import Image
     from image_to_3d.repair import zoom_check as ZC
     H, W = tex.shape[:2]
     dr, rast, ft = _uv_raster(uv, faces, H, W)
@@ -356,7 +233,8 @@ def project(tex, uv, verts_glb, faces, normals_glb, views_dir, base_used, master
     # views within TEX_PROJ_REL (default 0.85) of the texel's best one are blended
     mincos = float(os.environ.get('TEX_PROJ_MINCOS', '0.5'))
     rel = float(os.environ.get('TEX_PROJ_REL', '0.85'))
-    W_, C_, SW_ = [], [], []
+    cells = float(os.environ.get('TEX_DETAIL_CELLS', '2'))
+    W_, C_, SW_, HP_ = [], [], [], []
     views, fov = _views(views_dir, mirror=os.environ.get('TEX_PROJ_MIRROR', '1') == '1')
     f = 1.0 / np.tan(fov / 2)
     tex_m = match(tex, cov.cpu().numpy(), views_dir)                      # the generator's colours as the sheet's
@@ -373,19 +251,16 @@ def project(tex, uv, verts_glb, faces, normals_glb, views_dir, base_used, master
         seen = inside & ((w - dep[ri, ci]).abs() <= tol)
         cam = torch.tensor(c2w[:3, 3], dtype=torch.float32, device='cuda')
         cosv = (nrm * torch.nn.functional.normalize(cam[None] - pos, dim=1)).sum(1).abs()
-        # the picture's feature for this texel: where the flow from our shape (in the generator's colours) to the
-        # drawing takes its pixel; untrusted flow — this view gives the texel nothing
-        from PIL import Image
+        # where the picture's detail lies for this texel: the flow from our shape (in the generator's colours) to the
+        # drawing, where it is trusted; elsewhere the picture read unmoved (a plain panel the flow cannot lock on has
+        # no detail to misplace); the registration's say (how well the moved picture agrees with our render) there
         rend, rcov = gen_render(tex_m, uv, V_gen, F, c2w, fov, S)
         pic = np.asarray(Image.open(os.path.join(views_dir, name)).convert('RGBA'), np.float32) / 255
         flow, trust, soft = register(pic, rend, rcov)
         fl = torch.tensor(flow, device='cuda')
-        seen = seen & torch.tensor(trust, device='cuda')[ri, ci]
-        SW_.append(torch.tensor(soft, device='cuda')[ri, ci])
-        col, row = col + fl[ri, ci, 0], row + fl[ri, ci, 1]
-        print(f'[texture] register {name}: flow on {trust.sum() / max(rcov.sum(), 1):.1%} of our pixels, picture weight '
-              f'mean {soft[trust].mean() if trust.any() else 0:.2f}, median move '
-              f'{np.median(np.linalg.norm(flow[trust], axis=-1)) if trust.any() else 0:.1f} px', flush=True)
+        tr_ = torch.tensor(trust, device='cuda')[ri, ci].float()
+        col, row = col + fl[ri, ci, 0] * tr_, row + fl[ri, ci, 1] * tr_
+        SW_.append(torch.where(tr_ > 0, torch.tensor(soft, device='cuda')[ri, ci], torch.ones_like(tr_)))
         # the view picture's position → the sheet's own pixel (prepare_views pasted the cut, resized to `placed`, at `off`)
         hs, ws = src.shape[:2]
         sx = (col - off[0]) * (ws / placed[0])
@@ -394,43 +269,41 @@ def project(tex, uv, verts_glb, faces, normals_glb, views_dir, base_used, master
         g = torch.stack([sx / ws * 2 - 1, sy / hs * 2 - 1], 1)[None, None]        # bilinear on the sheet's pixels
         smp = torch.nn.functional.grid_sample(img, g, mode='bilinear', align_corners=False, padding_mode='zeros')[0, :, 0].T
         ok = seen & (smp[:, 3] > 0.5) & (cosv > mincos)
+        # the detail: the sheet picture less its blur at `cells` volume cells (in sheet pixels at this view's median depth)
+        wm_ = float(w[ok].median()) if ok.any() else float(w.median())
+        sig = cells / gen_grid * f * S / (2 * wm_) * (ws / placed[0])
+        a_ = src[..., 3:4]
+        lo_ = cv2.GaussianBlur(src[..., :3] * a_, (0, 0), sig) / np.maximum(cv2.GaussianBlur(a_[..., 0], (0, 0), sig), 1e-4)[..., None]
+        hp = torch.tensor(np.where(a_ > 0.5, src[..., :3] - lo_, 0).astype(np.float32), device='cuda').permute(2, 0, 1)[None]
+        HP_.append(torch.nn.functional.grid_sample(hp, g, mode='bilinear', align_corners=False, padding_mode='zeros')[0, :, 0].T)
         W_.append(torch.where(ok, cosv, torch.zeros_like(cosv)))
         C_.append(smp[:, :3])
-        print(f'[texture] project {name}: {int(ok.sum()):,} of {len(pos):,} texels seen', flush=True)
+        print(f'[texture] {name}: flow on {trust.sum() / max(rcov.sum(), 1):.1%} of our pixels, {int(ok.sum()):,} of {len(pos):,} '
+              f'texels seen, detail above σ {sig:.2f} sheet px ({cells:g} of {gen_grid} cells)', flush=True)
     Wm = torch.stack(W_)                                                  # [views, texels]
     best = Wm.max(0).values
     Wm = torch.where(Wm >= rel * best[None], Wm ** 4, torch.zeros_like(Wm)) * (best[None] > 0)
     wsum = Wm.sum(0)
-    # (registration) each view's picture weighted by how well its moved picture agrees with our shape; the texel's
-    # own picture share = that weight over its views — the rest the generator's colour, blended, not cut
     Sw = torch.stack(SW_)
-    conf = (Wm * Sw).sum(0) / wsum.clamp(min=1e-9)
+    conf = (Wm * Sw).sum(0) / wsum.clamp(min=1e-9)                        # the registration's say, per texel
     Wm = Wm * Sw.clamp(min=1e-3)
     wsum = Wm.sum(0)
-    acc = (Wm[..., None] * torch.stack(C_)).sum(0)
-    del W_, C_, Wm
+    proj_all = (Wm[..., None] * torch.stack(C_)).sum(0) / wsum.clamp(min=1e-9)[:, None]
+    dh = (Wm[..., None] * torch.stack(HP_)).sum(0) / wsum.clamp(min=1e-9)[:, None]
+    del W_, C_, HP_, Wm
     out = torch.tensor(tex, device='cuda').float() / 255
-    got = (wsum > 0) & (conf > 0)
+    got = wsum > 0
     flat = out.reshape(-1, 3)
     idx = torch.nonzero(cov.reshape(-1))[:, 0]
-    proj = (acc[got] / wsum[got, None]).clamp(0, 1)
-    c_ = conf[got, None]
     # the generator's colours brought to the sheet's on the texels both see, then applied to every texel (10-20: the
     # match after the projection moved the whole texture's distribution onto the views' visible pixels — a shuttle's
     # black underside, seen by no view, came out light and its white body green-grey and blotchy)
-    sure = conf[got] >= 0.5
+    sure = got & (conf >= 0.5)
     if int(sure.sum()) >= 2000:
-        flat[idx] = calibrate(flat[idx[got]][sure].cpu().numpy(), proj[sure].cpu().numpy())(flat[idx])
-    flat[idx[got]] = c_ * proj + (1 - c_) * flat[idx[got]]
-    share = float(conf.sum() / max(len(conf), 1))
-    print(f'[texture] project: {share:.1%} of the used texels\' colour from the views (weighted), the rest the generator\'s', flush=True)
-    if os.environ.get('TEX_REPAINT', '0') == '1':
-        # (10-28 user) not the pictures pasted on but the surface painted again in the sheet's own colours
-        cmap = torch.zeros(H * W, device='cuda')
-        cmap[idx[got]] = conf[got]
-        tid = rast[0, ..., 3].long() - 1                                  # (rows as the texture: _uv_raster flipped them)
-        panel = panels_of(np.asarray(verts_glb, np.float64), np.asarray(faces), float(os.environ.get('TEX_PANEL_DEG', '10')))
-        out = repaint(out, cov, cmap.reshape(H, W), palette(views_dir), tid=tid.clamp(min=0), panel=panel)
+        flat[idx] = calibrate(flat[idx[sure]].cpu().numpy(), proj_all[sure].clamp(0, 1).cpu().numpy())(flat[idx])
+    flat[idx[got]] = (flat[idx[got]] + float(os.environ.get('TEX_DETAIL_GAIN', '1')) * conf[got, None] * dh[got]).clamp(0, 1)
+    share = float(got.float().mean())
+    print(f'[texture] the drawings\' detail added on {share:.1%} of the used texels (the colours the generator\'s)', flush=True)
     res = (out * 255).round().byte().cpu().numpy()
     # (10-27, the car's dark triangles and chart outlines) the texels no triangle covers — the gutters between the
     # charts and the triangles too small in UV to hold a texel centre — still held the generator's colours to_glb's

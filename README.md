@@ -19,7 +19,7 @@
 | OS | Linux x86_64, 또는 Windows 10/11의 WSL2 (검증: WSL2 Ubuntu 22.04) |
 | GPU | NVIDIA RTX 30 시리즈 이상, VRAM 8 GB 이상 (검증: RTX 3060 Ti 8 GB). FlashAttention 2 때문에 20 시리즈 이하는 안 됩니다 |
 | RAM | 16 GB 이상 (32 GB 권장). 작업 중 최대 약 11 GB를 씁니다 |
-| 디스크 | 설치 후 약 33 GB(실행 환경 약 10.5 GB + 가중치 약 22 GB — 받은 모델은 fp16 사본으로 바꾸고 원본은 지움, 부분별 실측의 합산 추정), 설치 중 그보다 몇 GB 더, 작업 하나에 1 GB 안팎(끝나면 중간 파일을 지움) |
+| 디스크 | 설치 후 약 34 GB(실행 환경 약 10.5 GB + 가중치 약 23 GB — 받은 모델은 fp16 사본으로 바꾸고 원본은 지움, 부분별 실측의 합산 추정), 설치 중 그보다 몇 GB 더, 작업 하나에 1 GB 안팎(끝나면 중간 파일을 지움) |
 | 프로그램 | git, gcc/g++ 11~13, Python 3.10(venv 포함), [Blender](https://www.blender.org/download/) (5.0에서 검증) |
 | 계정 | Hugging Face 계정. 승인이 필요한 모델 세 개를 받는 데 씁니다(아래 2번) |
 
@@ -137,7 +137,7 @@ depth witnesses, each voting in its role — as present / absent / unknown, and
 decides in one place only (a view that did not see a spot never says it is absent). Then detail fixes and alignment
 against the drawing. The web page is in Korean.
 
-**Requirements:** Linux x86_64 or WSL2, NVIDIA RTX 30 series or newer with 8 GB+ VRAM, 16 GB+ RAM, about 33 GB of disk (a few GB more during the install),
+**Requirements:** Linux x86_64 or WSL2, NVIDIA RTX 30 series or newer with 8 GB+ VRAM, 16 GB+ RAM, about 34 GB of disk (a few GB more during the install),
 git, gcc/g++ 11–13, Python 3.10 with venv, Blender (tested with 5.0), and a Hugging Face account with access to
 `facebook/sam3`, `facebook/VGGT-1B-Commercial` and `facebook/dinov3-vitl16-pretrain-lvd1689m`.
 

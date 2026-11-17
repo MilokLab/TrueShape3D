@@ -65,13 +65,8 @@ SWITCHES = {
     # the face-on cut and the alignment all off the parts and their relations are not made either (~3 min less)
     'fix': (True, 'arg --fix'), 'facecut': (True, 'arg --facecut'), 'align': (True, 'arg --align'),
     'lines': (True, 'arg --lines'),
-    # (10-29 user: the texture trials, each to be tried in the page — all off: the bake as before)
-    # (11-01 user) the texture per region of the 3D shape — the default; off: the projection as before (regions wins)
-    # (11-02 user) the texture is the drawings' pixels projected (bake.py's default, TEX_MODE=project) with the normal
-    # map's edges rounded (normal_bake's default) — the parts / regions / snap switches gone from the page: on the
-    # wrecking ball, the stone and both cranes only the projection kept the sheet's look; the palette repaint stays a
-    # choice (it cleaned the grab truck's deck, it spotted the ball)
-    'tex_repaint': (False, 'env TEX_REPAINT=1'),
+    # (11-18 user) the texture has no switch: the texture flow on the finished shape at 1024, the drawings' detail
+    # added on it (the palette repaint and the per-region paints gone with the blended projection)
 }
 
 
@@ -384,10 +379,8 @@ def command(j):
         cmd += ['--from', 'texture']
     if j.get('part') == 'shape':
         cmd += ['--until', 'analysis']
-    # the texture's colours: make_asset's one texture line (projection registered + blended, then matched) — no choice (10-18)
+    # the texture: make_asset's one texture line (the generator's colours on the finished shape, the drawings' detail) — no choice
     env = {'TIME_DETAIL': '1', 'PROJ': '1'}            # (SAM3_BATCH: parts.py picks 3 or 2 by the card's free memory)
-    if sw.get('tex_repaint'):
-        env['TEX_REPAINT'] = '1'
     if j.get('mat_rough') is not None:
         env['MAT_ROUGHNESS'] = str(j['mat_rough'])     # (the settings tab's 재질 거칠기: one value for the surface)
     if j.get('mat_metal') is not None:
@@ -976,8 +969,6 @@ en:{
  'sw.facecut':'Face-on cut (stage 5)','sw.facecut_sub':'a plate seen face-on is cut where the drawings show nothing — off: ~30 s less',
  'sw.align':'Alignment (stage 6)','sw.align_sub':'pairs and centre parts moved a little — off: 20–40 s less. With these three all off the parts step is skipped too (~3 min less in all)',
  'sw.lines':'Restore thin lines','sw.lines_sub':'wires and struts at their real thickness; a line stands only when both its ends meet the shape',
- 'sw.tex_repaint':'Texture: repaint with palette',
- 'sw.tex_repaint_sub':'Off by default — repaints each face group with the sheet\'s palette over the projection. Cleans background bleed and blotchy faces; scratched or grained surfaces (metal ball, stone) get blotchy',
  'set.rough':'Material roughness','set.rough_sub':'0 (mirror) – 1 (matte). Empty = the generator\'s value. One value for the whole surface — applies on the next Generate texture',
  'set.metal':'Metallic strength','set.metal_sub':'0 (non-metal) – 1. Empty = default (0.8). Multiplies only where judged metal — then [Generate texture]',
  'set.lods':'LOD face counts','set.lods_sub':'From LOD0, comma-separated: full (as is) · a face count (100000) · a share of the original (35%). e.g. game 100000,30000,5000 / mobile 20000,5000,1500. Empty = full,35%. Each level is checked and untangled after reduction — then [Generate texture]',
@@ -1079,8 +1070,6 @@ ko:{
  'sw.facecut':'정면 자르기 (5단계)','sw.facecut_sub':'정면으로 보이는 판 중 그림이 비었다고 하는 곳을 자름 — 끄면 약 30초 단축',
  'sw.align':'정렬 (6단계)','sw.align_sub':'짝 부품·가운데 부품을 조금 옮김 — 끄면 20~40초 단축. 위 셋을 모두 끄면 부품 나누기 단계도 건너뜀(합쳐 약 3분 단축)',
  'sw.lines':'가는 선 복원','sw.lines_sub':'와이어·지지대를 실제 굵기로. 양 끝이 형상에 닿는 선만 남김',
- 'sw.tex_repaint':'텍스처: 팔레트 다시 칠하기',
- 'sw.tex_repaint_sub':'기본 끔 — 그림 투영 위에 시트의 색 팔레트로 면 묶음마다 다시 칠함. 배경 번짐·얼룩진 면은 깔끔해지고, 긁힘·결이 있는 표면(쇠공·돌)은 얼룩이 짐',
  'set.rough':'재질 거칠기','set.rough_sub':'0(거울)~1(무광). 비우면 생성기 값. 표면 전체에 한 값 — 바꾼 뒤 텍스처 생성을 다시 누르면 적용',
  'set.metal':'금속성 강도','set.metal_sub':'0(비금속)~1. 비우면 기본(0.8). 금속으로 판정된 곳에만 곱함 — 바꾼 뒤 [텍스처 생성]',
  'set.lods':'LOD 면 수','set.lods_sub':'LOD0부터 쉼표로: full(원본 그대로)·면 수(100000)·원본 대비 비율(35%). 예) 게임 100000,30000,5000 / 모바일 20000,5000,1500. 비우면 full,35%. 단계마다 감축 뒤 무결성 검사·교차 정리 — 바꾼 뒤 [텍스처 생성]',
@@ -1153,7 +1142,7 @@ const askTop=j=>!!j.top_ask&&topRot===null;
 function buttons(j){$('#go').disabled=j.imported?['queued','running'].includes(j.status):(!canGo(j)||askNose(j)||askTop(j));$('#tex').disabled=j.imported?['queued','running'].includes(j.status):!canTex(j);}
 const ROLES=['front','side','rear','side_mirror','top','off'];
 // the switches shown in the settings tab (their names and notes: sw.<key>, sw.<key>_sub)
-const SW=['fix','facecut','align','lines','tex_repaint'];
+const SW=['fix','facecut','align','lines'];
 let J=[],waitTop=new Set(),sel=null,q='low',sw={},views=[],edited=null,shown='',sure=false,topRot=null;
 const od=$('#outdir');
 try{od.value=localStorage.getItem('outdir')||'';sw=JSON.parse(localStorage.getItem('switches')||'{}')}catch(e){}

@@ -1,5 +1,5 @@
 """The model weights, at the revisions the pipeline was tested with (setup/install.sh runs it; again after a failure:
-what is there is kept). About 22 GB when done (11-16: TripoSplat's 3.6 GB no longer; 11-02: the Hugging Face models and DINOv3
+what is there is kept). About 23 GB when done (11-18: TRELLIS.2's shape encoder +0.7 GB; 11-16: TripoSplat's 3.6 GB no longer; 11-02: the Hugging Face models and DINOv3
 as fp16 copies, −8.6 GB). The Pixal3D fp32 originals (24 GB) come one file at a time: each is
 turned into the native-dtype copy the generator reads (tools/native_weights.py) and removed before the next one.
 
@@ -37,6 +37,9 @@ HF_CACHE = [
     ('Ruicheng/moge-2-vitl-normal', 'cb0e8bbd6b1e243589717c78e750b1ba4c093acf', ['model.pt']),
 ]
 PIXAL3D = ('TencentARC/Pixal3D', 'b0cb2e1b794cab9aa0ac38a95d794a4d9337437f')
+# (11-18) TRELLIS.2's shape encoder (MIT; 0.7 GB, fp16 as published): the texture is made on the finished shape, encoded
+# with the encoder of the shape VAE Pixal3D decodes with (generate_mv.texture_on_mesh)
+TRELLIS2 = ('microsoft/TRELLIS.2-4B', 'af44b45f2e35a493886929c6d786e563ec68364d', 'shape_enc_next_dc_f16c32_fp16')
 BIREFNET = ('ZhengPeng7/BiRefNet', 'e2bf8e4460fc8fa32bba5ea4d94b3233d367b0e4')
 DINO = 'facebook/dinov3-vitl16-pretrain-lvd1689m'
 DINO_PTH = 'dinov3_vitl16_pretrain_lvd1689m-8aa4cbdd.pth'
@@ -84,6 +87,9 @@ def pixal3d():
                        env=dict(os.environ, PYTHONPATH=ROOT))
         if os.path.exists(os.path.join(native, n + '.safetensors')):
             os.remove(f)            # (the generator reads the native copy; the original only takes space)
+    print(f'-- {TRELLIS2[0]} ({TRELLIS2[2]})')
+    for ext in ('json', 'safetensors'):
+        hf_hub_download(TRELLIS2[0], f'ckpts/{TRELLIS2[2]}.{ext}', revision=TRELLIS2[1], local_dir=W)
 
 
 def birefnet():

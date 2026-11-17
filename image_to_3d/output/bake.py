@@ -8,11 +8,10 @@ therefore made last, on the final shape, and nothing done in Blender breaks it. 
 
 Generic (10-15 user: the bake is for any object): the material is to_glb's own — the base colour and the generator's
 metallic / roughness predictions as their textures (one glTF material); no class rules (the vessel-era windows recess
-and glass / paint classes by colour are gone). With VIEWS_DIR the base colour comes from the drawn views: TEX_MODE=project
-(the default again since 11-02, texture_color.py: registered + blended — each texel from its point on the dense master;
-on the wrecking ball, a stone and two cranes, with the shape, cameras and LOD correspondence fixed, only it kept the
-sheet's look: parts (texture_parts.py, one colour per region of the 3D shape) painted the ball one flat grey, regions
-(texture_regions.py) in camouflage patches), parts or regions. AO_MAP=1 (default since 11-01): ambient
+and glass / paint classes by colour are gone). Since 11-18 the volume is made on the finished shape itself (raw.pt's
+tex_on_mesh, generate_mv.texture_on_mesh): it is not carried along stage 6's moves. With VIEWS_DIR the drawings' fine
+detail is added on the generator's colours (texture_color.project — each texel from its point on the dense master; the
+former blends of the pictures' colours, the per-region and palette paints, are gone: 11-18). AO_MAP=1 (default since 11-01): ambient
 occlusion in the metallic-roughness texture's R channel, also the occlusion texture. rails.ply (blender_fix.py's tubes, --rails) is added as polished steel, the thin-line tubes as they are.
 """
 import io
@@ -176,13 +175,16 @@ def main():
     # surface, which would read empty voxels there — black patches)
     attrs, coords = r['attrs'], r['coords'].clone()
     g = int(r['grid'])
-    shape_path = os.environ.get('SHAPE')
+    # (11-18) a volume the texture stage made on the finished shape itself has nothing to follow: the moves of stage 6
+    # and of the floating pieces are already in that shape (the normal source still follows the seated pieces below)
+    on_mesh = bool(r.get('tex_on_mesh'))
+    shape_path = None if on_mesh else os.environ.get('SHAPE')
     if shape_path and os.path.exists(shape_path):
         coords, attrs, nm = follow(coords.cuda(), attrs.cuda(), g, shape_path)
         coords, attrs = coords.cpu(), attrs.cpu()
         print(f'[bake] colour carried along stage 6\'s moves: {nm:,} vertices', flush=True)
     seated_path = os.environ.get('SEATED')
-    if seated_path and os.path.exists(seated_path):
+    if seated_path and os.path.exists(seated_path) and not on_mesh:
         coords, attrs, nm = follow(coords.cuda(), attrs.cuda(), g, seated_path)
         coords, attrs = coords.cpu(), attrs.cpu()
         print(f'[bake] colour carried along the floating pieces moved: {nm:,} vertices', flush=True)
@@ -245,50 +247,23 @@ def main():
         mat_.baseColorTexture = Image.fromarray(HL.fill_gutters(bc, cov_))
         mat_.metallicRoughnessTexture = Image.fromarray(HL.fill_gutters(mr_, cov_))
         print(f'[bake] texels on the master ({len(HF):,} faces): {corr["record"]} ({time.time() - tc:.0f} s)', flush=True)
-    # with VIEWS_DIR: the base colour from the drawn views' pixels, registered and blended with the generator's
-    # (texture_color.py project), then the colour distribution matched (match) — the one texture line (user 10-18);
-    # without it the generator's colour volume alone
-    rough_map = None
+    # with VIEWS_DIR: the drawings' fine detail on the generator's colours (texture_color.project, 11-18); without it
+    # the generator's colour volume alone
     if os.environ.get('VIEWS_DIR'):
         from image_to_3d.output import texture_color as TC
         rgba = np.asarray(glb.visual.material.baseColorTexture.convert('RGBA'))
         texI = np.ascontiguousarray(rgba[..., :3])
-        uvs, Hh, Ww = np.asarray(glb.visual.uv), texI.shape[0], texI.shape[1]
-        mode = os.environ.get('TEX_MODE', 'project')    # (11-02 user: the projection the default again — see below)
-        if mode == 'parts':
-            # (11-01, the default) painted per region of the 3D shape — stage 6's parts, their observed colours
-            # (texture_parts.py)
-            from image_to_3d.output import texture_parts as TP
-            master = None
-            if corr is not None:
-                # the regions on the master's faces (once per master — PAINT_CACHE keeps them for the next LOD), each
-                # texel its master face's
-                cen = torch.tensor(HV[HF].mean(1), dtype=torch.float32, device='cuda')
-                grgb = sample(attrs, coords, g, cen).float().cpu().numpy()[:, r['layout']['base_color']]
-                tex_env = sorted((k, v) for k, v in os.environ.items() if k.startswith('TEX_') and k != 'TEX_RECORD')
-                st_ = lambda f: (os.path.getsize(f), os.stat(f).st_mtime_ns) if f and os.path.exists(f) else None
-                key = repr((os.path.abspath(high), st_(high), os.path.abspath(os.environ['VIEWS_DIR']), st_(shape_path),
-                            st_(raw_path), tex_env, os.environ.get('MIRROR', '1')))
-                master = dict(V=HV, F=HF, gen_rgb=np.clip(grgb, 0, 1), cov=corr['cov'], fid=corr['fid'],
-                              cache=os.environ.get('PAINT_CACHE'), key=key)
-            texI, rough_map, _ = TP.paint(texI, uvs, np.asarray(glb.vertices), np.asarray(glb.faces),
-                                          np.asarray(glb.vertex_normals), os.environ['VIEWS_DIR'], shape_path, master=master)
-        elif mode == 'regions':
-            # (10-29) painted again from the views' material regions (texture_regions.py)
-            from image_to_3d.output import texture_regions as TR
-            texI, rough_map, _ = TR.paint(texI, uvs, np.asarray(glb.vertices), np.asarray(glb.faces),
-                                          np.asarray(glb.vertex_normals), os.environ['VIEWS_DIR'])
-        else:
-            mst = None
-            if corr is not None:
-                # (11-02) each texel from its point on the master, its face's normal; hidden or seen by the master
-                from image_to_3d.output import high_low as HL
-                HVg_t = torch.tensor(np.stack([HV[:, 0], HV[:, 2], -HV[:, 1]], 1), dtype=torch.float32, device='cuda')
-                fid_t = torch.tensor(corr['fid'], dtype=torch.int64, device='cuda')
-                mst = dict(point=corr['point'], normal=HL.face_normals(HVg_t, torch.tensor(HF, device='cuda'))[fid_t],
-                           V=HV, F=HF)
-            texI, share = TC.project(texI, uvs, np.asarray(glb.vertices), np.asarray(glb.faces), np.asarray(glb.vertex_normals),
-                                     os.environ['VIEWS_DIR'], None, master=mst)
+        uvs = np.asarray(glb.visual.uv)
+        mst = None
+        if corr is not None:
+            # (11-02) each texel from its point on the master, its face's normal; hidden or seen by the master
+            from image_to_3d.output import high_low as HL
+            HVg_t = torch.tensor(np.stack([HV[:, 0], HV[:, 2], -HV[:, 1]], 1), dtype=torch.float32, device='cuda')
+            fid_t = torch.tensor(corr['fid'], dtype=torch.int64, device='cuda')
+            mst = dict(point=corr['point'], normal=HL.face_normals(HVg_t, torch.tensor(HF, device='cuda'))[fid_t],
+                       V=HV, F=HF)
+        texI, share = TC.project(texI, uvs, np.asarray(glb.vertices), np.asarray(glb.faces), np.asarray(glb.vertex_normals),
+                                 os.environ['VIEWS_DIR'], g, master=mst)
         # (10-20: no colour match after the projection — texture_color.project calibrates the generator's colours on the
         # texels the views see; the old whole-texture match taken out 10-27)
         glb.visual.material.baseColorTexture = Image.fromarray(np.concatenate([texI, rgba[..., 3:]], -1))
@@ -338,16 +313,6 @@ def main():
         mr = np.stack([np.ones_like(rough), rough, metal], -1)       # glTF: G roughness, B metallic
         mat.metallicRoughnessTexture = Image.fromarray((mr * 255).astype(np.uint8))
         mat.roughnessFactor, mat.metallicFactor = 1.0, 1.0
-        if rough_map is not None:
-            # (TEX_MODE=parts or regions, T2) the regions' roughness and metallic; the settings' 재질 거칠기 centres the roughness on
-            # it, 금속성 강도 scales the metallic
-            rough_map, metal_map = rough_map
-            if os.environ.get('MAT_ROUGHNESS'):
-                rough_map = np.clip(rough_map - float(rough_map.mean()) + float(os.environ['MAT_ROUGHNESS']), 0.04, 1.0)
-            metal_map = metal_map * float(os.environ.get('MAT_METAL_MAX', '0.8'))
-            mr = np.stack([np.ones_like(rough_map), rough_map, metal_map], -1)
-            mat.metallicRoughnessTexture = Image.fromarray((mr * 255).astype(np.uint8))
-            rough, metal = rough_map, metal_map
         print(f'[bake] material map from the colour: roughness {float(rough.mean()):.2f} (σ {float(rough.std()):.2f}), '
               f'metallic on {float((metal > 0.2).mean()):.1%} of the texels', flush=True)
     elif os.environ.get('MAT_ROUGHNESS'):
