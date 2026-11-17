@@ -364,8 +364,9 @@ def main():
     ap.add_argument('--lod2', action='store_true', help='one more level at 8 %% (after --lods)')
     ap.add_argument('--lod-protect', type=float, default=float(os.environ.get('LOD_PROTECT', '0')),
                     help='how strongly a LOD\'s collapse spares the thin walls, folds and boundaries (lod_weights.py; '
-                         '0 = a plain collapse, the default: on the 11-02 masters — closed skins ~0.16 %% of the size thick, '
-                         'the iron ball\'s volume 0.0017 — 97 %% of the vertices read as thin at a 10k target; 1 = on)')
+                         '0 = a plain collapse, the default; 1 = on. 11-17, five objects at 100k / 30k / 5k faces, on '
+                         'against off from one master: the user saw no difference in the shapes, the distance from the '
+                         'master (p99) larger with it at every level, ~30 s more per object — left off)')
     ap.add_argument('--imported', action='store_true',
                     help='the sheet argument is an imported glb (webui.import_glb made the job: source.glb, source.ply, its '
                          'mpu): only IMPORT_STEPS run — its shape closed, reduced, analysed, checked; its own colours as '
@@ -374,6 +375,10 @@ def main():
                     help='the levels\' face targets, LOD0 first: full (the master, final.ply), a count (100000) or a share '
                          'of the master (35%%) — 11-01 user: a main object under 100 k, a mobile one a few thousand')
     ap.add_argument('--lines', type=int, default=1)
+    # (11-17 user: stage 5 and 6 stay, each of their functions a switch of its own — all on by default)
+    ap.add_argument('--fix', type=int, default=1, help='stage 5\'s repairs: specks, loose pieces, doubled plates (0: none)')
+    ap.add_argument('--facecut', type=int, default=1, help='stage 5\'s face-on cut (0: none)')
+    ap.add_argument('--align', type=int, default=1, help='stage 6: pairs and centre parts moved a little (0: none)')
     ap.add_argument('--top', type=int, default=1)
     ap.add_argument('--max-views', dest='max_views', type=int, default=5)
     ap.add_argument('--until', default=None, help='stop after this step')
@@ -649,16 +654,30 @@ def main():
     def parts():
         """Parts as labels on the kept shape (part_split.py; SAM 3's part instances cached per object)."""
         # (10-26) the parts of the shape stage 4 kept — the working units of stage 5
+        if not parts_needed():
+            return                                       # (11-17: none of stage 5 / 6's functions on — nothing reads them)
         d = P(rec.get('regen_used', 's1'))
         run([PY, *M('part_split'), os.path.join(d, 'raw.pt'), os.path.join(d, 'feat.npz'), VD(), d, P('sam3_parts.npz')],
             log, env={'HF_HUB_OFFLINE': '1'})
 
     def witness(w=None):
         """Stage 3's depth witnesses on the drawn views (CPU for VGGT — one view at a time; the others on the GPU,
-        one model at a time): VGGT-1B-Commercial, MapAnything, DA3, MoGe-2 (10-26: DA3 mono out). w: their folder
-        (the 'project' step's redrawn views: witness_proj)."""
+        one model at a time): VGGT-1B-Commercial, MapAnything, DA3, MoGe-2 (10-26: DA3 mono out), and the ballot's
+        further ballots — each a real run on transformed views (evidence/ballot_roles.py) →
+        <w>/aug/<transform>/w_<model>/. w: their folder (the 'project' step's redrawn views: witness_proj)."""
+        from image_to_3d.evidence import ballot_roles as BR
         w = w or P('witness')
         os.makedirs(os.path.join(w, 'single'), exist_ok=True)
+        # the transformed views first (pictures only): a model then takes the drawn views and its transformed ones in
+        # one process
+        aug = {}
+        for t, ms in BR.runs().items():
+            av = os.path.join(w, 'aug', t)
+            if not os.path.exists(os.path.join(av, 'views', 'aug.json')):
+                BR.make_views(VD(), os.path.join(av, 'views'), t)
+                shutil.copy2(os.path.join(av, 'views', 'aug.json'), os.path.join(av, 'aug.json'))
+            for m in ms:
+                aug.setdefault(m, []).append((t, os.path.join(av, 'views'), os.path.join(av, 'w_' + m)))
         todo_ = [f for f in json.load(open(os.path.join(VD(), 'views.json')))['real']
                  if not os.path.exists(os.path.join(w, 'single', f[:-4] + '_geo.npz'))]
         vggt, err = None, []
@@ -667,9 +686,10 @@ def main():
             cmd = [GEO_PY, *M('geo_cameras'), 'vggt', VD(), '--each', os.path.join(w, 'single')] + todo_
             genv = {'DEVICE': os.environ.get('GEO_DEVICE', 'cpu')}   # (10-28: CPU fixed, the GPU 13 s faster only; env for development)
             import psutil
-            # (10-27 optimisation) VGGT on the CPU beside the GPU witnesses — only with WITNESS_OVERLAP_GB (32) of RAM
-            # or more (VGGT ~5 GB beside a GPU model's process; a 16 GB machine runs them one after another as before)
-            if genv['DEVICE'] == 'cpu' and psutil.virtual_memory().total >= float(os.environ.get('WITNESS_OVERLAP_GB', 32)) * 2 ** 30 * 0.97:
+            # (10-27 optimisation) VGGT on the CPU beside the GPU witnesses — only with WITNESS_OVERLAP_GB of RAM or
+            # more (VGGT ~5 GB beside a GPU model's process; a 16 GB machine runs them one after another as before).
+            # (11-17: 22, was 32 — on the 24 GB machine it ran alone, its four views 63 s of the step's 252)
+            if genv['DEVICE'] == 'cpu' and psutil.virtual_memory().total >= float(os.environ.get('WITNESS_OVERLAP_GB', 22)) * 2 ** 30 * 0.97:
                 import threading
 
                 def bg():
@@ -682,56 +702,47 @@ def main():
                 print(f'[make_asset] witness: VGGT on the CPU beside the GPU witnesses (its log {os.path.join(w, "vggt.log")})', flush=True)
             else:
                 run(cmd, log, env=genv)
-        # the models of one environment in one process, one after another (one on the GPU at a time)
         # (10-16, the front alone: DA3's multi-view pose alignment has nothing to align and raised) the multi-view
         # witnesses need two drawn views; one witness failing leaves the others — they vote, they do not decide
+        # (10-19: two MODELS in one process saved ~10 s but DA3 mono after DA3 read depths up to 3e-4 apart — the GPU's
+        # order of work; one process a model keeps runs reproducible. 11-17: one model's view sets — the drawn views,
+        # then its transformed ones — in its one process: every depth equal to the separate runs' (MoGe-2's three sets
+        # and MapAnything's two on the pickup, max difference 0), its weights read once instead of two or three times)
         n_v = len(json.load(open(os.path.join(VD(), 'views.json')))['real'])
         for py, models in ((GEO_PY, ('mapanything',)), (MONO_PY, ('da3', 'moge2'))):
-            todo_ = [m for m in models if not os.path.isdir(os.path.join(w, 'w_' + m)) and (n_v >= 2 or m not in ('mapanything', 'da3'))]
-            # (10-19: the models of one environment in one process saved ~10 s but DA3 mono after DA3 in the same
-            # process read depths up to 3e-4 apart — the GPU's order of work; one process each keeps runs reproducible)
-            for m in todo_:
+            for m in models:
+                if n_v < 2 and m in ('mapanything', 'da3'):
+                    continue
+                sets = [] if os.path.isdir(os.path.join(w, 'w_' + m)) else [('', VD(), os.path.join(w, 'w_{model}'))]
+                sets += [a_ for a_ in aug.get(m, []) if not (os.path.isdir(a_[2]) and os.listdir(a_[2]))]
+                if not sets:
+                    continue
                 try:
-                    run([py, *M('geo_witness'), m, VD(), os.path.join(w, 'w_{model}')], log)
+                    run([py, *M('geo_witness'), m] + [x for _, v_, o_ in sets for x in (v_, o_)], log)
                 except SystemExit as e:
-                    rec.setdefault('witness_failed', {})[m] = str(e)[:200]
+                    for t, _, o_ in sets:
+                        if not (os.path.isdir(o_.replace('{model}', m)) and os.listdir(o_.replace('{model}', m))):
+                            rec.setdefault('witness_failed', {})[f'{m}/{t}' if t else m] = str(e)[:200]
                     print(f'[make_asset] witness {m} failed — left out ({str(e)[:100]})', flush=True)
+        # VGGT's transformed views on the GPU (~2 s a view set; its original stays the CPU run above)
+        for t, av_views, o in aug.get('vggt', []):
+            if os.path.isdir(o) and os.listdir(o):
+                continue
+            try:
+                real_ = json.load(open(os.path.join(av_views, 'views.json')))['real']
+                run([GEO_PY, *M('geo_cameras'), 'vggt', av_views, '--each', o + '_geo'] + real_, log, env={'DEVICE': 'cuda'})
+                os.makedirs(o, exist_ok=True)
+                import numpy as np
+                for f in real_:
+                    np.savez_compressed(os.path.join(o, f[:-4] + '.npz'),
+                                        depth=np.load(os.path.join(o + '_geo', f[:-4] + '_geo.npz'))['pts'][0][..., 2])
+            except SystemExit as e:
+                rec.setdefault('witness_failed', {})[f'vggt/{t}'] = str(e)[:200]
+                print(f'[make_asset] ballot vggt/{t} failed — left out ({str(e)[:100]})', flush=True)
         if vggt is not None:
             vggt.join()
             if err:
                 raise err[0]
-        witness_ballots(w)
-
-    def witness_ballots(w):
-        """(11-13 … 11-16 user) the ballot's further ballots: each a real run on transformed views
-        (evidence/ballot_roles.py) → <w>/aug/<transform>/w_<model>/; VGGT's on the GPU (~2 s a view set; its original
-        stays the CPU run above)."""
-        from image_to_3d.evidence import ballot_roles as BR
-        need = BR.runs()
-        for t, ms in need.items():
-            av = os.path.join(w, 'aug', t)
-            if not os.path.exists(os.path.join(av, 'views', 'aug.json')):
-                BR.make_views(VD(), os.path.join(av, 'views'), t)
-                shutil.copy2(os.path.join(av, 'views', 'aug.json'), os.path.join(av, 'aug.json'))
-            for m in ms:
-                o = os.path.join(av, 'w_' + m)
-                if os.path.isdir(o) and os.listdir(o):
-                    continue
-                try:
-                    if m == 'vggt':
-                        real_ = json.load(open(os.path.join(av, 'views', 'views.json')))['real']
-                        run([GEO_PY, *M('geo_cameras'), 'vggt', os.path.join(av, 'views'), '--each', o + '_geo'] + real_, log,
-                            env={'DEVICE': 'cuda'})
-                        os.makedirs(o, exist_ok=True)
-                        import numpy as np
-                        for f in real_:
-                            np.savez_compressed(os.path.join(o, f[:-4] + '.npz'),
-                                                depth=np.load(os.path.join(o + '_geo', f[:-4] + '_geo.npz'))['pts'][0][..., 2])
-                    else:
-                        run([GEO_PY if m == 'mapanything' else MONO_PY, *M('geo_witness'), m, os.path.join(av, 'views'), o], log)
-                except SystemExit as e:
-                    rec.setdefault('witness_failed', {})[f'{m}/{t}'] = str(e)[:200]
-                    print(f'[make_asset] ballot {m}/{t} failed — left out ({str(e)[:100]})', flush=True)
 
     def integrate():
         """The one decision: the witnesses' ballots against the first pass in each view's camera, once, into
@@ -785,6 +796,8 @@ def main():
     def relations():
         """Relations against the drawn views (witness votes, parts re-organised, place checks, frame and
         body line)."""
+        if not parts_needed():
+            return
         d = rec.get('regen_used', 's1')
         run([PY, *M('relations'), P(d), VD(), WD(), P('sam3_parts.npz'), P('g2s3' if d == 'g2' else 's3')], log,
             env={'REL_STRUCT': P('s0/structure.json')})
@@ -818,16 +831,32 @@ def main():
             rec['texture_dec_chunk'] = True
             run([PY, *M('generate_mv'), P('gen_tex'), VD()], log, env=dict(env_t, DEC_CHUNK='1'), nice=True)
 
+    def parts_needed():
+        # the parts and their relations: read by stage 5's repairs and face-on cut and by stage 6's moves only
+        return bool(a.fix or a.facecut or a.align)
+
     def repair():
         """Stage 5, the detail: repair candidates (duplicates by geometry + the drawings' votes, loose pieces), the
-        repairs, then the face-on cut."""
+        repairs (--fix), then the face-on cut (--facecut)."""
         # stage 5 = the detail (10-26): repairs (doubled plates, loose pieces, members) and the face-on cut
         # (stage6_shape) — each kept on its own evidence, the close-up comparison a tool only (the primitives: out 10-29)
         use = rec.get('regen_used', 's1')
         s2_, s3_ = (P('g2'), P('g2s3')) if use == 'g2' else (P('s1'), P('s3'))
-        run([PY, *M('candidates'), s2_, s3_, VD(), P('s5')], log)
-        run([PY, *M('repair_merge'), s2_, s3_, VD(), P('s5/candidates.json'), P('s5')], log)
-        run([PY, *M('stage6_shape'), P('s5'), VD(), P('s5d')], log, env={'ST_SKIP': 'pair,centre'})
+        if not parts_needed():
+            # (11-17) none of them: the closing takes the generated shape itself (mesh_in set: no box mirror, as on
+            # the path with stage 5); what an earlier run of this job left of stage 5 / 6 is not read again
+            for d_ in ('s5', 's5d', 's5x', 's6'):
+                shutil.rmtree(P(d_), ignore_errors=True)
+            rec['mesh_in'] = 'raw.pt'                    # (the kept shape — g2's / s1's copy, there after a clean-up too)
+            return
+        if a.fix:
+            run([PY, *M('candidates'), s2_, s3_, VD(), P('s5')], log)
+        # (stage 6 reads stage 5's shape, parts and relations: with the repairs or the cut off they are passed on as
+        # they are — RM_OFF, ST_SKIP)
+        run([PY, *M('repair_merge'), s2_, s3_, VD(), P('s5/candidates.json'), P('s5')], log,
+            env={} if a.fix else {'RM_OFF': '1'})
+        run([PY, *M('stage6_shape'), P('s5'), VD(), P('s5d')], log,
+            env={'ST_SKIP': 'pair,centre' if a.facecut else 'pair,centre,face-on'})
         rec['mesh_in'] = 's5d/shape.pt'                  # (11-02: solidify's input; stage 6 comes after the QEM)
 
     def shape():
@@ -839,6 +868,13 @@ def main():
         for f in ('hull6.ply', 'smooth6.ply'):
             if os.path.exists(P(f)):
                 os.remove(P(f))
+        if not a.align:
+            # (11-17) no moves: the QEM's surface goes on as it is; an earlier run's stage 6 is not read again (the
+            # texture's colour volume follows s6/shape.pt when it is there)
+            shutil.rmtree(P('s6'), ignore_errors=True)
+            shutil.rmtree(P('s5x'), ignore_errors=True)
+            rec.pop('stage6', None)
+            return
         src = P('s5x')
         run([PY, *M('stage6_shape'), 'prepare', P('hull.ply'), P('s5d/shape.pt'), P('s5d/shape_parts.npz'),
              P('s5/relations.json'), src], log)
@@ -938,8 +974,35 @@ def main():
         if os.path.exists(P('final_gen.ply')):
             os.remove(P('final_gen.ply'))
         hull = P('hull6.ply') if os.path.exists(P('hull6.ply')) else P('hull.ply')   # (stage 6's, 11-02)
-        blender([winpath(hull), winpath(P('final.ply')), winpath(P('final.blend')), '99999999', 'holes=0',
-                 'rails=' + winpath(P('rails.json')), f'mpu={mpu()}', f'sym={mirror()}'], log)
+        if not a.rails and not mirror():
+            # (11-17 user: the railings are legacy, off the page) without them Blender only welded the vertices closer
+            # than 1e-5 and turned the faces one way (7–21 s to start it, read and write the mesh): the weld done
+            # here; the faces are the closing's and the QEM's, already one way
+            import numpy as np
+            import trimesh
+            from scipy.sparse import coo_matrix
+            from scipy.sparse.csgraph import connected_components
+            from scipy.spatial import cKDTree
+            m_ = trimesh.load(hull, process=False)
+            V_, F_ = np.asarray(m_.vertices), np.asarray(m_.faces)
+            pr = cKDTree(V_).query_pairs(1e-5, output_type='ndarray')
+            if len(pr):
+                _, lab_ = connected_components(coo_matrix((np.ones(len(pr)), (pr[:, 0], pr[:, 1])), shape=(len(V_),) * 2), directed=False)
+                first = np.full(lab_.max() + 1, len(V_))
+                np.minimum.at(first, lab_, np.arange(len(V_)))
+                F_ = first[lab_][F_]
+                F_ = F_[(F_[:, 0] != F_[:, 1]) & (F_[:, 1] != F_[:, 2]) & (F_[:, 0] != F_[:, 2])]
+            out_ = trimesh.Trimesh(V_, F_, process=False)
+            out_.remove_unreferenced_vertices()
+            out_.export(P('final.ply'))
+            for f in ('final_rails.ply', 'final.blend'):
+                if os.path.exists(P(f)):
+                    os.remove(P(f))
+            print(f'[make_asset] the final mesh: {len(m_.faces):,} → {len(out_.faces):,} faces '
+                  f'({len(pr)} vertex pairs closer than 1e-5 welded), no Blender', flush=True)
+        else:
+            blender([winpath(hull), winpath(P('final.ply')), winpath(P('final.blend')), '99999999', 'holes=0',
+                     'rails=' + winpath(P('rails.json')), f'mpu={mpu()}', f'sym={mirror()}'], log)
         if a.imported:
             shape_glb()                                # (the sheet step, which makes it otherwise, needs views)
 

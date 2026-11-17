@@ -32,6 +32,7 @@ How, for each view the generator was given (every drawn view of a turnaround she
     thin (a ray inward from the face meets the far side within that reach), not near the line's ends — the ends are
     where it is attached, and stay
   5 a tube along it, radius from the picture's width (never under floor_r), the picture's colour
+  (11-17) between 3 and 4: a line stands only when both its ends meet the shape or another standing line
 """
 import json
 import os
@@ -520,6 +521,41 @@ def main():
         if not dup:
             keep.append(L)
     lines = keep
+    # (11-17 user: fat tubes hung in the air beside a crane's boom, thin ones run out past a biplane's wing — 6 of the
+    # crane's 7 lines placed by search met the shape at neither end, 11–19 voxels off it) no line of a real object
+    # hangs in the air: a line stands only when both its ends meet something — the shape, within 3 voxels of the
+    # tube's surface, or another line that stands (rigging tied to rigging); asked again until none goes.
+    # LINE_ATTACHED=0: as before
+    n_loose = 0
+    if os.environ.get('LINE_ATTACHED', '1') == '1' and lines:
+        vox_ = 1.0 / 1024
+        ends = torch.tensor(np.array([[L['p0'], L['p1']] for L in lines]), dtype=torch.float32, device='cuda')
+        d_shape = bvh.unsigned_distance(ends.reshape(-1, 3).contiguous(), return_uvw=True)[0].reshape(-1, 2).cpu().numpy()
+        rr = np.array([L['r'] for L in lines])
+        on_shape = d_shape - rr[:, None] <= 3 * vox_
+        E = ends.cpu().numpy().astype(np.float64)
+        # each end against every other line's axis
+        a0, ab = E[:, 0], E[:, 1] - E[:, 0]
+        ab2 = np.maximum((ab ** 2).sum(1), 1e-12)
+        near = np.zeros((len(lines), 2, len(lines)), bool)
+        for e_ in range(2):
+            ap = E[:, e_][:, None, :] - a0[None]
+            t_ = np.clip((ap * ab[None]).sum(2) / ab2[None], 0, 1)
+            dl = np.linalg.norm(ap - t_[..., None] * ab[None], axis=2)
+            near[:, e_] = dl - rr[:, None] - rr[None] <= 3 * vox_
+        near[np.arange(len(lines)), :, np.arange(len(lines))] = False
+        stand = np.ones(len(lines), bool)
+        while True:
+            held = on_shape | (near & stand[None, None, :]).any(2)
+            nxt = stand & held.all(1)
+            if (nxt == stand).all():
+                break
+            stand = nxt
+        n_loose = int((~stand).sum())
+        if n_loose:
+            print(f'[lines] {n_loose} of {len(lines)} lines with an end meeting nothing dropped '
+                  f'({sum(1 for L, k_ in zip(lines, stand) if not k_ and L["how"] == "search")} placed by search)', flush=True)
+            lines = [L for L, k_ in zip(lines, stand) if k_]
     # pieces floating free of the body, joined where the pictures show them joined
     from scipy.sparse import coo_matrix
     from scipy.sparse.csgraph import connected_components
@@ -605,7 +641,7 @@ def main():
         trimesh.util.concatenate(parts).export(out)
     elif os.path.exists(out):
         os.remove(out)
-    json.dump(dict(lines=lines, seated=seated, thinned_vertices=int(rm.sum()), put_back_from_crossing=n_back, dash_pieces_dropped=dashes, mpu=mpu), open(os.path.join(run, 'lines.json'), 'w'), indent=0)
+    json.dump(dict(lines=lines, seated=seated, thinned_vertices=int(rm.sum()), put_back_from_crossing=n_back, dash_pieces_dropped=dashes, unattached_lines_dropped=n_loose, mpu=mpu), open(os.path.join(run, 'lines.json'), 'w'), indent=0)
     rs = [L['r'] * mpu * 1000 for L in lines]
     print(f'[lines] {len(lines)} lines kept (radius {np.min(rs) if rs else 0:.1f}–{np.max(rs) if rs else 0:.1f} mm), '
           f'{int(rm.sum()):,} vertices of the generated copies drawn in to it, {dashes} dash pieces along them dropped → {out}', flush=True)

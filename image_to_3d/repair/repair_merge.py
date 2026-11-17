@@ -643,9 +643,12 @@ def main():
     rel = json.load(open(os.path.join(s3, 'relations.json')))
     byname = {x['name']: x['part'] for x in rel['labels']}
     seen = {row['part']: {f: (x or {}).get('seen') for f, x in row['views'].items()} for row in rel['relations']['visibility']}
-    cand = json.load(open(cand_path))
+    # (11-17, RM_OFF=1: make_asset --fix 0) no repair: the shape, its parts and relations passed on as they are — stage
+    # 5's face-on cut and stage 6 read them from here
+    off = os.environ.get('RM_OFF') == '1'
+    cand = {} if off else json.load(open(cand_path))
     vl, fov = PS.views_of(views_dir)
-    groups = groups_from(cand)
+    groups = [] if off else groups_from(cand)
     rec = dict(groups=groups, ops=[])
     print(f'[repair] merge groups {groups}', flush=True)
     keepV = np.ones(len(V), bool)
@@ -672,8 +675,9 @@ def main():
         Pn = np.concatenate([Pn, np.full(len(pv), ID_PLATE)])
     # A1 the original-sheet index (zoom_check): loose pieces, then members the drawings do not hold — each re-measured
     sheets = {}
-    Vn, Fn, Pn = accept_op('pieces', Vn, Fn, Pn, op_pieces, views_dir, sheets, rec)
-    Vn, Fn, Pn = accept_op('members', Vn, Fn, Pn, op_members, views_dir, sheets, rec)
+    if not off:
+        Vn, Fn, Pn = accept_op('pieces', Vn, Fn, Pn, op_pieces, views_dir, sheets, rec)
+        Vn, Fn, Pn = accept_op('members', Vn, Fn, Pn, op_members, views_dir, sheets, rec)
     torch.save(dict(vertices=torch.tensor(Vn, dtype=torch.float32), faces=torch.tensor(Fn, dtype=torch.int32)), os.path.join(out, 'merged.pt'))
     np.savez_compressed(os.path.join(out, 'merged_parts.npz'), vpart=Pn.astype(np.int32), plate_id=ID_PLATE)
     shutil.copy2(os.path.join(s3, 'relations.json'), os.path.join(out, 'relations.json'))

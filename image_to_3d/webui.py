@@ -56,11 +56,15 @@ DIAG_MAX = 3_000_000
 # visibility three-state (the ballot's rule), the structure seed score and the structure turn-down weight gone;
 # 10-28 user: VGGT on the GPU gone — the witness step 123.6 → 110.7 s on the shuttle sheet, VRAM peak 5.87 GB, CPU kept)
 SWITCHES = {
-    'lines': (True, 'arg --lines'), 'mirror': (True, 'arg --mirror'), 'rails': (False, 'arg --rails'), 'lod2': (False, 'flag --lod2'),
-    'sam3_batch': (True, 'env SAM3_BATCH=2 (off: 1)'),
-    # (11-01 user) the drawn views' projection judged by the first shape, redrawn for the rig when clearly orthographic
-    'proj': (True, 'env PROJ=1 (off: 0 — judged only)'),
-    'hf_online': (False, 'env HF_ONLINE'),
+    # (11-17 user: only what the settled pipeline needs on the page) gone from it, each at its default and still an
+    # argument or an environment variable of make_asset: thin lines (--lines 1), symmetry (--mirror 1: decided from the
+    # drawings), straight railings (--rails 0, legacy), LOD2 (the LOD face counts say it), SAM 3 batched queries
+    # (SAM3_BATCH 2), the projection correction and the seed candidates (not on the default path), model downloads
+    # (HF_ONLINE: the weights come at the installation, a run reads them offline)
+    # (11-17 user) stage 5 and 6 stay; each of their functions and the thin lines a switch, all on — with the repairs,
+    # the face-on cut and the alignment all off the parts and their relations are not made either (~3 min less)
+    'fix': (True, 'arg --fix'), 'facecut': (True, 'arg --facecut'), 'align': (True, 'arg --align'),
+    'lines': (True, 'arg --lines'),
     # (10-29 user: the texture trials, each to be tried in the page — all off: the bake as before)
     # (11-01 user) the texture per region of the 3D shape — the default; off: the projection as before (regions wins)
     # (11-02 user) the texture is the drawings' pixels projected (bake.py's default, TEX_MODE=project) with the normal
@@ -120,8 +124,9 @@ def drop_caches():
 
 
 def part_steps(j):
-    """The steps this job's run goes through: the shape, the texture, or all (a job from before the two buttons)."""
-    return PARTS.get(j.get('part'), STEPS)
+    """The steps this job's run goes through: the shape, the texture, or all (a job from before the two buttons).
+    (11-17) Without the railings (legacy: off the page) and the tubes (no Blender there any more, a second's weld)."""
+    return [s for s in PARTS.get(j.get('part'), STEPS) if s not in ('rails', 'tubes')]
 
 
 def progress(jd):
@@ -364,10 +369,9 @@ def command(j):
         return cmd, dict(gpu_env(j.get('gpu')), TIME_DETAIL='1')
     cmd = [PY, *M('make_asset'), j['sheet'], jd, '--length', str(j['length']), '--quality', j['quality'],
            '--boxes', os.path.join(jd, 'boxes.json'), '--lines', str(int(sw.get('lines', True))),
-           '--top', '1', '--mirror', str(int(sw.get('mirror', True))), '--rails', str(int(sw.get('rails', False))),
+           '--top', '1', '--mirror', '1', '--fix', str(int(sw.get('fix', True))), '--facecut', str(int(sw.get('facecut', True))),
+           '--align', str(int(sw.get('align', True))), '--rails', '0',
            '--fuse', 'hull']
-    if sw.get('lod2'):
-        cmd.append('--lod2')
     if j.get('lods'):
         cmd += ['--lods', j['lods']]
     if j.get('seed') is not None:
@@ -381,12 +385,9 @@ def command(j):
     if j.get('part') == 'shape':
         cmd += ['--until', 'analysis']
     # the texture's colours: make_asset's one texture line (projection registered + blended, then matched) — no choice (10-18)
-    env = {'TIME_DETAIL': '1', 'SAM3_BATCH': '2' if sw.get('sam3_batch', True) else '1'}
-    env['PROJ'] = '1' if sw.get('proj', True) else '0'
+    env = {'TIME_DETAIL': '1', 'SAM3_BATCH': '2', 'PROJ': '1'}
     if sw.get('tex_repaint'):
         env['TEX_REPAINT'] = '1'
-    if sw.get('hf_online'):
-        env['HF_ONLINE'] = '1'
     if j.get('mat_rough') is not None:
         env['MAT_ROUGHNESS'] = str(j['mat_rough'])     # (the settings tab's 재질 거칠기: one value for the surface)
     if j.get('mat_metal') is not None:
@@ -591,7 +592,7 @@ class H(BaseHTTPRequestHandler):
                                 eta=eta(j, cur, steps, ran, skip) if running else None,
                                 stalled=stalled(j, jd, cur) if running else None))
             g_ = chosen_gpu(st)
-            return self.send(200, {'jobs': out, 'outdir': st.get('outdir', ''), 'steps': STEPS, 'gpus': gpus(),
+            return self.send(200, {'jobs': out, 'outdir': st.get('outdir', ''), 'steps': [s_ for s_ in STEPS if s_ not in ('rails', 'tubes')], 'gpus': gpus(),
                                    'gpu': g_['uuid'] if g_ else None,
                                    'switches': {k: v[0] for k, v in SWITCHES.items()}})
         m = re.match(r'/api/job/([\w.-]+)/analysis/([\w.]+)$', u.path)
@@ -971,18 +972,15 @@ en:{
  'time.ms':'{m} min {s} s','time.s':'{s} s',
  'gpu.title':'GPU','gpu.note':'New jobs run on this GPU. The shape token cap scales with VRAM (8 GB → 8,000).','gpu.none':'No NVIDIA GPU found (nvidia-smi).',
  'set.title':'Switches (the defaults are the settled pipeline)','set.reset':'Reset to defaults',
- 'sw.lines':'Restore thin lines','sw.lines_sub':'wires and struts at their real thickness',
- 'sw.mirror':'Left–right symmetry','sw.mirror_sub':'box mirror when stage 6 is off',
- 'sw.rails':'Straight railings','sw.rails_sub':'for ships','sw.lod2':'Make LOD2','sw.lod2_sub':'8 %, 1024 texture',
- 'sw.sam3_batch':'SAM 3 batched queries','sw.sam3_batch_sub':'two at a time (off: one at a time, a little slower)',
- 'sw.proj':'Projection correction','sw.proj_sub':'(not used on the default path) when the drawings are clearly orthographic, redraw them to the 20° rig from the first shape\'s depth (off: judge only)',
- 'sw.hf_online':'Allow model downloads','sw.hf_online_sub':'first run on a new PC',
+ 'sw.fix':'Repairs (stage 5)','sw.fix_sub':'specks, loose pieces and doubled plates removed — off: ~40 s less',
+ 'sw.facecut':'Face-on cut (stage 5)','sw.facecut_sub':'a plate seen face-on is cut where the drawings show nothing — off: ~30 s less',
+ 'sw.align':'Alignment (stage 6)','sw.align_sub':'pairs and centre parts moved a little — off: 20–40 s less. With these three all off the parts step is skipped too (~3 min less in all)',
+ 'sw.lines':'Restore thin lines','sw.lines_sub':'wires and struts at their real thickness; a line stands only when both its ends meet the shape',
  'sw.tex_repaint':'Texture: repaint with palette',
  'sw.tex_repaint_sub':'Off by default — repaints each face group with the sheet\'s palette over the projection. Cleans background bleed and blotchy faces; scratched or grained surfaces (metal ball, stone) get blotchy',
  'set.rough':'Material roughness','set.rough_sub':'0 (mirror) – 1 (matte). Empty = the generator\'s value. One value for the whole surface — applies on the next Generate texture',
  'set.metal':'Metallic strength','set.metal_sub':'0 (non-metal) – 1. Empty = default (0.8). Multiplies only where judged metal — then [Generate texture]',
  'set.lods':'LOD face counts','set.lods_sub':'From LOD0, comma-separated: full (as is) · a face count (100000) · a share of the original (35%). e.g. game 100000,30000,5000 / mobile 20000,5000,1500. Empty = full,35%. Each level is checked and untangled after reduction — then [Generate texture]',
- 'set.seedpick':'Seed candidates','set.seedpick_sub':'(not used on the default path — the seed is fixed) 1–10 (default 5). Before the first generation, only the sparse structure of n seed candidates is sampled (~15 s each) and the one with the fewest cells only it fills and least like the majority structure is picked — that seed is used for regeneration and texture (1 = no pick). Empty = the generator\'s value. Not applied with a fixed seed — applies from Generate shape',
  'res.not_yet':'not yet','res.shape_only':'Shape only','res.texture':'Texture','res.review':'Review image (full size)',
  'res.shape_only_msg':'Only the shape is made — check it, then press [Generate texture] on the left to add the texture.',
  'vram':'VRAM peak, this job {own} MiB (whole GPU peak {all} MiB — other programs included)',
@@ -1077,18 +1075,15 @@ ko:{
  'time.ms':'{m}분 {s}초','time.s':'{s}초',
  'gpu.title':'연산 GPU','gpu.note':'새로 만드는 작업부터 이 GPU로 계산합니다. 형상 토큰 상한은 VRAM에 비례(8 GB → 8,000)합니다.','gpu.none':'NVIDIA GPU를 찾지 못했습니다(nvidia-smi).',
  'set.title':'선택 스위치 (기본값은 확정 파이프라인)','set.reset':'기본값으로',
- 'sw.lines':'가는 선 복원','sw.lines_sub':'와이어·지지대를 실제 굵기로',
- 'sw.mirror':'좌우 대칭','sw.mirror_sub':'6단계가 없을 때 상자 대칭',
- 'sw.rails':'곧은 난간','sw.rails_sub':'선박용','sw.lod2':'LOD2 만들기','sw.lod2_sub':'8 %, 1024 텍스처',
- 'sw.sam3_batch':'SAM 3 묶음 질의','sw.sam3_batch_sub':'2개씩 (끄면 1개씩, 조금 느림)',
- 'sw.proj':'그림 투영 보정','sw.proj_sub':'(기본 경로에서는 쓰지 않음) 정사영 도면이 분명하면 1차 형상 깊이로 20° 리그에 맞춰 다시 그림 (끄면 판정만)',
- 'sw.hf_online':'모델 내려받기 허용','sw.hf_online_sub':'새 PC 첫 실행',
+ 'sw.fix':'수리 (5단계)','sw.fix_sub':'티끌·떨어진 조각·겹친 판 지우기 — 끄면 약 40초 단축',
+ 'sw.facecut':'정면 자르기 (5단계)','sw.facecut_sub':'정면으로 보이는 판 중 그림이 비었다고 하는 곳을 자름 — 끄면 약 30초 단축',
+ 'sw.align':'정렬 (6단계)','sw.align_sub':'짝 부품·가운데 부품을 조금 옮김 — 끄면 20~40초 단축. 위 셋을 모두 끄면 부품 나누기 단계도 건너뜀(합쳐 약 3분 단축)',
+ 'sw.lines':'가는 선 복원','sw.lines_sub':'와이어·지지대를 실제 굵기로. 양 끝이 형상에 닿는 선만 남김',
  'sw.tex_repaint':'텍스처: 팔레트 다시 칠하기',
  'sw.tex_repaint_sub':'기본 끔 — 그림 투영 위에 시트의 색 팔레트로 면 묶음마다 다시 칠함. 배경 번짐·얼룩진 면은 깔끔해지고, 긁힘·결이 있는 표면(쇠공·돌)은 얼룩이 짐',
  'set.rough':'재질 거칠기','set.rough_sub':'0(거울)~1(무광). 비우면 생성기 값. 표면 전체에 한 값 — 바꾼 뒤 텍스처 생성을 다시 누르면 적용',
  'set.metal':'금속성 강도','set.metal_sub':'0(비금속)~1. 비우면 기본(0.8). 금속으로 판정된 곳에만 곱함 — 바꾼 뒤 [텍스처 생성]',
  'set.lods':'LOD 면 수','set.lods_sub':'LOD0부터 쉼표로: full(원본 그대로)·면 수(100000)·원본 대비 비율(35%). 예) 게임 100000,30000,5000 / 모바일 20000,5000,1500. 비우면 full,35%. 단계마다 감축 뒤 무결성 검사·교차 정리 — 바꾼 뒤 [텍스처 생성]',
- 'set.seedpick':'시드 후보 수','set.seedpick_sub':'(기본 경로에서는 쓰지 않음 — 시드 고정) 1~10 (기본 5). 1차 생성 전에 시드 후보 n개의 뼈대 구조만 빠르게 뽑아(후보당 약 15초), 혼자만 채운 칸이 적고 다수 구조와 덜 닮은 것을 고름 — 고른 시드로 재생성·텍스처까지 (1 = 고르지 않음). 비우면 생성기 값. 시드 고정을 켜면 적용 안 됨 — 형상 생성부터 적용',
  'res.not_yet':'아직 없음','res.shape_only':'형상만','res.texture':'텍스처','res.review':'검토 그림 크게',
  'res.shape_only_msg':'형상만 만들어진 상태입니다 — 확인한 뒤 왼쪽의 [텍스처 생성]을 누르면 텍스처가 입혀집니다.',
  'vram':'VRAM 작업 몫 최대 {own} MiB (GPU 전체 최대 {all} MiB — 다른 프로그램 사용량 포함)',
@@ -1158,7 +1153,7 @@ const askTop=j=>!!j.top_ask&&topRot===null;
 function buttons(j){$('#go').disabled=j.imported?['queued','running'].includes(j.status):(!canGo(j)||askNose(j)||askTop(j));$('#tex').disabled=j.imported?['queued','running'].includes(j.status):!canTex(j);}
 const ROLES=['front','side','rear','side_mirror','top','off'];
 // the switches shown in the settings tab (their names and notes: sw.<key>, sw.<key>_sub)
-const SW=['lines','mirror','rails','lod2','sam3_batch','proj','hf_online','tex_repaint'];
+const SW=['fix','facecut','align','lines','tex_repaint'];
 let J=[],waitTop=new Set(),sel=null,q='low',sw={},views=[],edited=null,shown='',sure=false,topRot=null;
 const od=$('#outdir');
 try{od.value=localStorage.getItem('outdir')||'';sw=JSON.parse(localStorage.getItem('switches')||'{}')}catch(e){}
@@ -1289,9 +1284,6 @@ function drawSettings(d){swDefaults=d;const p=$('#p_settings');p.innerHTML='<h3>
  const ld=document.createElement('label');ld.className='sw';let ldv='';try{ldv=localStorage.getItem('lods')||''}catch(x){}
  ld.innerHTML=`<input id="lods" type="text" value="${ldv}" placeholder="full,35%" style="width:150px"><span>${t('set.lods')}<small>${t('set.lods_sub')}</small></span>`;
  ld.querySelector('input').onchange=e=>{try{localStorage.setItem('lods',e.target.value)}catch(x){}};p.appendChild(ld);
- const sp=document.createElement('label');sp.className='sw';let sv='';try{sv=localStorage.getItem('seed_pick')||''}catch(x){}
- sp.innerHTML=`<input id="seedPick" type="number" min="1" max="10" step="1" value="${sv}" style="width:70px"><span>${t('set.seedpick')}<small>${t('set.seedpick_sub')}</small></span>`;
- sp.querySelector('input').onchange=e=>{try{localStorage.setItem('seed_pick',e.target.value)}catch(x){}};p.appendChild(sp);
  const b=document.createElement('button');b.textContent=t('set.reset');b.style.marginTop='8px';b.onclick=()=>{sw={...d};try{localStorage.removeItem('switches')}catch(x){};drawSettings(d)};p.appendChild(b);}
 function drawJobs(){$('#p_jobs').innerHTML=J.map(j=>{const pct=j.status==='done'?100:Math.round(100*j.done/j.total);
  return `<div class="card ${j.id===sel?'sel':''} ${topWait(j)?'need':''}" onclick="pick('${j.id}')"><b translate="no">${esc(j.label||j.name)}</b> <span class="st ${j.status}">${stLabel(j)}</span>

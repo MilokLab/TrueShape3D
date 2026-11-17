@@ -709,7 +709,10 @@ def shape_cascade(pipe, views, seed, ss_params, shape_params, hr_resolution, max
     voxels. → (shape latent, its resolution, the 32³ structure)."""
     cam = _cam(views)
     torch.manual_seed(seed)
-    cond = pipe.get_proj_cond_ss([views], **cam)
+    # (11-17) the structure given (SS_COORDS — the default path's first shape and its regeneration): its stage's
+    # conditioning is not read (given_structure ignores it) — not computed either (3–7 s a run; it draws no random
+    # numbers — the noise is keyed by voxel — and the fusion's proxy is built at the shape stage instead, the same)
+    cond = None if os.environ.get('SS_COORDS') else pipe.get_proj_cond_ss([views], **cam)
     coords = pipe.sample_sparse_structure(cond, 32, 1, ss_params)
     del cond
     torch.cuda.empty_cache()
@@ -759,7 +762,7 @@ def shape_direct(pipe, views, seed, ss_params, shape_params, hr_resolution=1024)
     as before. → (shape latent, its resolution, the 64³ structure)."""
     cam = _cam(views)
     torch.manual_seed(seed)
-    cond = pipe.get_proj_cond_ss([views], **cam)
+    cond = None if os.environ.get('SS_COORDS') else pipe.get_proj_cond_ss([views], **cam)   # (11-17, as shape_cascade)
     coords = pipe.sample_sparse_structure(cond, 64, 1, ss_params)
     del cond
     torch.cuda.empty_cache()

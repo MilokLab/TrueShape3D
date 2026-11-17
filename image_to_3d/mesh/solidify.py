@@ -191,7 +191,65 @@ def see_through_patches(V, F, views_dir, depth_dir):
     return np.concatenate(PV), np.concatenate(PF), rec
 
 
+def fill_holes(g):
+    """ndimage.binary_fill_holes(g), the same points: the empty points 6-connected to the grid's border stay empty,
+    every other point is inside — found by labelling the empty points once (11-17: scipy's iterated dilation took
+    70 s of the biplane's 240 s over its 5 calls, at 1055 × 375 × 832)."""
+    lab, n = ndimage.label(~np.asarray(g, bool))          # (the default structure: the 6-connected cross, as scipy's)
+    if n == 0:
+        return np.ones(lab.shape, bool)
+    out_ = np.zeros(n + 1, bool)
+    for ax in range(3):
+        for s_ in (0, -1):
+            out_[np.unique(np.take(lab, s_, axis=ax))] = True
+    out_[0] = False
+    return ~out_[lab]
+
+
 def well_composed(g):
+    """(well_composed_np on the GPU when the grid fits in its free memory — the same points, 11-17: 62 s of the
+    biplane's 240 s on the CPU)"""
+    import torch
+    n_ = int(np.prod(g.shape))
+    if not torch.cuda.is_available() or torch.cuda.mem_get_info()[0] < 10 * n_:
+        return well_composed_np(g)
+    gt = torch.from_numpy(np.ascontiguousarray(g, dtype=bool)).cuda()
+    S = gt.shape
+    added = 0
+    for _ in range(64):
+        fix = torch.zeros_like(gt)
+        for a, b in ((0, 1), (0, 2), (1, 2)):
+            sl = lambda i, j: tuple(slice(i, S[k] - 1 + i) if k == a else slice(j, S[k] - 1 + j) if k == b
+                                    else slice(None) for k in range(3))
+            p00, p10, p01, p11 = gt[sl(0, 0)], gt[sl(1, 0)], gt[sl(0, 1)], gt[sl(1, 1)]
+            fix[sl(1, 0)] |= p00 & p11 & ~p10 & ~p01
+            fix[sl(0, 0)] |= p10 & p01 & ~p00 & ~p11
+        c = {(i, j, k): gt[i:S[0] - 1 + i, j:S[1] - 1 + j, k:S[2] - 1 + k]
+             for i in (0, 1) for j in (0, 1) for k in (0, 1)}
+        n_in = sum(v.to(torch.uint8) for v in c.values())
+        for (i, j, k) in ((0, 0, 0), (1, 0, 0), (0, 1, 0), (0, 0, 1)):
+            o = (1 - i, 1 - j, 1 - k)
+            two_in = (n_in == 2) & c[(i, j, k)] & c[o]
+            two_out = (n_in == 6) & ~c[(i, j, k)] & ~c[o]
+            t = (1 - i, j, k)
+            fix[t[0]:S[0] - 1 + t[0], t[1]:S[1] - 1 + t[1], t[2]:S[2] - 1 + t[2]] |= two_in
+            fix[i:S[0] - 1 + i, j:S[1] - 1 + j, k:S[2] - 1 + k] |= two_out
+            del two_in, two_out
+        del n_in, c
+        fix &= ~gt
+        k_ = int(fix.sum())
+        if not k_:
+            break
+        gt |= fix
+        added += k_
+        del fix
+    out = gt.cpu().numpy()
+    del gt
+    torch.cuda.empty_cache()
+    return out, added
+
+
+def well_composed_np(g):
     """Inside grid points added until no two of one kind meet only across a square's diagonal or a cube's (Latecki's
     critical configurations; 11-01 user: no asset passed a mesh check — the wrecking ball's closed surface had 229
     non-manifold edges, every one at such a place). Dual contouring lays one vertex per cell: where two sheets touch
@@ -270,18 +328,20 @@ def hollow_ratio(g, es, see):
     del cand
     wall = np.zeros(n + 1)
     opn = np.zeros(n + 1)
+    # each pair of neighbours along an axis read once, both ways (11-17: the same counts as rolling the whole grid six
+    # times, 15 → ~5 s on the biplane); past the grid's border: open
     for ax in range(3):
-        for sh in (1, -1):
-            nb_lab = np.roll(lab, -sh, axis=ax)
-            nb_g = np.roll(g, -sh, axis=ax)
-            edge = [slice(None)] * 3
-            edge[ax] = slice(-1, None) if sh == 1 else slice(0, 1)
-            nb_g[tuple(edge)] = False                       # (past the grid's border: open)
-            nb_lab[tuple(edge)] = 0
-            m = lab > 0
-            wall += np.bincount(lab[m & nb_g], minlength=n + 1)
-            opn += np.bincount(lab[m & ~nb_g & (nb_lab != lab)], minlength=n + 1)
-            del nb_lab, nb_g, m
+        lo, hi = [slice(None)] * 3, [slice(None)] * 3
+        lo[ax], hi[ax] = slice(0, -1), slice(1, None)
+        a_, b_, ga, gb = lab[tuple(lo)], lab[tuple(hi)], g[tuple(lo)], g[tuple(hi)]
+        for p_, q_, gq in ((a_, b_, gb), (b_, a_, ga)):
+            m = p_ > 0
+            wall += np.bincount(p_[m & gq], minlength=n + 1)
+            opn += np.bincount(p_[m & ~gq & (q_ != p_)], minlength=n + 1)
+            del m
+        for s_ in (0, -1):
+            e = np.take(lab, s_, axis=ax)
+            opn += np.bincount(e[e > 0], minlength=n + 1)
     size = np.bincount(lab.ravel(), minlength=n + 1)
     return lab, opn / np.maximum(opn + wall, 1), size
 
@@ -406,7 +466,7 @@ def escape_fill(g, see=None, open_max=None, views=None):
     fill = fill[fill > 0]
     if not len(fill):
         return g, 0, see
-    g2 = ndimage.binary_fill_holes(g | np.isin(lab, fill))
+    g2 = fill_holes(g | np.isin(lab, fill))
     return g2, int((g2 & ~g).sum()), see
 
 
@@ -699,7 +759,7 @@ def main():
         # the pickup; planes from the mirror image cleaned it). The pipeline runs solidify with MIRROR=0 (make_asset's
         # mirror(): 0 whenever mesh_in is set — every run since 11-02), so it does not arise there
     solid = dist < th * h
-    filled = ndimage.binary_fill_holes(solid)
+    filled = fill_holes(solid)
     t2 = time.time()
     if os.environ.get('SOLID_FILL', 'close') == 'close':
         # the skin's own gaps closed (gaps up to 2 × SOLID_CLOSE voxels bridged), its inside filled (10-18, the user's
@@ -711,7 +771,7 @@ def main():
         # of it, a hole 1 voxel in radius stayed open at 1, 2, 3 and 5 iterations. So only the inside it encloses is
         # filled, not its bridges: two parts near each other stay two. SOLID_BRIDGE=1: the bridges kept, as before)
         cl = ndimage.binary_closing(solid, iterations=int(os.environ.get('SOLID_CLOSE', '3')))
-        ins = ndimage.binary_fill_holes(cl)
+        ins = fill_holes(cl)
         if os.environ.get('SOLID_BRIDGE', '0') != '1':
             ins &= ~cl
         n_fill = int((ins & ~filled).sum())
@@ -742,7 +802,7 @@ def main():
               f'mostly walled): +{n_esc:,} voxels '
               f'({time.time() - te:.0f} s)', flush=True)
         for _ in range(4):
-            g_ = ndimage.binary_fill_holes(g)
+            g_ = fill_holes(g)
             n_cav += int((g_ & ~g).sum())
             g, k_ = well_composed(g_)
             n_wc += k_
