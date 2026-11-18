@@ -54,6 +54,7 @@ import subprocess
 import time
 
 from image_to_3d import gpu_smi, paths, step as M, step_env
+from image_to_3d.npz_io import npz_ok, save_npz, set_done
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 PY = paths.PY
@@ -707,7 +708,7 @@ def main():
             for m in ms:
                 aug.setdefault(m, []).append((t, os.path.join(av, 'views'), os.path.join(av, 'w_' + m)))
         todo_ = [f for f in json.load(open(os.path.join(VD(), 'views.json')))['real']
-                 if not os.path.exists(os.path.join(w, 'single', f[:-4] + '_geo.npz'))]
+                 if not npz_ok(os.path.join(w, 'single', f[:-4] + '_geo.npz'))]   # (11-18) whole files only
         vggt, err = None, []
         if todo_:
             # each view on its own (as before), the model loaded once for all of them
@@ -742,15 +743,17 @@ def main():
             for m in models:
                 if n_v < 2 and m in ('mapanything', 'da3'):
                     continue
-                sets = [] if os.path.isdir(os.path.join(w, 'w_' + m)) else [('', VD(), os.path.join(w, 'w_{model}'))]
-                sets += [a_ for a_ in aug.get(m, []) if not (os.path.isdir(a_[2]) and os.listdir(a_[2]))]
+                # (11-18) a set is done when every view's file is there whole — not when its folder is (a stop
+                # mid-save left w_mapanything with one view whole, one half written, three missing)
+                sets = [] if set_done(VD(), os.path.join(w, 'w_' + m)) else [('', VD(), os.path.join(w, 'w_{model}'))]
+                sets += [a_ for a_ in aug.get(m, []) if not set_done(a_[1], a_[2])]
                 if not sets:
                     continue
                 try:
                     run([py, *M('geo_witness'), m] + [x for _, v_, o_ in sets for x in (v_, o_)], log)
                 except SystemExit as e:
-                    for t, _, o_ in sets:
-                        if not (os.path.isdir(o_.replace('{model}', m)) and os.listdir(o_.replace('{model}', m))):
+                    for t, v_, o_ in sets:
+                        if not set_done(v_, o_.replace('{model}', m)):
                             rec.setdefault('witness_failed', {})[f'{m}/{t}' if t else m] = str(e)[:200]
                     print(f'[make_asset] witness {m} failed — left out ({str(e)[:100]})', flush=True)
         groups = ((GEO_PY, ('mapanything',)), (MONO_PY, ('da3', 'moge2')))
@@ -770,7 +773,7 @@ def main():
                 env_group(*g_)
         # VGGT's transformed views on the GPU (~2 s a view set; its original stays the CPU run above)
         for t, av_views, o in aug.get('vggt', []):
-            if os.path.isdir(o) and os.listdir(o):
+            if set_done(av_views, o):
                 continue
             try:
                 real_ = json.load(open(os.path.join(av_views, 'views.json')))['real']
@@ -778,8 +781,8 @@ def main():
                 os.makedirs(o, exist_ok=True)
                 import numpy as np
                 for f in real_:
-                    np.savez_compressed(os.path.join(o, f[:-4] + '.npz'),
-                                        depth=np.load(os.path.join(o + '_geo', f[:-4] + '_geo.npz'))['pts'][0][..., 2])
+                    save_npz(os.path.join(o, f[:-4] + '.npz'),
+                             depth=np.load(os.path.join(o + '_geo', f[:-4] + '_geo.npz'))['pts'][0][..., 2])
             except SystemExit as e:
                 rec.setdefault('witness_failed', {})[f'vggt/{t}'] = str(e)[:200]
                 print(f'[make_asset] ballot vggt/{t} failed — left out ({str(e)[:100]})', flush=True)

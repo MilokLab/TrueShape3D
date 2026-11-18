@@ -26,6 +26,7 @@ import numpy as np
 import torch
 from PIL import Image
 from image_to_3d import paths  # noqa: E402  (the models' fp16 copies, 11-02)
+from image_to_3d.npz_io import save_npz
 
 # no autocast weight cache (10-15 VRAM): the models run bf16 autocast over fp32 weights and the cache keeps a bf16 copy
 # of every weight beside them — MapAnything peaked at 7.65 GB with it; uncached each layer's copy is made for its op and
@@ -56,7 +57,7 @@ def save(out, f, depth, conf=None, normal=None):
     d['conf'] = np.asarray(conf, np.float32) if conf is not None else np.ones_like(d['depth'])
     if normal is not None:
         d['normal'] = np.asarray(normal, np.float32)
-    np.savez_compressed(os.path.join(out, f[:-4] + '.npz'), **d)
+    save_npz(os.path.join(out, f[:-4] + '.npz'), **d)       # (11-18) whole or not at all
 
 
 def run_mapanything(sets):

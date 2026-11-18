@@ -172,7 +172,8 @@ def one(model, vdir, out, files, dev):
             else:
                 al = np.asarray(Image.open(os.path.join(vdir, f)).convert('RGBA'))[..., 3]
             masks.append(np.asarray(Image.fromarray(al).resize((Ww, Hh), Image.NEAREST)) > 127)
-        np.savez_compressed(out[:-5] + '_geo.npz', pts=geo['pts'].astype(np.float32), conf=geo['conf'].astype(np.float32),
+        from image_to_3d.npz_io import save_npz            # (11-18) whole or not at all
+        save_npz(out[:-5] + '_geo.npz', pts=geo['pts'].astype(np.float32), conf=geo['conf'].astype(np.float32),
                             mask=np.stack(masks), img=np.clip(geo['img'], 0, 1).astype(np.float16))
     res = dict(model=model, views=files, device=dev, seconds=round(time.time() - t, 1), cameras=cams, **extra)
     json.dump(res, open(out, 'w'), indent=1)
