@@ -186,15 +186,36 @@ def untangled(V, F, voxel, rounds=12, max_voxels=3.0):
     return V, int(moved.sum()), len(bad)
 
 
+def drop_fins(F):
+    """Faces hanging off the surface by a fold: one edge of the face open (on it alone), every other edge of it shared
+    by three faces or more. Taken out, its open edge goes and each non-manifold edge falls back toward two faces; no
+    edge opens. (11-19: the red supercar's LOD1 out of Blender's decimation held one such face — 1 open edge, 2
+    non-manifold — and its bake's hole filling (CuMesh fill_holes, inside o_voxel's to_glb) launched a kernel over zero
+    joined boundary edges: CUDA error 9.) Again until none is left. → (F, faces dropped)"""
+    F = np.asarray(F)
+    dropped = 0
+    for _ in range(8):
+        E = np.sort(np.stack([F[:, [0, 1]], F[:, [1, 2]], F[:, [2, 0]]], 1), axis=2)          # (F, 3, 2)
+        _, inv, cnt = np.unique(E.reshape(-1, 2), axis=0, return_inverse=True, return_counts=True)
+        use = cnt[inv.ravel()].reshape(-1, 3)
+        fin = ((use == 1).sum(1) == 1) & np.all((use == 1) | (use > 2), axis=1)
+        if not fin.any():
+            break
+        F = F[~fin]
+        dropped += int(fin.sum())
+    return F, dropped
+
+
 def guard(src, out, voxel):
     """A LOD's reduction kept as the master is (11-01 user: the master made right whatever its face count, the LODs cut
-    it down): one vertex per place, degenerate faces and flat shells out, crossings untangled within 3 of the master's
-    voxels (not the LOD's own edges — at 5,000 faces those moves crumpled the wrecking ball); its checks recorded.
-    → record (also <out>.json)"""
+    it down): one vertex per place, degenerate faces, fins (drop_fins) and flat shells out, crossings untangled within
+    3 of the master's voxels (not the LOD's own edges — at 5,000 faces those moves crumpled the wrecking ball); its
+    checks recorded. → record (also <out>.json)"""
     m = trimesh.load(src, force='mesh', process=False)
     m.merge_vertices(merge_tex=True, merge_norm=True)
     m.update_faces(one_place_faces(m.faces))
     V, F = np.asarray(m.vertices, np.float64), np.asarray(m.faces, np.int64)
+    F, fins = drop_fins(F)
     V, F, flat = drop_flat_shells(V, F, voxel)
     V, moved, left = untangled(V, F, voxel)
     V, apart = apart_coincident(V, F)
@@ -204,8 +225,8 @@ def guard(src, out, voxel):
     from image_to_3d.output.asset_check import integrity
     it = integrity(V, F)
     rec = dict(faces=int(len(F)), open_edges=it['open_edges'], non_manifold_edges=it['non_manifold_edges'],
-               watertight=it['watertight'], crossing_faces=left, untangled=moved, flat_shells_dropped=flat,
-               coincident_moved_apart=apart)
+               watertight=it['watertight'], crossing_faces=left, untangled=moved, fins_dropped=fins,
+               flat_shells_dropped=flat, coincident_moved_apart=apart)
     json.dump(rec, open(out + '.json', 'w'), indent=1)
     print(f'[post_mesh] guard {os.path.basename(out)}: {json.dumps(rec)}', flush=True)
     return rec

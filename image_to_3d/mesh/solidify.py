@@ -473,13 +473,21 @@ def escape_fill(g, see=None, open_max=None, views=None):
 def unshown_pieces(V, F, views_dir):
     """(11-17 user: a line and a scrap in the air beside the crane, dashes over the biplane's wing — pieces the
     generator's shape already held loose, kept through the closing, QEM and the finish) the closed surface's pieces
-    that do not join its largest one, each asked of every drawn view: a view speaks only where it sees the piece
-    alone — over half of the piece's pixels off the rest of the shape — and says 'there' when over half of those lie
-    on its drawing's object (a pixel's margin, as the patches' rule). Nothing of a real object hangs in the air, so
-    the piece has to be shown: it goes unless some view says 'there' (11-17 user's call. Tried first: gone only when
-    two views say 'empty' and none 'there', the rule of removing — 1 of 50 pieces went; the views mostly see a piece
-    over the rest of the shape and do not speak). No size: a loose part the drawings show (a biplane's wire, a wheel)
-    stays. SOLID_LOOSE=0: off. → (faces kept [bool], record)"""
+    that do not join its largest one, each asked of every drawn view. A view speaks only on the pixels where it sees
+    the piece alone — the piece first on the ray (or nothing: thinner than a pixel) and no other piece of the shape
+    on the pixel. Where the piece lies over the rest of the shape the drawing cannot tell it apart and the view
+    abstains there (10-28 user: a view abstains only where it sees the piece over our shape). Of the pixels it sees
+    alone, over half on its drawing's object (a pixel's margin, as the patches' rule) → 'there', else 'empty'. A piece
+    goes when two views say 'empty' and none says 'there' — the same condition as every cut (10-28 user); a piece no
+    view can judge stays.
+    (11-19 user: the wheels of a small car, a muscle car, an SUV and a grab truck gone, every seed whose wheels came
+    loose from the body. The rule of 11-17 — gone unless some view says 'there', a view speaking only when over half
+    the piece is seen alone — read silence as absence: a wheel lies over the far wheel from the side, over the other
+    axle's wheel and the body from the front and the back, under the body from above, so no view spoke and every
+    loose wheel went, 11–16 % of the surface's area. The 11-17 try before it — the same two-views rule with that
+    over-half bar — took 1 of 50 pieces; the bar is gone here, a view judges on whatever it sees alone.)
+    No size: a loose part the drawings show (a biplane's wire, a wheel) stays. SOLID_LOOSE=0: off.
+    → (faces kept [bool], record)"""
     from image_to_3d.repair import zoom_check as ZC
     from image_to_3d.parts.part_split import project as _project, R as _R
     n, comp = connected_components(coo_matrix((np.ones(2 * len(F)), (np.r_[F[:, 0], F[:, 1]], np.r_[F[:, 1], F[:, 2]])),
@@ -497,7 +505,7 @@ def unshown_pieces(V, F, views_dir):
     frames = {f['file_path']: f for f in meta['frames']}
     fov = float(meta['camera_angle_x'])
     real = json.load(open(os.path.join(views_dir, 'views.json')))['real']
-    there = np.zeros(n, int)
+    there, empty = np.zeros(n, int), np.zeros(n, int)
     for g in real:
         c2w = np.array(frames[g]['transform_matrix'])
         al = np.asarray(Image.open(os.path.join(views_dir, g)).convert('RGBA'))[..., 3]
@@ -521,13 +529,16 @@ def unshown_pieces(V, F, views_dir):
                 o = inside & (comp != j)
                 others[v[o] * S + u[o]] = True
                 alone &= ~others[px]
-            if alone.sum() * 2 <= len(px):
-                continue                                                   # (not seen alone: this view does not speak)
+            if not alone.any():
+                continue                                                   # (nowhere seen alone: this view abstains)
             if pm.ravel()[px[alone]].sum() * 2 > alone.sum():
                 there[j] += 1
-    gone = [int(j) for j in loose if there[j] == 0]
+            else:
+                empty[j] += 1
+    gone = [int(j) for j in loose if empty[j] >= 2 and there[j] == 0]
     keep = ~np.isin(fc, gone)
     return keep, dict(pieces=int(n), loose=int(len(loose)), removed=len(gone),
+                      unjudged=int(sum(1 for j in loose if empty[j] + there[j] == 0)),
                       removed_area_share=round(float(area[gone].sum() / area.sum()), 5) if gone else 0.0)
 
 
@@ -815,8 +826,8 @@ def main():
             if not kf.all():
                 out_m.update_faces(kf)
                 out_m.remove_unreferenced_vertices()
-            print(f'[solidify] loose pieces no drawing shows removed (no view sees the piece alone on its '
-                  f'drawing\'s object): {lrec}', flush=True)
+            print(f'[solidify] loose pieces removed (seen alone off the drawing\'s object in two views, on it in none; '
+                  f'a piece no view sees alone stays): {lrec}', flush=True)
         out_m.export(out)
         print(f'[solidify] grid {n.tolist()} (voxel {h:.5f}), solid {solid.sum():,} → filled {filled.sum():,} voxels '
               f'({t1 - t0:.0f} s distance); {n_cav:,} voxels of cavities sealed by the slab filled; '
