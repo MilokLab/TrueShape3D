@@ -10,8 +10,9 @@ front of it (the view saw through), nothing behind it. The ballot itself — who
 and the rule — is evidence/ballot_roles.py (11-16 user: the 3DGS face patches that voted here from 10-26 are gone;
 the witnesses' ballots by role took their place).
 Decision, once (ballot_roles.decide):
-  add      not in the first shape: a view says present, none empty, on every view's object (a picture's background
-           hides nothing), touching the shape or a piece of 3 cells or more
+  add      not in the first shape: two views or more say present, and no ballot of any view says empty (11-20 user:
+           the remove rule the other way), on every view's object (a picture's background hides nothing), touching the
+           shape or a piece of 3 cells or more
   remove   in the first shape: two views or more say empty, and no ballot of any view says present or agree
   else     unchanged — unknown stays as it is
 Weights: an added cell outside a view's outline gets EV_UNSEEN_W (0.2) from that view — not seen there, not absence.
@@ -205,7 +206,7 @@ def main():
     new = (occ | add) & ~remove
     rec.update(first_pass_cells=int(occ.sum()), added=int(add.sum()), removed=int(remove.sum()),
                unknown=rec['ballot']['unknown_cells'], changed=bool(add.any() or remove.any()),
-               rule=dict(add='a view present, none empty, in every outline, touching the shape or 3+ cells',
+               rule=dict(add='2+ views present, no ballot empty, in every outline, touching the shape or 3+ cells',
                          remove='2+ views empty, no ballot present or agree', min_px=MIN_PX, unseen_weight=W_UNSEEN))
     save = dict(coords32=np.argwhere(new).astype(np.int32))
     if 'structure64' in raw:
