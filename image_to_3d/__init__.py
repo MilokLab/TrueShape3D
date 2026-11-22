@@ -80,7 +80,7 @@ GROUPS = {
     'mesh': ['solidify', 'simplify', 'post_mesh', 'surface_denoise', 'cull_hidden', 'cut_near', 'rails', 'lines', 'bvh',
              'lod_weights'],
     'blender': ['blender_fix'],
-    'output': ['bake', 'texture_color', 'review_render', 'review_stages', 'shape_analysis', 'asset_check', 'import_volume',
+    'output': ['bake', 'texture_color', 'review_render', 'review_stages', 'shape_analysis', 'asset_check', 'import_volume', 'ref_texture',
                'high_low'],
     'evidence': ['integrate', 'ballot_roles', 'placement'],
 }

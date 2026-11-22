@@ -364,6 +364,8 @@ def command(j):
         cmd = [PY, *M('make_asset'), os.path.join(jd, 'source.glb'), jd, '--length', str(j['length']), '--quality',
                j.get('quality') or 'low', '--rails', '0', '--lines', '0', '--imported',
                '--from', 'texture' if j.get('part') == 'texture' else 'solidify']
+        if j.get('ref') and os.path.exists(j['ref']):
+            cmd += ['--ref', j['ref']]                   # (11-23: the texture from the reference pictures)
         if j.get('part') == 'shape':
             cmd += ['--until', 'analysis']
         if j.get('lods'):
@@ -742,7 +744,7 @@ class H(BaseHTTPRequestHandler):
                 st['jobs'][jid] = job
                 save(st)
             return self.send(200, job)
-        m = re.match(r'/api/job/([\w.-]+)/(start|cancel|delete|resume|texture|analyze|outdir)$', u.path)
+        m = re.match(r'/api/job/([\w.-]+)/(start|cancel|delete|resume|texture|analyze|outdir|ref)$', u.path)
         if not m:
             return self.send(404, {'error': 'no such action'})
         jid, act = m.groups()
@@ -759,6 +761,22 @@ class H(BaseHTTPRequestHandler):
                 st['outdir'] = j['outdir']
                 save(st)
                 return self.send(200, {'ok': True, 'outdir': j['outdir']})
+            if act == 'ref':
+                # (11-23 user) an imported glb's reference pictures (a sheet as for a generation): its texture made from
+                # them (make_asset --ref, output/ref_texture.py) instead of the glb's own colours (none: a plain grey)
+                if not j.get('imported'):
+                    return self.send(409, {'error': 'err.ref_glb_only'})
+                if j['status'] in ('queued', 'running'):
+                    return self.send(409, {'error': 'err.busy'})
+                ext = os.path.splitext(urllib.parse.unquote(self.headers.get('X-Filename', 'ref.png')))[1].lower() or '.png'
+                if not body:
+                    j.pop('ref', None)
+                else:
+                    path = os.path.join(JOBS, jid, 'ref' + ext)
+                    open(path, 'wb').write(body)
+                    j['ref'] = path
+                save(st)
+                return self.send(200, j)
             if act == 'resume':
                 # a failed or cancelled job again from the step it stopped at (make_asset --from; its earlier outputs stay)
                 if j['status'] not in ('failed', 'cancelled'):
@@ -951,6 +969,7 @@ en:{
  'out.title':'Save folder','out.ph':'e.g. F:\\assets\\plane','out.pick':'Browse','out.pick_msg':'Check the Windows folder dialog',
  'glb.title':'Import 3D model','glb.btn':'Import glb','glb.sub':'A glb made elsewhere — clean-up, analysis and texture by this pipeline',
  'glb.loading':'Importing glb: {name}','glb.done':'Imported — analyse it with [Shape analysis] in the job list',
+ 'glb.ref':'Reference pictures for the texture (a sheet as for a generation):','glb.ref_set':'set — [Generate texture] colours the shape from them','glb.ref_none':'none — the glb\'s own colours (grey if it has none)','err.ref_glb_only':'Reference pictures are for an imported glb.',
  'glb.note':'Imported glb — no view pictures. [Generate shape] = close, reduce and tidy this mesh, then analysis and checks (clean-up); [Generate texture] = bake the original colours onto new UVs and make the LODs (the original shape as it is before a clean-up). See the Result, Shape analysis and Checks tabs.',
  'go.shape':'Generate shape','go.tex':'Generate texture','go.hint':'Make the shape first, check it, then add the texture',
  'go.shape_queued':'Shape generation queued','go.tex_queued':'Texture generation queued',
@@ -1052,6 +1071,7 @@ ko:{
  'out.title':'저장 경로','out.ph':'예: F:\\에셋\\비행기','out.pick':'폴더 선택','out.pick_msg':'Windows 폴더 선택 창을 확인하세요',
  'glb.title':'3D 모델 불러오기','glb.btn':'glb 불러오기','glb.sub':'다른 도구로 만든 glb — 형상 정리·분석과 텍스처를 이 파이프라인으로',
  'glb.loading':'glb 불러오는 중: {name}','glb.done':'불러왔습니다 — 작업 목록의 [형상 분석]으로 분석합니다',
+ 'glb.ref':'텍스처 참조 이미지(생성 때와 같은 사방도 시트):','glb.ref_set':'지정됨 — [텍스처 생성]이 이 그림으로 색을 입힘','glb.ref_none':'없음 — glb 자체 색(없으면 회색)','err.ref_glb_only':'참조 이미지는 불러온 glb 작업에만 쓸 수 있습니다.',
  'glb.note':'불러온 glb — 시점 그림 없음. [형상 생성] = 이 메시를 닫고 줄이고 다듬어 분석·검증까지(형상 정리), [텍스처 생성] = 원본 색을 새 UV에 다시 굽고 LOD까지(형상 정리 전이면 원본 형상 그대로). 결과·형상 분석·검증 탭에서 봅니다.',
  'go.shape':'형상 생성','go.tex':'텍스처 생성','go.hint':'형상을 먼저 만들고, 확인한 뒤 텍스처를 입힙니다',
  'go.shape_queued':'형상 생성을 대기열에 넣었습니다','go.tex_queued':'텍스처 생성을 대기열에 넣었습니다',
@@ -1202,7 +1222,7 @@ async function up(fs){if(!fs.length)return;
  for(const f of fs){$('#msg').textContent=t('detect.one',{name:f.name});thumb(URL.createObjectURL(f));
  const r=await fetch('/api/upload',{method:'POST',headers:{'X-Filename':encodeURIComponent(f.name)},body:f});const j=await r.json();
  await refresh();pick(j.id);} $('#msg').textContent='';}
-function pick(id){sel=id;const j=J.find(x=>x.id===id);if(!j)return;if(j.outdir)od.value=j.outdir;edited=null;if(j.imported){thumb('');views=[];$('#stage').className='';$('#stage').innerHTML='<div class="st">'+t('glb.note')+'</div>';$('#label').value=j.label||'';$('#length').value=j.length||'';drawJobs();buttons(j);result(j);show('ctabs','result');return;}if(j.sources)strip(j.sources.map((_,i)=>`/api/job/${j.id}/pic/${i}`));else thumb('/api/job/'+j.id+'/sheet');views=j.views.map(v=>({...v}));$('#flip').checked=!!j.flip;sure=false;topRot=(j.top_rot??null);
+function pick(id){sel=id;const j=J.find(x=>x.id===id);if(!j)return;if(j.outdir)od.value=j.outdir;edited=null;if(j.imported){thumb('');views=[];$('#stage').className='';$('#stage').innerHTML='<div class="st">'+t('glb.note')+'</div><div class="st">'+t('glb.ref')+' <input type="file" id="refin" accept="image/*"> <span id="refst">'+(j.ref?t('glb.ref_set'):t('glb.ref_none'))+'</span></div>';$('#refin').onchange=e=>{const f=e.target.files[0];if(!f)return;fetch('/api/job/'+j.id+'/ref',{method:'POST',headers:{'X-Filename':encodeURIComponent(f.name)},body:f}).then(r=>r.json()).then(x=>{if(x.error){alert(t(x.error));return;}$('#refst').textContent=t('glb.ref_set');refresh();});};$('#label').value=j.label||'';$('#length').value=j.length||'';drawJobs();buttons(j);result(j);show('ctabs','result');return;}if(j.sources)strip(j.sources.map((_,i)=>`/api/job/${j.id}/pic/${i}`));else thumb('/api/job/'+j.id+'/sheet');views=j.views.map(v=>({...v}));$('#flip').checked=!!j.flip;sure=false;topRot=(j.top_rot??null);
  $('#label').value=j.label||'';$('#length').value=j.length||'';drawViews(j);drawJobs();
  buttons(j);
  if(j.shape_ok){result(j);show('ctabs','result')}else{show('ctabs','views')}}

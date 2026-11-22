@@ -389,6 +389,9 @@ def main():
                          '0 = a plain collapse, the default; 1 = on. 11-17, five objects at 100k / 30k / 5k faces, on '
                          'against off from one master: the user saw no difference in the shapes, the distance from the '
                          'master (p99) larger with it at every level, ~30 s more per object — left off)')
+    ap.add_argument('--ref', default=None,
+                    help='(11-23, with --imported) reference pictures — a sheet as for a generation — for the texture of an '
+                         'imported shape without colours of its own (output/ref_texture.py)')
     ap.add_argument('--imported', action='store_true',
                     help='the sheet argument is an imported glb (webui.import_glb made the job: source.glb, source.ply, its '
                          'mpu): only IMPORT_STEPS run — its shape closed, reduced, analysed, checked; its own colours as '
@@ -467,14 +470,15 @@ def main():
         else:
             run([PY, *M('panels'), a.sheet, P('panels.json'), P('panels.png')], log, env={'DEPTH_CACHE': P('depth_cache')})
 
-    def views():
-        pj = json.load(open(P('panels.json')))
+    def views(sheet=None, pj_path=None, out=None):
+        sheet, pj_path, out_ = sheet or a.sheet, pj_path or P('panels.json'), out or P('views')
+        pj = json.load(open(pj_path))
         v = pj['views']
         if pj.get('problem') or 'front' not in v:
             # no silent generation from what is left (2026-10-04: a dropped view gave a canopy without its pilot) — a
             # panel the sheet has but the detection lost stops the run; the front alone is a run of its own (10-16:
             # one picture in, the rest is the generator's; the side was required until then)
-            raise SystemExit(f'panels: {pj.get("problem", "front view missing")} — see {P("panels.png")}')
+            raise SystemExit(f'panels: {pj.get("problem", "front view missing")} — see {os.path.splitext(pj_path)[0]}.png')
         # (a box on a view's own picture: <picture>@x0,y0,x1,y1 — prepare_views cuts it from there)
         box = lambda b, flip, k: (pj['files'][k] + '@' if k in pj.get('files', {}) else '') + ','.join(map(str, b)) + (',flip' if flip else '')
         args = ['front=' + box(v['front'], False, 'front')] + (['right=' + box(v['side'], pj['side_flip'], 'side')] if 'side' in v else [])
@@ -489,11 +493,12 @@ def main():
             # down, as the rig's top camera sees it): the picture turned, its camera then kept at the rig (CAM_FIXED)
             tr = pj.get('top_rot')
             args.append('top=' + box(v['top'], False, 'top') + (f',rot{tr}' if tr else ''))
-        if os.path.isdir(P('views')):
-            shutil.rmtree(P('views'))
-        run([PY, *M('prepare_views'), a.sheet, P('views')] + args, log,
+        if os.path.isdir(out_):
+            shutil.rmtree(out_)
+        run([PY, *M('prepare_views'), sheet, out_] + args, log,
             env={'FILL_SCALE': os.environ.get('FILL_SCALE', str(rec.get('fill_scale', 1.0))), 'MASK_CACHE': P('mask_cache')})
-        rec['views_dir'] = 'views'
+        if out is None:
+            rec['views_dir'] = 'views'
 
     def n_real(vdir):
         return len(json.load(open(os.path.join(vdir, 'views.json')))['real'])
@@ -856,6 +861,25 @@ def main():
             env={'REL_STRUCT': P('s0/structure.json')})
 
     def texture():
+        if a.imported and a.ref:
+            # (11-23 user) an imported shape textured from reference pictures (output/ref_texture.py): the pictures
+            # prepared as for a generation, the shape matched to them by a turn of axes, the texture flow on the turned
+            # shape, its colour volume turned back; the bake's detail through the cameras turned to the shape
+            os.makedirs(P('ref'), exist_ok=True)
+            run([PY, *M('panels'), a.ref, P('ref/panels.json'), P('ref/panels.png')], log, env={'DEPTH_CACHE': P('depth_cache')})
+            views(a.ref, P('ref/panels.json'), P('ref/views'))
+            run([PY, *M('ref_texture'), 'fit', P('final.ply'), P('ref/views'), P('ref/fit.json')], log)
+            run([PY, *M('ref_texture'), 'mesh', P('final.ply'), P('ref/fit.json'), P('ref/final_ref.ply')], log)
+            run([PY, *M('ref_texture'), 'raw', P('raw.pt')], log)
+            nv = n_real(P('ref/views'))
+            env_r = dict({'NUM_VIEWS': str(nv), 'POST': '0', 'SAVE_RAW': P('raw.pt'), 'TEX_FROM': P('raw.pt'),
+                          'TEX_MESH': P('ref/final_ref.ply')}, **({'FUSE': a.fuse} if a.fuse != 'none' and nv > 2 else {}),
+                         **gen_env())
+            run([PY, *M('generate_mv'), P('gen_tex'), P('ref/views')], log, env=env_r, nice=True)
+            run([PY, *M('ref_texture'), 'back', P('raw.pt'), P('ref/fit.json')], log)
+            run([PY, *M('ref_texture'), 'views', P('ref/views'), P('ref/fit.json'), P('ref/views_mesh')], log)
+            rec['ref'] = dict(json.load(open(P('ref/fit.json'))), sheet=a.ref)
+            return
         if a.imported:
             # (11-01) an imported glb: its own colours, metallic and roughness as the volume bake.py samples
             run([PY, *M('import_volume'), P('source.glb'), P('raw.pt'), '512' if a.quality == 'low' else '1024'], log)
@@ -1150,7 +1174,10 @@ def main():
     def tex_env():
         # the drawings' detail on the texture (bake.py → texture_color.project); an imported glb has none — its
         # volume is its own colours
-        return {} if a.imported else {'VIEWS_DIR': P(rec.get('views_dir', 'views'))}
+        if a.imported:
+            # (11-23) with reference pictures: their cameras turned to the shape (ref_texture views)
+            return {'VIEWS_DIR': P('ref/views_mesh')} if a.ref and os.path.isdir(P('ref/views_mesh')) else {}
+        return {'VIEWS_DIR': P(rec.get('views_dir', 'views'))}
 
     def master_env():
         # (11-02 user) every level's texture read on the dense master (final.ply) through each texel's point on it
