@@ -584,41 +584,6 @@ def unshown_pieces(V, F, views_dir):
                       removed_area_share=round(float(area[gone].sum() / area.sum()), 5) if gone else 0.0)
 
 
-def carve_outside(g, lo, h, views_dir):
-    """(11-22 user, a switch to test: SOLID_CARVE=1, make_asset --carve 1) the solid carved by the drawings' outlines:
-    a voxel whose centre falls on any drawn view's picture background — widened SOLID_CARVE_TOL px at 512 for the
-    cameras' and the drawings' few pixels — is empty, whatever stands in front of or behind it: a background pixel hides
-    nothing, so one view is enough. After the views are put on one set of axes (camera/axis_scale.py, 11-21); tried on
-    the solid before the inside was filled on 10-18 and dropped then (a hollow shell carved was cut away) — here it runs
-    on the filled solid. → (g, record)"""
-    from image_to_3d.parts.part_split import project as _project, R as _R
-    S = 512
-    tol = int(os.environ.get('SOLID_CARVE_TOL', '6'))
-    meta = json.load(open(os.path.join(views_dir, 'transforms.json')))
-    frames = {f['file_path']: f for f in meta['frames']}
-    fov = float(meta['camera_angle_x'])
-    real = json.load(open(os.path.join(views_dir, 'views.json')))['real']
-    idx = np.argwhere(g)
-    P = idx * h + lo
-    out = np.zeros(len(idx), bool)
-    per = {}
-    for f in real:
-        c2w = np.array(frames[f]['transform_matrix'])
-        al = np.asarray(Image.open(os.path.join(views_dir, f)).convert('RGBA'))[..., 3]
-        pm = ndimage.binary_dilation(np.asarray(Image.fromarray(al).resize((S, S), Image.NEAREST)) > 127, iterations=tol)
-        uv = _project(P, c2w, fov) * (S / _R)
-        u, v = np.floor(uv[:, 0]).astype(int), np.floor(uv[:, 1]).astype(int)
-        ok = (u >= 0) & (u < S) & (v >= 0) & (v < S)
-        on = np.zeros(len(idx), bool)
-        on[ok] = pm[v[ok], u[ok]]
-        per[f] = int((~on & ~out).sum())
-        out |= ~on
-    g = g.copy()
-    g[tuple(idx[out].T)] = False
-    return g, dict(voxels=int(len(idx)), carved=int(out.sum()), share=round(float(out.mean()), 4) if len(idx) else 0.0,
-                   first_by_view=per, tol_px_at_512=tol)
-
-
 DC_HELD = {}                  # (the last dual_contour's vertices held in their cells, at their centres; faces still crossing)
 
 
@@ -889,9 +854,6 @@ def main():
         print(f'[solidify] the hollows left as skins filled (seeing out along under {esc_t:.0%} of the 26 directions, '
               f'mostly walled): +{n_esc:,} voxels '
               f'({time.time() - te:.0f} s)', flush=True)
-        if os.environ.get('SOLID_CARVE', '0') == '1' and os.environ.get('SOLID_PATCH_VIEWS'):
-            g, crec = carve_outside(g, lo, h, os.environ['SOLID_PATCH_VIEWS'])
-            print(f'[solidify] carved by the drawings\' outlines (a voxel on any view\'s background): {crec}', flush=True)
         for _ in range(4):
             g_ = fill_holes(g)
             n_cav += int((g_ & ~g).sum())

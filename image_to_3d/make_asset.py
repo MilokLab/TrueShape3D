@@ -403,7 +403,6 @@ def main():
     # (11-17 user: stage 5 and 6 stay, each of their functions a switch of its own — all on by default)
     ap.add_argument('--fix', type=int, default=1, help='stage 5\'s repairs: specks, loose pieces, doubled plates (0: none)')
     ap.add_argument('--facecut', type=int, default=1, help='stage 5\'s face-on cut (0: none)')
-    ap.add_argument('--carve', type=int, default=0, help='(11-22, to test) the closing carves the solid by the drawings\' outlines (1: on)')
     ap.add_argument('--align', type=int, default=1, help='stage 6: pairs and centre parts moved a little (0: none)')
     ap.add_argument('--top', type=int, default=1)
     ap.add_argument('--max-views', dest='max_views', type=int, default=5)
@@ -426,6 +425,9 @@ def main():
     P = lambda name: os.path.join(o, name)
     todo = STEPS[STEPS.index(a.start):]
     rec['quality'] = a.quality
+    # (11-23 user) the functions this run had on — read back from the logs before, now written down
+    rec['switches'] = dict(fix=int(a.fix), facecut=int(a.facecut), align=int(a.align), lines=int(a.lines),
+                           **({'ref': a.ref} if getattr(a, 'ref', None) else {}))
     if a.imported:
         todo = [s_ for s_ in todo if s_ in IMPORT_STEPS]
         rec['mesh_in'] = 'source.ply'                  # (the box mirror off; solidify's input)
@@ -1019,7 +1021,7 @@ def main():
         run([PY, *M('solidify'), P(mi), P('dense.ply'), str(g), f'{0.75 * g / ref:.4f}'], log,
             env={'MIRROR': str(mirror())} if a.imported else
             {'MIRROR': str(mirror()), 'SOLID_PATCH_VIEWS': VD(), 'SOLID_PATCH_DEPTH': patches,
-             'SOLID_SEEN_MIRROR': str(seen_mirror), 'SOLID_CARVE': str(int(a.carve))})
+             'SOLID_SEEN_MIRROR': str(seen_mirror)})
 
     def rails():
         if not a.rails:

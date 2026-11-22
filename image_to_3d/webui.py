@@ -64,10 +64,11 @@ SWITCHES = {
     # (11-17 user) stage 5 and 6 stay; each of their functions and the thin lines a switch, all on — with the repairs,
     # the face-on cut and the alignment all off the parts and their relations are not made either (~3 min less)
     # (11-22 user) the repairs no switch: always on (make_asset's default; --fix 0 kept for development) — what holds
-    # for any object needs no choice. The face-on cut stays a switch, and the carving by the drawings' outlines is one
-    # to test (off by default)
-    'facecut': (True, 'arg --facecut'), 'carve': (False, 'arg --carve'),
-    'align': (True, 'arg --align'), 'lines': (True, 'arg --lines'),
+    # for any object needs no choice. (11-23 user) the alignment and the thin lines likewise always on (every game
+    # asset made with them), the carving by the drawings' outlines removed (tested: it only broke shapes — a view's
+    # background takes good wing tips off where the views disagree by a few pixels); the face-on cut the one switch
+    # (off for some objects: the grab truck)
+    'facecut': (True, 'arg --facecut'),
     # (11-18 user) the texture has no switch: the texture flow on the finished shape at 1024, the drawings' detail
     # added on it (the palette repaint and the per-region paints gone with the blended projection)
 }
@@ -372,10 +373,9 @@ def command(j):
             cmd += ['--lods', j['lods']]
         return cmd, dict(gpu_env(j.get('gpu')), TIME_DETAIL='1')
     cmd = [PY, *M('make_asset'), j['sheet'], jd, '--length', str(j['length']), '--quality', j['quality'],
-           '--boxes', os.path.join(jd, 'boxes.json'), '--lines', str(int(sw.get('lines', True))),
+           '--boxes', os.path.join(jd, 'boxes.json'), '--lines', '1',
            '--top', '1', '--mirror', '1', '--fix', '1', '--facecut', str(int(sw.get('facecut', True))),
-           '--carve', str(int(sw.get('carve', False))),
-           '--align', str(int(sw.get('align', True))), '--rails', '0',
+           '--align', '1', '--rails', '0',
            '--fuse', 'hull']
     if j.get('lods'):
         cmd += ['--lods', j['lods']]
@@ -1000,10 +1000,10 @@ en:{
  'time.ms':'{m} min {s} s','time.s':'{s} s',
  'gpu.title':'GPU','gpu.note':'New jobs run on this GPU. The shape token cap scales with VRAM (8 GB → 8,000).','gpu.none':'No NVIDIA GPU found (nvidia-smi).',
  'set.title':'Switches (the defaults are the settled pipeline)','set.reset':'Reset to defaults',
- 'sw.fix':'Repairs (stage 5)','sw.fix_sub':'specks, loose pieces and doubled plates removed — off: ~40 s less',
- 'sw.carve':'Outline carving (closing, test)','sw.carve_sub':'what falls on any view\'s picture background is carved from the solid — one view is enough','sw.facecut':'Face-on cut (stage 5)','sw.facecut_sub':'a plate seen face-on is cut where the drawings show nothing — off: ~30 s less',
- 'sw.align':'Alignment (stage 6)','sw.align_sub':'pairs and centre parts moved a little — off: 20–40 s less. With these three all off the parts step is skipped too (~3 min less in all)',
- 'sw.lines':'Restore thin lines','sw.lines_sub':'wires and struts at their real thickness; a line stands only when both its ends meet the shape',
+ 
+ 'sw.facecut':'Face-on cut (stage 5)','sw.facecut_sub':'a plate seen face-on is cut where the drawings show nothing — off: ~30 s less',
+ 
+ 
  'set.rough':'Material roughness','set.rough_sub':'0 (mirror) – 1 (matte). Empty = the generator\'s value. One value for the whole surface — applies on the next Generate texture',
  'set.metal':'Metallic strength','set.metal_sub':'0 (non-metal) – 1. Empty = default (0.8). Multiplies only where judged metal — then [Generate texture]',
  'set.lods':'LOD face counts','set.lods_sub':'From LOD0, comma-separated: full (as is) · a face count (100000) · a share of the original (35%). e.g. game 100000,30000,5000 / mobile 20000,5000,1500. Empty = full,35%. Each level is checked and untangled after reduction — then [Generate texture]',
@@ -1102,10 +1102,10 @@ ko:{
  'time.ms':'{m}분 {s}초','time.s':'{s}초',
  'gpu.title':'연산 GPU','gpu.note':'새로 만드는 작업부터 이 GPU로 계산합니다. 형상 토큰 상한은 VRAM에 비례(8 GB → 8,000)합니다.','gpu.none':'NVIDIA GPU를 찾지 못했습니다(nvidia-smi).',
  'set.title':'선택 스위치 (기본값은 확정 파이프라인)','set.reset':'기본값으로',
- 'sw.fix':'수리 (5단계)','sw.fix_sub':'티끌·떨어진 조각·겹친 판 지우기 — 끄면 약 40초 단축',
- 'sw.carve':'윤곽 깎기 (닫기 단계, 시험)','sw.carve_sub':'어느 시점이든 그림 바깥(배경)에 떨어지는 부분을 부피에서 깎음 — 한 시점으로 충분','sw.facecut':'정면 자르기 (5단계)','sw.facecut_sub':'정면으로 보이는 판 중 그림이 비었다고 하는 곳을 자름 — 끄면 약 30초 단축',
- 'sw.align':'정렬 (6단계)','sw.align_sub':'짝 부품·가운데 부품을 조금 옮김 — 끄면 20~40초 단축. 위 셋을 모두 끄면 부품 나누기 단계도 건너뜀(합쳐 약 3분 단축)',
- 'sw.lines':'가는 선 복원','sw.lines_sub':'와이어·지지대를 실제 굵기로. 양 끝이 형상에 닿는 선만 남김',
+ 
+ 'sw.facecut':'정면 자르기 (5단계)','sw.facecut_sub':'정면으로 보이는 판 중 그림이 비었다고 하는 곳을 자름 — 끄면 약 30초 단축',
+ 
+ 
  'set.rough':'재질 거칠기','set.rough_sub':'0(거울)~1(무광). 비우면 생성기 값. 표면 전체에 한 값 — 바꾼 뒤 텍스처 생성을 다시 누르면 적용',
  'set.metal':'금속성 강도','set.metal_sub':'0(비금속)~1. 비우면 기본(0.8). 금속으로 판정된 곳에만 곱함 — 바꾼 뒤 [텍스처 생성]',
  'set.lods':'LOD 면 수','set.lods_sub':'LOD0부터 쉼표로: full(원본 그대로)·면 수(100000)·원본 대비 비율(35%). 예) 게임 100000,30000,5000 / 모바일 20000,5000,1500. 비우면 full,35%. 단계마다 감축 뒤 무결성 검사·교차 정리 — 바꾼 뒤 [텍스처 생성]',
@@ -1178,7 +1178,7 @@ const askTop=j=>!!j.top_ask&&topRot===null;
 function buttons(j){$('#go').disabled=j.imported?['queued','running'].includes(j.status):(!canGo(j)||askNose(j)||askTop(j));$('#tex').disabled=j.imported?['queued','running'].includes(j.status):!canTex(j);}
 const ROLES=['front','side','rear','side_mirror','top','off'];
 // the switches shown in the settings tab (their names and notes: sw.<key>, sw.<key>_sub)
-const SW=['facecut','carve','align','lines'];   // (11-22 user: the repairs always on — no switch)
+const SW=['facecut'];   // (11-23 user: the repairs, the alignment and the thin lines always on; the carving gone)
 let J=[],waitTop=new Set(),sel=null,q='low',sw={},views=[],edited=null,shown='',sure=false,topRot=null;
 const od=$('#outdir');
 try{od.value=localStorage.getItem('outdir')||'';sw=JSON.parse(localStorage.getItem('switches')||'{}')}catch(e){}
