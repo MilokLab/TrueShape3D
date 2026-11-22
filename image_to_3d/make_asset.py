@@ -843,9 +843,6 @@ def main():
             generate()
             integrate()
         gen_raw(VD(), len(real), P('g2/raw.pt'), extra=extra, reframed=again if a.vote_first else None)
-        # (11-22 user) the regeneration only around the cells the integration changed, the first shape elsewhere
-        # (evidence/keep_first.py — a second pass redraws the whole object; a part the first had right was lost)
-        run([PY, *M('keep_first'), P('s1/raw.pt'), P('g2/raw.pt'), P('integrate')], log)
         shutil.copy2(P('g2/raw.pt'), P('raw.pt'))
         rec['regen_used'] = 'g2'
 
