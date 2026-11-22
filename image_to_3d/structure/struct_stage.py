@@ -227,6 +227,34 @@ def main():
     pairs = {(p['front'], p['rear']) for p in []}
     used_r = set()
     S = []
+
+    def pair(i, j, kf, kr, by='span and height'):
+        """front band i and rear band j as one structure"""
+        b, c = fb[i], rb[j]
+        if kf is not None and kr is not None and kf != kr:
+            kf = kr = None                       # (two side elements: neither — the side's outline at the height)
+        el = side_els[kf] if kf is not None else (side_els[kr] if kr is not None else None)
+        sr = None if el else side_row((end_true('front', b['y'], z_nose)[0] + end_true('rear', c['y'], z_tail)[0]) / 2, 'both')
+        z0, z1 = (el['z0'], el['z1']) if el else (sr or (z_nose, z_tail))
+        how = 'side element' if el else ('side outline at its height (no side element)' if sr else 'whole length (no side element)')
+        sb, sc = b['x1'] - b['x0'], c['x1'] - c['x0']
+        if by != 'span and height' and z0 - z1 >= 0.7 * (z_nose - z_tail) and abs(sb - sc) > 0.05 * max(sb, sc):
+            # (11-22) a pair by count whose side reading runs the whole length (the belly line at its height): the part
+            # stands at the end whose camera sees it larger — the nearer one (the rig's perspective) — clipped to that
+            # end's quarter, as a one-end structure is
+            L_ = z_nose - z_tail
+            near = 'rear' if sc > sb else 'front'
+            z0, z1 = (z_tail + 0.25 * L_, z_tail) if near == 'rear' else (z_nose, z_nose - 0.25 * L_)
+            how += f' — {near} end quarter (seen larger from the {near}: nearer)'
+        meas = {'front': b['y'], 'rear': c['y']}
+        if el is not None:
+            meas['side'] = float((el['y0'] + el['y1']) / 2)
+        S.append(dict(kind=b['kind'], seen=['front', 'rear'] + (['side'] if el or sr else []), x0=min(b['x0'], c['x0']), x1=max(b['x1'], c['x1']),
+                      y=float(np.median(list(meas.values()))), thick=max(b['thick'], c['thick']), z0=z0, z1=z1, heights=meas,
+                      depth_from=how, front_band=i, rear_band=j, paired_by=by,
+                      **({'spans': [round(sb, 4), round(sc, 4)]} if by != 'span and height' else {})))
+
+    lone_f = []
     for i, b in enumerate(fb):
         kf = side_at(b['y'], 'front')
         # its rear partner: a rear band of the same kind and span (±20 %) at about the same height, linked to the same
@@ -245,26 +273,32 @@ def main():
                     best = (d, j, kr)
         if best:
             used_r.add(best[1])
-            c, kr = rb[best[1]], best[2]
-            el = side_els[kf] if kf is not None else (side_els[kr] if kr is not None else None)
-            yb = float((b['y'] + c['y']) / 2)
-            sr = None if el else side_row((end_true('front', b['y'], z_nose)[0] + end_true('rear', c['y'], z_tail)[0]) / 2, 'both')
-            z0, z1 = (el['z0'], el['z1']) if el else (sr or (z_nose, z_tail))
-            meas = {'front': b['y'], 'rear': c['y']}
-            if el is not None:
-                meas['side'] = float((el['y0'] + el['y1']) / 2)
-            S.append(dict(kind=b['kind'], seen=['front', 'rear'] + (['side'] if el or sr else []), x0=min(b['x0'], c['x0']), x1=max(b['x1'], c['x1']),
-                          y=float(np.median(list(meas.values()))), thick=max(b['thick'], c['thick']), z0=z0, z1=z1, heights=meas,
-                          depth_from='side element' if el else ('side outline at its height (no side element)' if sr else 'whole length (no side element)'),
-                          front_band=i, rear_band=best[1]))
+            pair(i, best[1], kf, best[2])
         else:
-            el = side_els[kf] if kf is not None else None
-            sr = None if el else side_row(end_true('front', b['y'], z_nose)[0], 'front')
-            z0, z1 = (el['z0'], el['z1']) if el else (sr or (z_nose, z_nose - 0.1 * (z_nose - z_tail)))
-            S.append(dict(kind=b['kind'], seen=['front'] + (['side'] if el or sr else []), x0=b['x0'], x1=b['x1'], y=b['y'], thick=b['thick'],
-                          z0=z0, z1=z1, heights={'front': b['y'], **({'side': float((el['y0'] + el['y1']) / 2)} if el else {})},
-                          depth_from='side element' if el else ('side outline at its height (no side element)' if sr else 'front end (no side element)'),
-                          front_band=i, only='front' if rr is not None else None))
+            lone_f.append(i)
+    # (11-22 user: the RC glider's tail — one plate in the front picture, one in the rear, made twice) the bands left
+    # unpaired: the front picture's and the rear's of one kind, as many in each, are the same structures in the same
+    # order top to bottom. An end view sees a part at the far or the near end of its line of sight — its apparent span
+    # and height are the perspective's (the tail 0.27 wide and high from the front, 0.34 and low from the rear), so
+    # they do not tell two parts apart; the count does. Its height and length then from the side, as any pair's
+    for kind in sorted({fb[i]['kind'] for i in lone_f}):
+        fi = sorted([i for i in lone_f if fb[i]['kind'] == kind], key=lambda i: -fb[i]['y'])
+        rj = sorted([j for j in range(len(rb)) if j not in used_r and rb[j]['kind'] == kind], key=lambda j: -rb[j]['y'])
+        if fi and len(fi) == len(rj):
+            for i, j in zip(fi, rj):
+                used_r.add(j)
+                lone_f.remove(i)
+                pair(i, j, side_at(fb[i]['y'], 'front'), side_at(rb[j]['y'], 'rear'), by='count (one kind, as many each end)')
+    for i in lone_f:
+        b = fb[i]
+        kf = side_at(b['y'], 'front')
+        el = side_els[kf] if kf is not None else None
+        sr = None if el else side_row(end_true('front', b['y'], z_nose)[0], 'front')
+        z0, z1 = (el['z0'], el['z1']) if el else (sr or (z_nose, z_nose - 0.1 * (z_nose - z_tail)))
+        S.append(dict(kind=b['kind'], seen=['front'] + (['side'] if el or sr else []), x0=b['x0'], x1=b['x1'], y=b['y'], thick=b['thick'],
+                      z0=z0, z1=z1, heights={'front': b['y'], **({'side': float((el['y0'] + el['y1']) / 2)} if el else {})},
+                      depth_from='side element' if el else ('side outline at its height (no side element)' if sr else 'front end (no side element)'),
+                      front_band=i, only='front' if rr is not None else None))
     for j, c in enumerate(rb):
         if j in used_r:
             continue
@@ -280,7 +314,24 @@ def main():
     # correlation of its width profile along the length with the side's height profile (shuttle 0.64, biplane 0.60 —
     # the other orientations ≤ 0.40), its rows → z by the side's length, its columns → x on the same scale
     plan = None
-    if 'top' in A:
+    cam_top = CAMS.get(FILES['top']) if (CAMS is not None and 'top' in A) else None
+    if cam_top is not None:
+        # (11-22) the plan read through its camera (the rig, as the end views are): its rows are the generator's length
+        # z from the nose to the tail and its columns x, both at one step — the orientation is the camera's, not a
+        # guess. The width-profile correlation below took an RC glider's span for its length (0.31, a symmetric
+        # profile both ways) and placed its tail plate on the wing's middle
+        Lp = 400
+        scale = (z_nose - z_tail) / (Lp - 1)
+        zs_ = z_nose - np.arange(Lp) * scale
+        xs_ = np.arange(-0.6, 0.6 + 1e-9, scale)
+        X_, Z_ = np.meshgrid(xs_, zs_)
+        uv_, _ = rig.project(cam_top, rig.gen_to_world(np.stack([X_, np.zeros_like(X_), Z_], -1)))
+        ui_, vi_ = np.round(uv_[..., 0]).astype(int), np.round(uv_[..., 1]).astype(int)
+        ok_ = (ui_ >= 0) & (ui_ < A['top'].shape[1]) & (vi_ >= 0) & (vi_ < A['top'].shape[0])
+        t2 = np.zeros(X_.shape, bool)
+        t2[ok_] = A['top'][vi_[ok_], ui_[ok_]]
+        best = (None, None, None, t2) if t2.any() else None
+    if cam_top is None and 'top' in A:
         best = None
         ys0, xs0 = np.nonzero(A['side'])
         sp = A['side'][ys0.min():ys0.max() + 1, xs0.min():xs0.max() + 1].sum(0).astype(float)      # nose (left) first
@@ -296,13 +347,15 @@ def main():
                 c_ = float(np.corrcoef(a_, b_)[0, 1])
                 if best is None or c_ > best[0]:
                     best = (c_, k, flip, t2)
+    if 'top' in A and best is not None:
         c_, k, flip, t2 = best
         Lp = t2.shape[0]
         scale = (z_nose - z_tail) / max(Lp - 1, 1)                  # units per plan pixel
         cols = np.nonzero(t2.any(0))[0]
         cc = (cols.min() + cols.max()) / 2
         row_w = np.array([(np.nonzero(r)[0].max() - np.nonzero(r)[0].min()) * scale if r.any() else 0.0 for r in t2])
-        plan = dict(corr=round(c_, 3), quarter_turns=k, flipped=flip, width_units=round(float((cols.max() - cols.min()) * scale), 4))
+        plan = dict(width_units=round(float((cols.max() - cols.min()) * scale), 4),
+                    **(dict(source='top camera') if c_ is None else dict(corr=round(c_, 3), quarter_turns=k, flipped=flip)))
         rec['checks']['plan'] = plan
         rec['checks']['plan_width_over_front_width'] = round(plan['width_units'] / width_f, 3)
 
@@ -314,7 +367,37 @@ def main():
             big = max(range(1, n_ + 1), key=lambda q: (lab_ == q).sum())
             rr_ = np.nonzero(lab_ == big)[0]
             return float(z_nose - rr_.min() * scale), float(z_nose - rr_.max() * scale)
+        def plan_rows_between(lo, hi):
+            """the plan's longest run of rows whose width lies between lo and hi (units) → (z0, z1), or None"""
+            m = (row_w >= lo) & (row_w <= hi)
+            if not m.any():
+                return None
+            lab_, n_ = ndimage.label(m)
+            big = max(range(1, n_ + 1), key=lambda q: (lab_ == q).sum())
+            rr_ = np.nonzero(lab_ == big)[0]
+            return float(z_nose - rr_.min() * scale), float(z_nose - rr_.max() * scale)
         for s_ in S:
+            # (11-22 user: the views' parts placed by each view's strong axis — the plan's is the length) a pair made by
+            # count has no side element of its own (the one at its height is another part's — a biplane's lower wing took
+            # the tail plate's, an RC tail the belly's): its length is the plan's rows as wide as it, between the two end
+            # readings' spans (the far end sees it smaller, the near end larger — the perspective), widened 15 %
+            # — when the side gave it nothing of its own: no element, one running most of the length, or the side's
+            # height the odd one of three; and only a run that says where (under 70 % of the length — a truck's rows are
+            # all one width)
+            if s_.get('paired_by', '').startswith('count') and s_['kind'] in ('band', 'line') and s_.get('spans'):
+                h_ = s_.get('heights', {})
+                side_odd = False
+                if len(h_) >= 3 and 'side' in h_:
+                    oth = [v for k_, v in h_.items() if k_ != 'side']
+                    side_odd = abs(h_['side'] - np.mean(oth)) > ST_TOL and max(oth) - min(oth) <= ST_TOL and \
+                        abs(h_['side'] - np.median(list(h_.values()))) >= max(abs(v - np.median(list(h_.values()))) for v in oth)
+                own = s_['depth_from'] == 'side element' and (s_['z0'] - s_['z1']) < 0.7 * (z_nose - z_tail) and not side_odd
+                zr = None if own else plan_rows_between(0.85 * min(s_['spans']), 1.15 * max(s_['spans']))
+                if zr and (zr[0] - zr[1]) < 0.7 * (z_nose - z_tail):
+                    s_['z0'], s_['z1'] = zr
+                    s_['depth_from'] = 'plan (rows as wide as it — a pair by count)'
+                    s_['seen'] = sorted(set(s_['seen']) | {'top'})
+                continue
             # (a structure one end alone draws keeps the side outline's run at that end: the plan's rows as wide as it
             # know no end — 10-18, a biplane's tail band went to the lower wing's rows)
             if s_.get('only') and 'side outline' in s_['depth_from']:

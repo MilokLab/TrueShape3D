@@ -139,9 +139,10 @@ def main():
     # one object height for all views, the length at 91 % of the frame
     # the object's longest extent, in units of its height: the side's length (a vessel), its height (a person, an owl:
     # 1) or the front's width — whichever is largest goes to 91 % of the frame (the cameras' view of the unit cube)
-    sides = [views[k] for k in ('right', 'left') if k in views]
-    hs = max(s_.height for s_ in sides) if sides else views['front'].height
-    length = max(max((s_.width for s_ in sides), default=0) / hs, 1.0, views['front'].width / views['front'].height)
+    # (11-22) each view's own width over its own height: every elevation is scaled to one height, so the widest of
+    # them in those units sets the frame — a second side drawn lower than the first (the ferry's) came out longer
+    # than the frame and was cut at both edges when the length was the first side's width over the taller height
+    length = max([1.0] + [views[k].width / views[k].height for k in ('front', 'right', 'rear', 'left') if k in views])
     height_px = FILL * float(os.environ.get('FILL_SCALE', 1)) * S / length   # FILL_SCALE < 1: a chunky object smaller in frame
     # THICKEN (px in the 1024 frame, default 2.5; 0 = off): lines thinner than that once scaled are drawn that wide, so
     # the generator sees them (a 2 px wire at scale 0.5 is a faint 1 px line, then resized again by the model); the

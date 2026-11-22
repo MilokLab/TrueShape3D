@@ -400,6 +400,7 @@ def main():
     # (11-17 user: stage 5 and 6 stay, each of their functions a switch of its own — all on by default)
     ap.add_argument('--fix', type=int, default=1, help='stage 5\'s repairs: specks, loose pieces, doubled plates (0: none)')
     ap.add_argument('--facecut', type=int, default=1, help='stage 5\'s face-on cut (0: none)')
+    ap.add_argument('--carve', type=int, default=0, help='(11-22, to test) the closing carves the solid by the drawings\' outlines (1: on)')
     ap.add_argument('--align', type=int, default=1, help='stage 6: pairs and centre parts moved a little (0: none)')
     ap.add_argument('--top', type=int, default=1)
     ap.add_argument('--max-views', dest='max_views', type=int, default=5)
@@ -569,6 +570,11 @@ def main():
             pr = json.loads(saved['pitch_fit.json'])
             view_pitch.apply(fit, {f_: r_ for f_, r_ in pr.items() if isinstance(r_, dict)},
                              float(os.environ.get('FILL_SCALE', 1)) / float(pr.get('fill_scale', 1)))
+        if os.environ.get('AXIS_SCALE', '1') == '1':
+            # (11-21) the views on one set of axes again, on the new pictures (axis_scale.py, as cameras.py did)
+            from image_to_3d.camera import axis_scale
+            rec['camera_fit']['axis_scale'] = axis_scale.apply(
+                fit, {f_['file_path']: f_['transform_matrix'] for f_ in meta['frames']})
         rec['views_dir'] = 'views_fit'
         rec['camera_fit']['reused_after_reframe'] = True
         print('[make_asset] views framed again — the chosen cameras put on them as they are (rotations only)', flush=True)
@@ -837,6 +843,9 @@ def main():
             generate()
             integrate()
         gen_raw(VD(), len(real), P('g2/raw.pt'), extra=extra, reframed=again if a.vote_first else None)
+        # (11-22 user) the regeneration only around the cells the integration changed, the first shape elsewhere
+        # (evidence/keep_first.py — a second pass redraws the whole object; a part the first had right was lost)
+        run([PY, *M('keep_first'), P('s1/raw.pt'), P('g2/raw.pt'), P('integrate')], log)
         shutil.copy2(P('g2/raw.pt'), P('raw.pt'))
         rec['regen_used'] = 'g2'
 
@@ -989,7 +998,7 @@ def main():
         run([PY, *M('solidify'), P(mi), P('dense.ply'), str(g), f'{0.75 * g / ref:.4f}'], log,
             env={'MIRROR': str(mirror())} if a.imported else
             {'MIRROR': str(mirror()), 'SOLID_PATCH_VIEWS': VD(), 'SOLID_PATCH_DEPTH': patches,
-             'SOLID_SEEN_MIRROR': str(seen_mirror)})
+             'SOLID_SEEN_MIRROR': str(seen_mirror), 'SOLID_CARVE': str(int(a.carve))})
 
     def rails():
         if not a.rails:

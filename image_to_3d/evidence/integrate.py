@@ -17,7 +17,9 @@ Decision, once (ballot_roles.decide):
   else     unchanged — unknown stays as it is
 Weights: an added cell outside a view's outline gets EV_UNSEEN_W (0.2) from that view — not seen there, not absence.
 The structure stage's structures (bands, plates, contacts the drawings place) do not vote (10-26: a structure's box is
-too coarse — voting with them swelled the shape); those the first shape largely lacks are recorded as a check.
+too coarse — voting with them swelled the shape); their placement is applied after the vote (11-22 user,
+evidence/placement.py: placed parts kept, a part following the odd picture of a 1:3 judgment out, a structure three
+views place and the first shape lacks in — each checked in the pictures), and those still lacking are recorded.
 
 → <out>/structure.npz (coords32 [, coords64]), fuse.npz, integrate.json, evidence.png
 usage: python -m image_to_3d.evidence.integrate <views dir> <witness dir> <raw.pt> <out dir> [s_fuse.npz]
@@ -203,6 +205,10 @@ def main():
         rec['structures'] = dict(lacking=lacking)
     # the decision, once
     remove, add, rec['ballot'] = BR.decide(views, wdir, occ, insil.reshape((G, G, G)), fov, tol)
+    # (11-22 user) the structure stage's placement applied: placed parts kept, the odd picture's copy out, a lacking
+    # structure in (evidence/placement.py)
+    from image_to_3d.evidence import placement as PL
+    remove, add, rec['placement'] = PL.apply(occ, remove, add, views, fov, os.path.dirname(sfuse) if sfuse else '', MIN_PX)
     new = (occ | add) & ~remove
     rec.update(first_pass_cells=int(occ.sum()), added=int(add.sum()), removed=int(remove.sum()),
                unknown=rec['ballot']['unknown_cells'], changed=bool(add.any() or remove.any()),

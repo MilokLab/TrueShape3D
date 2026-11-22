@@ -1068,6 +1068,13 @@ def fit_coherent(vdir, odir, ids=None):
         from image_to_3d.camera import view_pitch
         view_pitch.apply(odir, {f: r_ for f, r_ in pitch_rec.items() if isinstance(r_, dict)})
         json.dump(pitch_rec, open(os.path.join(odir, 'pitch_fit.json'), 'w'), indent=1)
+    # (11-21 user) the views on one set of axes by scale: the cameras say which world axis each picture axis is; each
+    # picture scaled along its two axes apart so that the views sharing an axis measure it alike (axis_scale.py) —
+    # the orientation found here then holds for the shape too, not for the turn alone. AXIS_SCALE=0: off
+    axis_rec = None
+    if os.environ.get('AXIS_SCALE', '1') == '1':
+        from image_to_3d.camera import axis_scale
+        axis_rec = axis_scale.apply(odir, {views[i]['frame']['file_path']: cams[i] for i in ids})
     recs = {}
     for k, i in enumerate(ids):
         f = views[i]['frame']['file_path']
@@ -1100,7 +1107,7 @@ def fit_coherent(vdir, odir, ids=None):
         picture_1v3(os.path.join(odir, 'plan_turn_1v3.png'), vdir, views, ids, rows, chosen, info, one_draw)
         plan_turn_picture(os.path.join(odir, 'plan_turn.png'), vdir, views, ids, rows, chosen, info, feats, plan_draw)
     json.dump(dict(views=recs, coherence_rig=round(base, 4), coherence_fit=round(fin, 4), plan_turn=plan_turn, prelevel=prelevel_rec,
-                   plan_abstained=abstained, pitch=pitch_rec),
+                   plan_abstained=abstained, pitch=pitch_rec, axis_scale=axis_rec),
               open(os.path.join(odir, 'camera_fit.json'), 'w'), indent=1)
     print(f'[cameras] silhouette coherence {base:.3f} (rig) → {fin:.3f} (fitted)', flush=True)
     return recs

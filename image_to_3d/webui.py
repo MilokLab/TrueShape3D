@@ -63,8 +63,11 @@ SWITCHES = {
     # (HF_ONLINE: the weights come at the installation, a run reads them offline)
     # (11-17 user) stage 5 and 6 stay; each of their functions and the thin lines a switch, all on — with the repairs,
     # the face-on cut and the alignment all off the parts and their relations are not made either (~3 min less)
-    'fix': (True, 'arg --fix'), 'facecut': (True, 'arg --facecut'), 'align': (True, 'arg --align'),
-    'lines': (True, 'arg --lines'),
+    # (11-22 user) the repairs no switch: always on (make_asset's default; --fix 0 kept for development) — what holds
+    # for any object needs no choice. The face-on cut stays a switch, and the carving by the drawings' outlines is one
+    # to test (off by default)
+    'facecut': (True, 'arg --facecut'), 'carve': (False, 'arg --carve'),
+    'align': (True, 'arg --align'), 'lines': (True, 'arg --lines'),
     # (11-18 user) the texture has no switch: the texture flow on the finished shape at 1024, the drawings' detail
     # added on it (the palette repaint and the per-region paints gone with the blended projection)
 }
@@ -368,7 +371,8 @@ def command(j):
         return cmd, dict(gpu_env(j.get('gpu')), TIME_DETAIL='1')
     cmd = [PY, *M('make_asset'), j['sheet'], jd, '--length', str(j['length']), '--quality', j['quality'],
            '--boxes', os.path.join(jd, 'boxes.json'), '--lines', str(int(sw.get('lines', True))),
-           '--top', '1', '--mirror', '1', '--fix', str(int(sw.get('fix', True))), '--facecut', str(int(sw.get('facecut', True))),
+           '--top', '1', '--mirror', '1', '--fix', '1', '--facecut', str(int(sw.get('facecut', True))),
+           '--carve', str(int(sw.get('carve', False))),
            '--align', str(int(sw.get('align', True))), '--rails', '0',
            '--fuse', 'hull']
     if j.get('lods'):
@@ -738,7 +742,7 @@ class H(BaseHTTPRequestHandler):
                 st['jobs'][jid] = job
                 save(st)
             return self.send(200, job)
-        m = re.match(r'/api/job/([\w.-]+)/(start|cancel|delete|resume|texture|analyze)$', u.path)
+        m = re.match(r'/api/job/([\w.-]+)/(start|cancel|delete|resume|texture|analyze|outdir)$', u.path)
         if not m:
             return self.send(404, {'error': 'no such action'})
         jid, act = m.groups()
@@ -747,6 +751,14 @@ class H(BaseHTTPRequestHandler):
             j = st['jobs'].get(jid)
             if not j:
                 return self.send(404, {'error': 'no such job'})
+            if act == 'outdir':
+                # (11-22 user: one save folder per job) the folder this job's results are copied to when it ends — set
+                # from the page's box while the job is selected, whatever its state (queued and running included: the
+                # copy is made at the end); a job already done copies there on its next run
+                j['outdir'] = (json.loads(body or b'{}').get('outdir') or '').strip()
+                st['outdir'] = j['outdir']
+                save(st)
+                return self.send(200, {'ok': True, 'outdir': j['outdir']})
             if act == 'resume':
                 # a failed or cancelled job again from the step it stopped at (make_asset --from; its earlier outputs stay)
                 if j['status'] not in ('failed', 'cancelled'):
@@ -963,14 +975,14 @@ en:{
  'step.solidify':'Closed surface','step.rails':'Railings','step.qem':'QEM','step.tubes':'Tubes','step.lines':'Thin lines','step.bake':'Bake','step.lod':'LOD','step.sheet':'Summary',
  'status.check':'Waiting for view check','status.queued':'Queued','status.running':'Running','status.done':'Done','status.failed':'Failed','status.cancelled':'Cancelled',
  'part.shape':'Shape','part.texture':'Texture','status.top_wait':'Choose the top view direction',
- 'job.progress':'{step} · {done}/{total} steps','job.eta':' · about {t} left','job.saved':'· saved to: ','job.cancel':'Cancel',
+ 'job.progress':'{step} · {done}/{total} steps','job.eta':' · about {t} left','job.saved':'· saved to: ','job.saveto':'save folder: ','job.cancel':'Cancel',
  'job.stalled':'No output for {t} — the step may be stuck. Cancel it and resume from that step.','job.resume':'Resume','job.resume_from':'Resume (from {step})','job.analyze':'Shape analysis','job.analyze_again':'Shape analysis again',
  'job.remove':'Remove from list','job.none':'No jobs.','job.remove_confirm':'Remove from the list? (The job\'s files are kept)',
  'time.ms':'{m} min {s} s','time.s':'{s} s',
  'gpu.title':'GPU','gpu.note':'New jobs run on this GPU. The shape token cap scales with VRAM (8 GB → 8,000).','gpu.none':'No NVIDIA GPU found (nvidia-smi).',
  'set.title':'Switches (the defaults are the settled pipeline)','set.reset':'Reset to defaults',
  'sw.fix':'Repairs (stage 5)','sw.fix_sub':'specks, loose pieces and doubled plates removed — off: ~40 s less',
- 'sw.facecut':'Face-on cut (stage 5)','sw.facecut_sub':'a plate seen face-on is cut where the drawings show nothing — off: ~30 s less',
+ 'sw.carve':'Outline carving (closing, test)','sw.carve_sub':'what falls on any view\'s picture background is carved from the solid — one view is enough','sw.facecut':'Face-on cut (stage 5)','sw.facecut_sub':'a plate seen face-on is cut where the drawings show nothing — off: ~30 s less',
  'sw.align':'Alignment (stage 6)','sw.align_sub':'pairs and centre parts moved a little — off: 20–40 s less. With these three all off the parts step is skipped too (~3 min less in all)',
  'sw.lines':'Restore thin lines','sw.lines_sub':'wires and struts at their real thickness; a line stands only when both its ends meet the shape',
  'set.rough':'Material roughness','set.rough_sub':'0 (mirror) – 1 (matte). Empty = the generator\'s value. One value for the whole surface — applies on the next Generate texture',
@@ -1064,14 +1076,14 @@ ko:{
  'step.solidify':'닫힌 표면','step.rails':'난간','step.qem':'면 줄이기','step.tubes':'관','step.lines':'가는 선','step.bake':'굽기','step.lod':'LOD','step.sheet':'요약',
  'status.check':'시점 확인 대기','status.queued':'대기','status.running':'실행 중','status.done':'완료','status.failed':'실패','status.cancelled':'취소',
  'part.shape':'형상','part.texture':'텍스처','status.top_wait':'톱뷰 방향 선택 필요',
- 'job.progress':'{step} · {done}/{total} 단계','job.eta':' · 남은 시간 약 {t}','job.saved':'· 저장: ','job.cancel':'취소',
+ 'job.progress':'{step} · {done}/{total} 단계','job.eta':' · 남은 시간 약 {t}','job.saved':'· 저장: ','job.saveto':'저장 폴더: ','job.cancel':'취소',
  'job.stalled':'{t}째 출력 없음 — 멈췄을 수 있습니다. 취소한 뒤 이어서 실행해 보세요.','job.resume':'이어서 실행','job.resume_from':'이어서 실행 ({step}부터)','job.analyze':'형상 분석','job.analyze_again':'형상 분석 다시',
  'job.remove':'목록에서 지우기','job.none':'작업이 없습니다.','job.remove_confirm':'목록에서 지울까요? (작업 파일은 남습니다)',
  'time.ms':'{m}분 {s}초','time.s':'{s}초',
  'gpu.title':'연산 GPU','gpu.note':'새로 만드는 작업부터 이 GPU로 계산합니다. 형상 토큰 상한은 VRAM에 비례(8 GB → 8,000)합니다.','gpu.none':'NVIDIA GPU를 찾지 못했습니다(nvidia-smi).',
  'set.title':'선택 스위치 (기본값은 확정 파이프라인)','set.reset':'기본값으로',
  'sw.fix':'수리 (5단계)','sw.fix_sub':'티끌·떨어진 조각·겹친 판 지우기 — 끄면 약 40초 단축',
- 'sw.facecut':'정면 자르기 (5단계)','sw.facecut_sub':'정면으로 보이는 판 중 그림이 비었다고 하는 곳을 자름 — 끄면 약 30초 단축',
+ 'sw.carve':'윤곽 깎기 (닫기 단계, 시험)','sw.carve_sub':'어느 시점이든 그림 바깥(배경)에 떨어지는 부분을 부피에서 깎음 — 한 시점으로 충분','sw.facecut':'정면 자르기 (5단계)','sw.facecut_sub':'정면으로 보이는 판 중 그림이 비었다고 하는 곳을 자름 — 끄면 약 30초 단축',
  'sw.align':'정렬 (6단계)','sw.align_sub':'짝 부품·가운데 부품을 조금 옮김 — 끄면 20~40초 단축. 위 셋을 모두 끄면 부품 나누기 단계도 건너뜀(합쳐 약 3분 단축)',
  'sw.lines':'가는 선 복원','sw.lines_sub':'와이어·지지대를 실제 굵기로. 양 끝이 형상에 닿는 선만 남김',
  'set.rough':'재질 거칠기','set.rough_sub':'0(거울)~1(무광). 비우면 생성기 값. 표면 전체에 한 값 — 바꾼 뒤 텍스처 생성을 다시 누르면 적용',
@@ -1146,11 +1158,13 @@ const askTop=j=>!!j.top_ask&&topRot===null;
 function buttons(j){$('#go').disabled=j.imported?['queued','running'].includes(j.status):(!canGo(j)||askNose(j)||askTop(j));$('#tex').disabled=j.imported?['queued','running'].includes(j.status):!canTex(j);}
 const ROLES=['front','side','rear','side_mirror','top','off'];
 // the switches shown in the settings tab (their names and notes: sw.<key>, sw.<key>_sub)
-const SW=['fix','facecut','align','lines'];
+const SW=['facecut','carve','align','lines'];   // (11-22 user: the repairs always on — no switch)
 let J=[],waitTop=new Set(),sel=null,q='low',sw={},views=[],edited=null,shown='',sure=false,topRot=null;
 const od=$('#outdir');
 try{od.value=localStorage.getItem('outdir')||'';sw=JSON.parse(localStorage.getItem('switches')||'{}')}catch(e){}
-od.onchange=()=>{try{localStorage.setItem('outdir',od.value)}catch(e){}};
+od.onchange=()=>{try{localStorage.setItem('outdir',od.value)}catch(e){}
+ // (11-22 user: one save folder per job) the box is the selected job's folder: a change goes to that job
+ if(sel)fetch('/api/job/'+sel+'/outdir',{method:'POST',body:JSON.stringify({outdir:od.value.trim()})}).then(refresh);};
 $('#pickdir').onclick=async()=>{$('#msg').textContent=t('out.pick_msg');
  const r=await fetch('/api/pickdir',{method:'POST'});const o=await r.json();if(o.path){od.value=o.path;od.onchange();}$('#msg').textContent='';};
 function tabs(id){$$('#'+id+' button').forEach(b=>b.onclick=()=>{$$('#'+id+' button').forEach(x=>x.classList.toggle('sel',x===b));
@@ -1188,7 +1202,7 @@ async function up(fs){if(!fs.length)return;
  for(const f of fs){$('#msg').textContent=t('detect.one',{name:f.name});thumb(URL.createObjectURL(f));
  const r=await fetch('/api/upload',{method:'POST',headers:{'X-Filename':encodeURIComponent(f.name)},body:f});const j=await r.json();
  await refresh();pick(j.id);} $('#msg').textContent='';}
-function pick(id){sel=id;const j=J.find(x=>x.id===id);if(!j)return;edited=null;if(j.imported){thumb('');views=[];$('#stage').className='';$('#stage').innerHTML='<div class="st">'+t('glb.note')+'</div>';$('#label').value=j.label||'';$('#length').value=j.length||'';drawJobs();buttons(j);result(j);show('ctabs','result');return;}if(j.sources)strip(j.sources.map((_,i)=>`/api/job/${j.id}/pic/${i}`));else thumb('/api/job/'+j.id+'/sheet');views=j.views.map(v=>({...v}));$('#flip').checked=!!j.flip;sure=false;topRot=(j.top_rot??null);
+function pick(id){sel=id;const j=J.find(x=>x.id===id);if(!j)return;if(j.outdir)od.value=j.outdir;edited=null;if(j.imported){thumb('');views=[];$('#stage').className='';$('#stage').innerHTML='<div class="st">'+t('glb.note')+'</div>';$('#label').value=j.label||'';$('#length').value=j.length||'';drawJobs();buttons(j);result(j);show('ctabs','result');return;}if(j.sources)strip(j.sources.map((_,i)=>`/api/job/${j.id}/pic/${i}`));else thumb('/api/job/'+j.id+'/sheet');views=j.views.map(v=>({...v}));$('#flip').checked=!!j.flip;sure=false;topRot=(j.top_rot??null);
  $('#label').value=j.label||'';$('#length').value=j.length||'';drawViews(j);drawJobs();
  buttons(j);
  if(j.shape_ok){result(j);show('ctabs','result')}else{show('ctabs','views')}}
@@ -1282,6 +1296,7 @@ function drawJobs(){$('#p_jobs').innerHTML=J.map(j=>{const pct=j.status==='done'
  return `<div class="card ${j.id===sel?'sel':''} ${topWait(j)?'need':''}" onclick="pick('${j.id}')"><b translate="no">${esc(j.label||j.name)}</b> <span class="st ${j.status}">${stLabel(j)}</span>
  ${j.status==='running'?`<div class="st">${t('job.progress',{step:stepName(j.step),done:j.done,total:j.total})}${j.eta!=null?t('job.eta',{t:mmss(j.eta)}):''}</div><div class="bar"><i style="width:${pct}%"></i></div>${j.stalled!=null?`<div class="st failed">${t('job.stalled',{t:mmss(j.stalled)})}</div>`:''}`:''}
  ${j.status==='done'?`<div class="st">${j.seconds} s · ${vramTxt(j)} ${j.copied_to?t('job.saved')+NT(j.copied_to):''}</div>`:''}
+ ${j.outdir&&!(j.status==='done'&&j.copied_to)?`<div class="st">${t('job.saveto')}${NT(j.outdir)}</div>`:''}
  ${j.error?`<div class="st failed">${esc(errText(j.error,j.error_args).slice(-160))}</div>`:''}
  <div class="row" style="margin-top:6px">${['queued','running','check'].includes(j.status)?`<button onclick="event.stopPropagation();act('${j.id}','cancel')">${t('job.cancel')}</button>`:''}
  ${['failed','cancelled'].includes(j.status)?`<button onclick="event.stopPropagation();act('${j.id}','resume')">${j.step?t('job.resume_from',{step:stepName(j.step)}):t('job.resume')}</button>`:''}

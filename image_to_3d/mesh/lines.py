@@ -62,8 +62,12 @@ class View:
         self.fov = fov
         self.f = (S / 2) / np.tan(fov / 2)
         self.scale, (self.ox, self.oy) = info['scale'], info['offset']
+        # (11-21) axis_scale: the picture scaled along each axis apart — the source mapped with both
+        self.sx, self.sy = info.get('scale_xy', [self.scale, self.scale])
         if fitted:                                      # cameras.py re-framed this picture
             self.scale *= fitted['scale']
+            self.sx *= fitted['scale']
+            self.sy *= fitted['scale']
             self.ox = self.ox * fitted['scale'] + fitted['dx']
             self.oy = self.oy * fitted['scale'] + fitted['dy']
         base = fr['file_path'][:-4]
@@ -81,7 +85,7 @@ class View:
         self.cover = ndimage.binary_dilation(ndimage.binary_closing(c, iterations=2), iterations=3)
 
     def to_px(self, xs, ys):                            # source picture → 1024 frame
-        return self.ox + xs * self.scale, self.oy + ys * self.scale
+        return self.ox + xs * self.sx, self.oy + ys * self.sy
 
     def rays(self, u, v):
         """Pixels of the 1024 frame → rays (origin, unit direction) in the generator frame."""

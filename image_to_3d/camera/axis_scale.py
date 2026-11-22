@@ -1,0 +1,158 @@
+"""The drawn views put on one set of axes by scale (11-21 user): each view's picture scaled along each of its two
+picture axes separately, so that the views that share an axis measure it alike.
+
+A drawn view shows two of the object's axes — the front and the rear the width and the height, the side the length and
+the height, the plan the width and the length (the cameras say which: each camera's right and up in the world). The
+pictures come framed one scale each (prepare_views: the elevations at one height, the plan at its longest extent), so
+where a sheet draws its views in proportions that do not close — a side as long as 0.81 of the front's width beside a
+plan 0.53 long — the views disagree on an axis they share, and every stage after (the generator, the witnesses, the
+structure, the ballot) reads the same place at different places in different views. No view is chosen as the
+reference (11-21 user): the box W:L:H is the one that meets every view's own ratio best (least squares on the log
+ratios), each view's mismatch is recorded, and each picture is then scaled along each axis to that box — the shared
+axis ends meet, the parts between follow linearly (where a sheet draws a part at another place between the ends, that
+stays).
+
+Scaled about the frame centre, as view_pitch's reframing (the pitch's shift scales with it). The picture and its
+_added mask are rewritten; views.json gets placed / offset per axis and scale_xy (lines.py maps the source picture
+with it), its 'axis_scale' the record. Abstains — nothing changed — without a plan view, with fewer than three views,
+or where a camera's picture axis is more than AXIS_TILT off a world axis.
+
+AXIS_SCALE=0 (make_asset / cameras.py env) turns it off.
+"""
+import json
+import os
+
+import numpy as np
+from PIL import Image
+from scipy import ndimage
+
+from image_to_3d.camera import rig
+
+S = rig.S
+AXIS_TILT = float(os.environ.get('AXIS_TILT', '0.95'))   # a picture axis's cosine to its world axis, at least
+SPECK = float(os.environ.get('AXIS_SPECK', '0.005'))     # pieces under this share of the biggest left out of the extents
+FILL = 1 / (2 * 3.1192049980163574 * np.tan(np.radians(10)))  # prepare_views' framing: the rig's unit cube, 0.909
+AX = 'xyz'
+
+
+def _axis(vec):
+    i = int(np.argmax(np.abs(vec)))
+    return i, float(np.sign(vec[i])), float(abs(vec[i]) / max(np.linalg.norm(vec), 1e-9))
+
+
+def _mask(path):
+    a = np.asarray(Image.open(path).convert('RGBA'))[..., 3] > 127
+    lab, n = ndimage.label(a)
+    if n > 1:
+        sizes = ndimage.sum(a, lab, range(1, n + 1))
+        a = np.isin(lab, 1 + np.nonzero(sizes >= SPECK * sizes.max())[0])
+    return a
+
+
+def fit(odir, cams):
+    """cams: {file: c2w} of the drawn views → (per file: (sx, sy)) or None, and the record"""
+    vj = json.load(open(os.path.join(odir, 'views.json')))
+    real = [f for f in vj['real'] if f in cams]
+    rec = dict(views={})
+    if 'view04_top.png' not in real or len(real) < 3:
+        rec['abstained'] = 'no plan view or fewer than three views — no loop of shared axes'
+        return None, rec
+    V = {}
+    for f in real:
+        c = np.asarray(cams[f], float)
+        (au, _, cu), (av, _, cv) = _axis(c[:3, 0]), _axis(c[:3, 1])
+        if min(cu, cv) < AXIS_TILT or au == av:
+            rec['abstained'] = f'{f}: its picture axes are not along world axes (cos {cu:.3f}, {cv:.3f})'
+            return None, rec
+        m = _mask(os.path.join(odir, f))
+        if not m.any():
+            rec['abstained'] = f'{f}: empty picture'
+            return None, rec
+        rows, cols = np.nonzero(m)
+        cut = (cols.min() <= 0 or cols.max() >= m.shape[1] - 1, rows.min() <= 0 or rows.max() >= m.shape[0] - 1)
+        V[f] = dict(axes=(au, av), ext=(float(np.ptp(cols) + 1), float(np.ptp(rows) + 1)), cut=cut)
+    if len({a for v in V.values() for a in v['axes']}) < 3:
+        rec['abstained'] = 'the views do not cover the three axes'
+        return None, rec
+    # the box: log e_u − log e_v = log D_a(u) − log D_a(v) for every view, least squares (no view the reference)
+    # (11-22) a picture cut at the frame's edge measures less than it shows — not a reading of that axis: its ratio
+    # left out of the box (the box from the others), the picture still scaled onto it
+    A, b = [], []
+    for v in V.values():
+        if any(v['cut']):
+            continue
+        r = np.zeros(3)
+        r[v['axes'][0]], r[v['axes'][1]] = 1.0, -1.0
+        A.append(r)
+        b.append(np.log(v['ext'][0] / v['ext'][1]))
+    A.append(np.ones(3))
+    b.append(0.0)
+    A, b = np.array(A), np.array(b)
+    if np.linalg.matrix_rank(A) < 3:
+        rec['abstained'] = 'too few uncut views to fix the three axes'
+        return None, rec
+    logD = np.linalg.lstsq(A, b, rcond=None)[0]
+    # the size: the scales' geometric mean 1 over the uncut readings (the framing changed as little as it can), the
+    # longest extent no more than prepare_views' framing — the rig's unit cube at 91 % of the frame, × FILL_SCALE
+    logs = [logD[a] - np.log(v['ext'][k]) for v in V.values() for k, a in enumerate(v['axes']) if not v['cut'][k]]
+    T = -float(np.mean(logs))
+    D = np.exp(logD + T)
+    cap = FILL * float(os.environ.get('FILL_SCALE', 1)) * S
+    T -= max(0.0, float(np.log(D.max() / cap)))
+    D = np.exp(logD + T)
+    out = {}
+    for f, v in V.items():
+        sc = [D[a] / v['ext'][k] for k, a in enumerate(v['axes'])]
+        if any(v['cut']):
+            # a cut axis: its true extent unknown — scaled as the view's other axis is (the picture kept in proportion)
+            ok = [k for k in (0, 1) if not v['cut'][k]]
+            sc = [sc[ok[0]]] * 2 if ok else [D[v['axes'][0]] / max(v['ext'][0], 1.0)] * 2
+        sx, sy = sc
+        out[f] = (float(sx), float(sy))
+        r_ = np.log(v['ext'][0] / v['ext'][1]) - (logD[v['axes'][0]] - logD[v['axes'][1]])
+        rec['views'][f] = dict(axes=[AX[a] for a in v['axes']], extent_px=[round(e) for e in v['ext']],
+                               scale=[round(sx, 4), round(sy, 4)], ratio_misfit_log=round(float(r_), 4),
+                               **({'cut_at_frame_edge': [AX[a] for k, a in enumerate(v['axes']) if v['cut'][k]]} if any(v['cut']) else {}))
+    rec['box_px'] = dict(zip(('width', 'length', 'height'), [round(float(d), 1) for d in D]))
+    return out, rec
+
+
+def _rescale(path, sx, sy):
+    if not os.path.exists(path):
+        return
+    im = Image.open(path)
+    mode = im.mode
+    w, h = max(1, round(im.width * sx)), max(1, round(im.height * sy))
+    big = im.resize((w, h), Image.Resampling.LANCZOS if mode != 'L' else Image.Resampling.BILINEAR)
+    canvas = Image.new(mode, im.size, 0 if mode == 'L' else (0, 0, 0, 0) if mode == 'RGBA' else (0, 0, 0))
+    canvas.paste(big, (round(S / 2 - sx * S / 2), round(S / 2 - sy * S / 2)))
+    canvas.save(path)
+
+
+def apply(odir, cams):
+    """Fit and put on the pictures in odir (a copy — views_fit); → the record (also in views.json 'axis_scale')."""
+    scales, rec = fit(odir, cams)
+    vj_p = os.path.join(odir, 'views.json')
+    vj = json.load(open(vj_p))
+    if scales:
+        for f, (sx, sy) in scales.items():
+            _rescale(os.path.join(odir, f), sx, sy)
+            _rescale(os.path.join(odir, f[:-4] + '_added.png'), sx, sy)
+            for v in vj['views'].values():
+                if v['file'] == f:
+                    w, h = v['placed']
+                    ox, oy = v['offset']
+                    s0 = v.get('scale_xy', [v['scale'], v['scale']])
+                    v['placed'] = [round(w * sx), round(h * sy)]
+                    v['offset'] = [round(S / 2 + sx * (ox - S / 2)), round(S / 2 + sy * (oy - S / 2))]
+                    v['scale_xy'] = [round(s0[0] * sx, 5), round(s0[1] * sy, 5)]
+                    v['scale'] = round(float(np.sqrt(v['scale_xy'][0] * v['scale_xy'][1])), 5)
+                    v['axis_scale'] = [round(sx, 4), round(sy, 4)]
+        print('[axis_scale] box (px) ' + ', '.join(f'{k} {v}' for k, v in rec['box_px'].items()) + ' — '
+              + '; '.join(f'{f}: ×{r["scale"][0]} ({r["axes"][0]}) ×{r["scale"][1]} ({r["axes"][1]})'
+                          for f, r in rec['views'].items()), flush=True)
+    else:
+        print(f'[axis_scale] not applied: {rec.get("abstained")}', flush=True)
+    vj['axis_scale'] = rec
+    json.dump(vj, open(vj_p, 'w'), indent=1)
+    return rec
