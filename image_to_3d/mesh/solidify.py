@@ -70,18 +70,25 @@ def see_through_patches(V, F, views_dir, depth_dir):
     min_px = int(os.environ.get('SOLID_PATCH_MIN', '20'))
     step = float(os.environ.get('SOLID_PATCH_STEP', '3'))
     rim_min = float(os.environ.get('SOLID_PATCH_RIM', '0.9'))
+    # (11-22 user, the biplane: every patch of every view dropped — its head wing a hole in the plan off its rim's
+    # depths, its tail fin's cloth cut by the depth jumps of the two fins overlapping in the side) the rules above
+    # judge one view alone. SOLID_PATCH_AGREE (1): a hole pixel they dropped is patched still when another view sees
+    # the same point as a gap too — its picture's object where our shape is not — and no view sees it on its
+    # background: two views and no veto, the rule of every cut and fill (10-28, 11-20). 0: off
+    agree_on = os.environ.get('SOLID_PATCH_AGREE', '1') == '1'
     # (11-03 user: the space plane's tail grew long speckled "wings" behind its trailing edges — the rear view's 3DGS
     # depth there hung the patch out behind the tail, where its rim's depths (the wing, long along that view's rays)
     # did not stop it) a patch is one view's evidence and stands only where the other views do not call the place
     # empty (1:3): each of its points, seen in every other drawn view, must land on the drawing's object or on our own
     # shape there (our shape covers what the fitted cameras leave of the drawings' outlines — no tolerance of its own)
     from image_to_3d.parts.part_split import project as _project, R as _R
-    seen = {}
+    seen, gap = {}, {}
     for g in real:
         alg = np.asarray(Image.open(os.path.join(views_dir, g)).convert('RGBA'))[..., 3]
         pmg = np.asarray(Image.fromarray(alg).resize((S, S), Image.NEAREST)) > 127
         tri_g, _, _ = ZC.render(V, F, np.array(frames[g]['transform_matrix']), fov, S)
         seen[g] = ndimage.binary_dilation(pmg | (tri_g >= 0), iterations=1)
+        gap[g] = ndimage.binary_erosion(pmg, iterations=3) & (tri_g < 0)       # (its picture's object, our shape absent)
     PV, PF, rec, base = [], [], {}, 0
     for f in real:
         ev = os.path.join(depth_dir, f[:-4] + '_evidence.npz')
@@ -181,11 +188,46 @@ def see_through_patches(V, F, views_dir, depth_dir):
         PV.append(I.backproject(uu[used].astype(float), vv[used].astype(float), za[vv[used], uu[used]], c2w, fov))
         PF.append(remap[Fv])
         base += len(used)
+        agreed = 0
+        if agree_on and len(real) > 1:
+            done = np.zeros((S, S), bool)
+            done[vv[used], uu[used]] = True
+            cy, cx = np.nonzero(hole & ~done & np.isfinite(za))
+            if len(cy):
+                Pc = I.backproject(cx.astype(float), cy.astype(float), za[cy, cx], c2w, fov)
+                veto = np.zeros(len(cy), bool)
+                agree = np.zeros(len(cy), bool)
+                for g in real:
+                    if g == f:
+                        continue
+                    uv = _project(Pc, np.array(frames[g]['transform_matrix']), fov) * (S / _R)
+                    u, v = np.floor(uv[:, 0]).astype(int), np.floor(uv[:, 1]).astype(int)
+                    inside = (u >= 0) & (u < S) & (v >= 0) & (v < S)
+                    uc, vc = np.clip(u, 0, S - 1), np.clip(v, 0, S - 1)
+                    veto |= ~(inside & seen[g][vc, uc])
+                    agree |= inside & gap[g][vc, uc]
+                res = np.zeros((S, S), bool)
+                res[cy[agree & ~veto], cx[agree & ~veto]] = True
+                idx2 = -np.ones((S, S), int)
+                ry, rx = np.nonzero(res)
+                idx2[ry, rx] = np.arange(len(ry))
+                a2, b2, c2, d2 = idx2[:-1, :-1], idx2[:-1, 1:], idx2[1:, :-1], idx2[1:, 1:]
+                k2 = (a2 >= 0) & (b2 >= 0) & (c2 >= 0) & (d2 >= 0) & smooth     # (no block across a depth jump, as above)
+                if k2.any():
+                    F2 = np.concatenate([np.stack([a2[k2], c2[k2], b2[k2]], 1), np.stack([b2[k2], c2[k2], d2[k2]], 1)])
+                    u2 = np.unique(F2)
+                    rm2 = -np.ones(len(ry), int)
+                    rm2[u2] = np.arange(len(u2)) + base
+                    PV.append(I.backproject(rx[u2].astype(float), ry[u2].astype(float), za[ry[u2], rx[u2]], c2w, fov))
+                    PF.append(rm2[F2])
+                    base += len(u2)
+                    agreed = int(len(u2))
         pieces = np.unique(comp[np.unique(np.concatenate([a[k], b[k], c[k], d[k]]))]) if k.any() else np.zeros(0, int)
         rec[f] = dict(holes=int(n), pixels=int(kept.sum()), off_rim=int((hole & ~within).sum()),
                       cut_blocks=int((q & ~smooth).sum()), pieces=int(len(pieces)),
                       floating_dropped=int((~meets[pieces] & ~open_rim[pieces]).sum()),
-                      open_rim_dropped=int(open_rim[pieces].sum()), other_views_empty=int((~ok).sum()))
+                      open_rim_dropped=int(open_rim[pieces].sum()), other_views_empty=int((~ok).sum()),
+                      two_views_agree=agreed)
     if not PV:
         return np.zeros((0, 3)), np.zeros((0, 3), int), rec
     return np.concatenate(PV), np.concatenate(PF), rec
