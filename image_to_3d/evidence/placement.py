@@ -13,10 +13,13 @@ footprint off one view's outline):
            footprint) — something must stand on those rays, and nothing replaces it
   odd      a structure a 1:3 judgment placed (one end view's height against the other end's and the side's): the cells
            at the odd view's height (from half-way between the two heights to as far past the odd one), inside the
-           structure's width and length and outside every other structure's place, whose footprint in the agreeing end
-           view holds no object pixel at all, are removed — they follow the odd picture only
+           structure's width and length and outside every other structure's place, whose run of cells up and down ends
+           inside that height band (a plate there — a member standing through it, a fin, reaches out of it), are
+           removed — they follow the odd picture only (a pixel test could not tell: the agreeing end picture shows
+           another part, at another depth, on the same pixels)
   lacking  a structure three views or more place (the side among them, not one end's only), of which the first shape
-           holds under half: its cells are added where the footprint holds object pixels (≥ EV_MIN_PX) in every
+           holds under half (once the odd copies are out; per column of its width and length, a cell anywhere in its
+           height range there — or in the next column — holds it): its cells in the columns with none are added where the footprint holds object pixels (≥ EV_MIN_PX) in every
            picture but the odd view's
 EV_PLACE=0: off (the ballots alone, as before).
 """
@@ -128,19 +131,41 @@ def apply(occ, remove, add, views, fov, struct_dir, min_px):
             m = occ & ~reg[i] & ~others & (P[..., 0] >= x0) & (P[..., 0] <= x1) & (P[..., 1] >= lo) & (P[..., 1] <= hi) & \
                 (P[..., 2] >= z0) & (P[..., 2] <= z1)
             ci = np.argwhere(m)
-            c2w = views[fa][0]
-            n_ = box_sum(ii_obj[fa], footprints(ci, c2w, fov, S)) if len(ci) else np.zeros(0)
-            gone = ci[n_ == 0]
+            # a plate, not a member standing through: the cell's run of occupied cells up and down ends inside the
+            # odd height band (11-22, RC seed 885679784: the plate at the wing's height — the rear picture's pixels
+            # there are the main wing's, a part at another depth, so a pixel test kept it; the fin's run reaches below)
+            gone = []
+            for (x_, y_, z_) in ci:
+                col = occ[x_, :, z_]
+                a_, b_ = y_, y_
+                while a_ > 0 and col[a_ - 1]:
+                    a_ -= 1
+                while b_ < G - 1 and col[b_ + 1]:
+                    b_ += 1
+                if (a_ + 0.5) / G - 0.5 >= lo and (b_ + 0.5) / G - 0.5 <= hi:
+                    gone.append((x_, y_, z_))
+            gone = np.array(gone, int).reshape(-1, 3)
             odd_out[tuple(gone.T)] = True
             rec['odd'].append(dict(structure=i, odd_view=o, agreeing=ag, heights=[round(lo, 4), round(hi, 4)],
                                    candidates=int(len(ci)), removed=int(len(gone))))
         # lacking: a structure three views place, the first shape holds under half of
         if s.get('kind') in ('band', 'line', 'vplate') and not s.get('only') and 'side' in s.get('seen', []) \
                 and len(set(s.get('seen', [])) | set(s.get('heights', {}))) >= 3 and reg[i].any():
-            held = float(ndimage.binary_dilation(occ, structure=np.ones((3, 3, 3), bool))[reg[i]].mean())
+            # held: after the odd copies are out, a cell beside it in width or length (not in height — a plate one cell
+            # above the place is not the part at its place: the RC's counted 0.53)
+            # — counted per column of its width and length: a column holds the part when the first shape has a cell
+            # anywhere in the part's height range there (a wing one or two layers thick in a three-layer box is held)
+            ys = np.nonzero(reg[i].any((0, 2)))[0]
+            foot = reg[i].any(1)
+            has = (occ & ~remove & ~odd_out)[:, ys.min():ys.max() + 1, :].any(1)
+            held = float(ndimage.binary_dilation(has, structure=np.ones((3, 3), bool))[foot].mean())
             if held >= 0.5:
                 continue
-            ci = np.argwhere(reg[i] & ~occ)
+            ci = np.argwhere(reg[i] & ~(occ & ~odd_out) & ~has[:, None, :])
+            if s.get('kind') in ('band', 'line'):
+                # a plate: only the layers its height and thickness cross, not the box's margin around it
+                cy = (ci[:, 1] + 0.5) / G - 0.5
+                ci = ci[np.abs(cy - float(s['y'])) <= float(s.get('thick', 0)) / 2 + 0.5 / G]
             ok = np.ones(len(ci), bool)
             for f, (c2w, _, _, _) in views.items():
                 if o and FILES.get(o) == f:
@@ -150,7 +175,7 @@ def apply(occ, remove, add, views, fov, struct_dir, min_px):
             rec['lacking'].append(dict(structure=i, held=round(held, 3), candidates=int(len(ci)), added=int(ok.sum()),
                                        odd_view_skipped=o))
     remove = remove | odd_out
-    add = (add | lack_in) & ~occ
+    add = (add | lack_in) & ~(occ & ~remove)
     rec['odd_removed'] = int(odd_out.sum())
     rec['lacking_added'] = int(lack_in.sum())
     return remove, add, rec
