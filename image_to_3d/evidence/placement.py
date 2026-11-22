@@ -9,8 +9,10 @@ Three rules, every one read in the pictures themselves (a 32³ cell's footprint 
 its centre is not enough: 3–18 % of the first shapes' cells, wing tips among them, have a centre or a whole widened
 footprint off one view's outline):
   keep     a cell the ballots would remove stays when it lies in a placed structure's place (one cell around), or
-           when taking it out leaves the object's pixels of a view with no cell left in front of them (≥ EV_MIN_PX of its
-           footprint) — something must stand on those rays, and nothing replaces it
+           when taking it out leaves the object's pixels of a view with no cell left on their rays (≥ EV_MIN_PX pixels
+           whose first-shape surface lies in it, the ray followed behind) — something must stand there, and nothing
+           replaces it; or when its group of cells to remove has the shape's cells on both sides along two axes or
+           more (inside a surface or a body: a hole — only a piece the shape touches from one side goes)
   odd      a structure a 1:3 judgment placed (one end view's height against the other end's and the side's): the cells
            at the odd view's height (from half-way between the two heights to as far past the odd one), inside the
            structure's width and length and outside every other structure's place, whose run of cells up and down ends
@@ -57,17 +59,6 @@ def box_sum(ii, fp):
     return ii[v1, u1] - ii[v0, u1] - ii[v1, u0] + ii[v0, u0]
 
 
-def coverage(idx, c2w, fov, S):
-    """how many cells' footprints cover each pixel"""
-    u0, u1, v0, v1 = footprints(idx, c2w, fov, S)
-    d = np.zeros((S + 1, S + 1), np.int64)
-    np.add.at(d, (v0, u0), 1)
-    np.add.at(d, (v0, u1), -1)
-    np.add.at(d, (v1, u0), -1)
-    np.add.at(d, (v1, u1), 1)
-    return d.cumsum(0).cumsum(1)[:S, :S]
-
-
 def centres(G):
     return (np.argwhere(np.ones((G,) * 3, bool)) + 0.5) / G - 0.5
 
@@ -98,18 +89,57 @@ def apply(occ, remove, add, views, fov, struct_dir, min_px):
     # keep (1): a placed structure's cells are not the ballots' to take
     rec['kept_placed'] = int((remove & near).sum())
     remove = remove & ~near
-    # keep (2): no cell left in front of the object's pixels
+    # keep (2): no cell left on the object's pixels — per pixel of a view where the first shape's surface lies in a
+    # cell to be removed and the picture shows the object, the ray is followed behind that surface through the
+    # cells left; none on it → the pixel would be bare. A cell with EV_MIN_PX such pixels in a view stays (11-22 user,
+    # the flying machine's wing: 7 cells of a one-cell membrane removed, the regeneration opened it. The first try
+    # counted cover by each cell's projected box — the neighbours' boxes, wider than the cells, always covered)
     restored = np.zeros_like(remove)
-    ri = np.argwhere(remove)
-    if len(ri):
-        left = np.argwhere((occ & ~remove) | add)
-        for f, (c2w, _, _, pm) in views.items():
-            cov = coverage(left, c2w, fov, S)
-            bare = integral(pm & (cov == 0))
-            n_ = box_sum(bare, footprints(ri, c2w, fov, S))
-            restored[tuple(ri[n_ >= min_px].T)] = True
+    if remove.any():
+        left = (occ & ~remove) | add
+        far = 2.0                                  # units: behind the surface, further than the object reaches
+        for f, (c2w, dep, mv, pm) in views.items():
+            vy, vx = np.nonzero(mv & pm)
+            if not len(vy):
+                continue
+            w = dep[vy, vx]
+            c0 = I.cells(I.backproject(vx, vy, w, c2w, fov))
+            on = remove[tuple(c0.T)]
+            if not on.any():
+                continue
+            vy, vx, w, c0 = vy[on], vx[on], w[on], c0[on]
+            bare = np.ones(len(vy), bool)
+            for k in range(1, int(far * G * 2)):
+                wk = w + k * 0.5 / G
+                ck = I.cells(I.backproject(vx, vy, wk, c2w, fov))
+                bare &= ~left[tuple(ck.T)]
+                if not bare.any():
+                    break
+            n_ = np.zeros((G,) * 3, int)
+            np.add.at(n_, tuple(c0[bare].T), 1)
+            restored |= remove & (n_ >= min_px)
     rec['kept_uncovered'] = int(restored.sum())
     remove = remove & ~restored
+    # keep (3): a hole, not a piece — a group of cells to remove (26-connected) whose remaining neighbours lie on both
+    # sides of it along two axes or more sits inside a surface or a body: taking it out opens a hole (11-22 user, the
+    # flying machine's wing: 7 cells of the lower of its two layers; the upper layer covered every ray, the
+    # regeneration still opened the wing there). A group the shape touches from one side only — a piece standing out,
+    # what the removal is for — goes
+    holes = np.zeros_like(remove)
+    lab, n = ndimage.label(remove, structure=np.ones((3, 3, 3), bool))
+    left = occ & ~remove
+    for q in range(1, n + 1):
+        cq = lab == q
+        nb = np.argwhere(ndimage.binary_dilation(cq, structure=np.ones((3, 3, 3), bool)) & left)
+        if not len(nb):
+            continue
+        ci = np.argwhere(cq)
+        lo_, hi_ = ci.min(0), ci.max(0)
+        sides = int(sum(((nb[:, a] < lo_[a]).any() and (nb[:, a] > hi_[a]).any()) for a in range(3)))
+        if sides >= 2:
+            holes |= cq
+    rec['kept_hole'] = int(holes.sum())
+    remove = remove & ~holes
 
     # odd: the cells that follow the odd end picture only
     P = centres(G).reshape((G,) * 3 + (3,))
