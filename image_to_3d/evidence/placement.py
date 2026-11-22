@@ -22,7 +22,8 @@ footprint off one view's outline):
   lacking  a structure three views or more place (the side among them, not one end's only), of which the first shape
            holds under half (once the odd copies are out; per column of its width and length, a cell anywhere in its
            height range there — or in the next column — holds it): its cells in the columns with none are added where the footprint holds object pixels (≥ EV_MIN_PX) in every
-           picture but the odd view's
+           picture but the odd view's — only a structure whose length position is sure (under 70 % of the object's
+           length, the side not the odd view of its 1:3)
 EV_PLACE=0: off (the ballots alone, as before).
 """
 import json
@@ -72,7 +73,9 @@ def apply(occ, remove, add, views, fov, struct_dir, min_px):
         return remove, add, rec
     from image_to_3d.evidence import integrate as I
     G, S = occ.shape[0], I.S
-    St = json.load(open(sj)).get('structures', [])
+    SJ = json.load(open(sj))
+    St = SJ.get('structures', [])
+    length = float((SJ.get('checks') or {}).get('length_side') or 0)
     z = np.load(sf)
     c32 = np.clip(z['cells64'].astype(int) // 2, 0, G - 1)
     reg = []
@@ -179,8 +182,13 @@ def apply(occ, remove, add, views, fov, struct_dir, min_px):
             rec['odd'].append(dict(structure=i, odd_view=o, agreeing=ag, heights=[round(lo, 4), round(hi, 4)],
                                    candidates=int(len(ci)), removed=int(len(gone))))
         # lacking: a structure three views place, the first shape holds under half of
+        # — only where its length position is sure (11-22 user, the biplane: the lower wing's place along the whole
+        # length, from the side's long belly line, the side the odd view of its 1:3 — 157 cells added nose to tail):
+        # not one running 70 % of the object's length or more, not one whose side reading is the odd one
+        zlen = abs(float(s.get('z0', 0)) - float(s.get('z1', 0)))
+        sure = s.get('odd_view') != 'side' and not (length > 0 and zlen >= 0.7 * length)
         if s.get('kind') in ('band', 'line', 'vplate') and not s.get('only') and 'side' in s.get('seen', []) \
-                and len(set(s.get('seen', [])) | set(s.get('heights', {}))) >= 3 and reg[i].any():
+                and len(set(s.get('seen', [])) | set(s.get('heights', {}))) >= 3 and reg[i].any() and sure:
             # held: after the odd copies are out, a cell beside it in width or length (not in height — a plate one cell
             # above the place is not the part at its place: the RC's counted 0.53)
             # — counted per column of its width and length: a column holds the part when the first shape has a cell
