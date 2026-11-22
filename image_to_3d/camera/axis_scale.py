@@ -30,6 +30,11 @@ from image_to_3d.camera import rig
 
 S = rig.S
 AXIS_TILT = float(os.environ.get('AXIS_TILT', '0.95'))   # a picture axis's cosine to its world axis, at least
+# (11-22 user, the biplane) an axis whose correction is under AXIS_MIN is left as drawn, and a picture with both such
+# axes is not resampled at all: a whole-picture resample at ×0.98–1.03 blurred a biplane's 1–2 px wires and struts, and
+# its first shape at one seed lost its head wing and grew a triangle frame at the tail (AXIS_SCALE=0: clean, as on
+# 11-18). The views that need it are 20 % or more off on an axis (sailplane, RC, flying machine, hang glider)
+AXIS_MIN = float(os.environ.get('AXIS_MIN', '0.05'))
 SPECK = float(os.environ.get('AXIS_SPECK', '0.005'))     # pieces under this share of the biggest left out of the extents
 FILL = 1 / (2 * 3.1192049980163574 * np.tan(np.radians(10)))  # prepare_views' framing: the rig's unit cube, 0.909
 AX = 'xyz'
@@ -136,6 +141,11 @@ def apply(odir, cams):
     vj = json.load(open(vj_p))
     if scales:
         for f, (sx, sy) in scales.items():
+            sx = sx if abs(sx - 1) >= AXIS_MIN else 1.0
+            sy = sy if abs(sy - 1) >= AXIS_MIN else 1.0
+            rec['views'][f]['applied'] = [round(sx, 4), round(sy, 4)]
+            if sx == 1.0 and sy == 1.0:
+                continue                         # (as drawn: no resample)
             _rescale(os.path.join(odir, f), sx, sy)
             _rescale(os.path.join(odir, f[:-4] + '_added.png'), sx, sy)
             for v in vj['views'].values():
@@ -149,7 +159,7 @@ def apply(odir, cams):
                     v['scale'] = round(float(np.sqrt(v['scale_xy'][0] * v['scale_xy'][1])), 5)
                     v['axis_scale'] = [round(sx, 4), round(sy, 4)]
         print('[axis_scale] box (px) ' + ', '.join(f'{k} {v}' for k, v in rec['box_px'].items()) + ' — '
-              + '; '.join(f'{f}: ×{r["scale"][0]} ({r["axes"][0]}) ×{r["scale"][1]} ({r["axes"][1]})'
+              + '; '.join(f'{f}: ×{r["applied"][0]} ({r["axes"][0]}) ×{r["applied"][1]} ({r["axes"][1]})'
                           for f, r in rec['views'].items()), flush=True)
     else:
         print(f'[axis_scale] not applied: {rec.get("abstained")}', flush=True)
