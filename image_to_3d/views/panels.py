@@ -535,12 +535,20 @@ def main(src, out, prev):
         # front and rear of a left–right symmetric object are themselves left–right symmetric, its side is not: a
         # pair alike in look whose two views are both symmetric while the rest are clearly less is front / rear (a
         # biplane's front and rear look alike — wings and struts)
-        sym_pair = min(r['lr'] for r in P_) >= 0.8 and max(r['lr'] for r in rest) < min(r['lr'] for r in P_) - 0.1
+        # (11-24 user: a paraglider's fourth picture, its canopy from below, is symmetric too — every rest clearly less
+        # symmetric was asked) a view clearly less symmetric among the rest — the side — is enough
+        sym_pair = min(r['lr'] for r in P_) >= 0.8 and min(r['lr'] for r in rest) < min(r['lr'] for r in P_) - 0.1
         if lk(*P_) >= SIDE_APP and not sym_pair:
             cand, front, rear = list(P_), min(rest, key=order), None      # the pair is the two sides
         else:
             front, rear = sorted(P_, key=order)                           # the pair is front and rear
-            cand = [max(rest, key=lambda k: nose_abs(k, front, rear))]
+            # (11-24 user: the plan has a nose and a tail too — the nose score alone picked a biplane's plan as its
+            # side) the side shares the elevations' height: of the rest, those nearest front / rear in height (within
+            # ×1.25 of the nearest), and of these the surest nose
+            h_fr = (hgt(front) + hgt(rear)) / 2
+            hr_ = {id(k): abs(np.log(max(hgt(k), 1) / h_fr)) for k in rest}
+            near_h = [k for k in rest if hr_[id(k)] <= min(hr_.values()) + np.log(1.25)]
+            cand = [max(near_h, key=lambda k: nose_abs(k, front, rear))]
     elif len(el) >= 2:
         ks = sorted(el, key=lambda r: -r['lr'])
         front = ks[0] if ks[0]['lr'] - ks[1]['lr'] > 0.03 else min(el, key=order)
@@ -570,6 +578,20 @@ def main(src, out, prev):
     for r in live:
         if r['kind'] is None and r not in cand and r is not front and r is not rear and nose_up(r) and r['lr'] >= 0.6:
             r['kind'] = 'top'                           # (the same for a view left over)
+    # (11-24 user: by what is left, not by a size threshold — an AI sheet draws each view at its own scale) the
+    # left–right symmetric views left over once the front and the side are known: one that shares the elevations'
+    # height (as near the front's as the side's, ×1.25) is the rear when none is yet; the one sharing it least is
+    # the plan when none is yet
+    if front is not None and cand:
+        rest_ = [r for r in live if r['kind'] is None and r not in cand and r is not front and r is not rear and r['lr'] >= 0.6]
+        dev = lambda r: abs(np.log(max(hgt(r), 1) / max(hgt(front), 1)))
+        lim = min(dev(c) for c in cand) + np.log(1.25)
+        elev_ = [r for r in rest_ if dev(r) <= lim]
+        if rear is None and elev_:
+            rear = max(elev_, key=lambda r: r['lr'])
+        plan_ = [r for r in rest_ if r is not rear and r not in elev_]
+        if plan_ and not any(r['kind'] == 'top' for r in regions):
+            max(plan_, key=dev)['kind'] = 'top'
     if front is not None:
         front['kind'] = 'front'
     if rear is not None:

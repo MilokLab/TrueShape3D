@@ -24,7 +24,7 @@ are applied after the vote where one END view alone draws a part at another heig
 place filled when the first shape lacks it (11-23 user, evidence/relation.py).
 
 → <out>/structure.npz (coords32 [, coords64]), fuse.npz, integrate.json, evidence.png
-usage: python -m image_to_3d.evidence.integrate <views dir> <witness dir> <raw.pt> <out dir> [s_fuse.npz]
+usage: python -m image_to_3d.evidence.integrate <views dir> <witness dir> <raw.pt> <out dir> [structure.json]
 """
 import json
 import math
@@ -193,18 +193,6 @@ def main():
                 vr[m] = dict(fit_share=round(float((np.abs(da[ok] - dep[ok]) < tol).mean()), 3))
         rec['views'][f] = vr
         print(f'[integrate] {f}: depth fit share ' + ', '.join(f'{k} {v["fit_share"]}' for k, v in vr.items()), flush=True)
-    # the structure stage's structures (bands, plates, contacts the drawings place): a check, not a vote
-    if sfuse and os.path.exists(sfuse):
-        z = np.load(sfuse)
-        c = np.clip(z['cells64'].astype(int) // 2, 0, G - 1)
-        near = ndimage.binary_dilation(occ, structure=np.ones((3, 3, 3)))
-        lacking = []
-        for pid in np.unique(z['part']):
-            cc = np.unique(c[z['part'] == pid], axis=0)
-            kept = float(near[tuple(cc.T)].mean())
-            if kept < 0.5:
-                lacking.append(dict(structure=int(pid), kept=round(kept, 3), cells=len(cc)))
-        rec['structures'] = dict(lacking=lacking)
     # the decision, once
     remove, add, rec['ballot'] = BR.decide(views, wdir, occ, insil.reshape((G, G, G)), fov, tol)
     # (11-23 user) the relation rule's parts: a part one end view alone draws at another height — its copy there out,
@@ -215,7 +203,7 @@ def main():
     new = (occ | add) & ~remove
     rec.update(first_pass_cells=int(occ.sum()), added=int(add.sum()), removed=int(remove.sum()),
                unknown=rec['ballot']['unknown_cells'], changed=bool(add.any() or remove.any()),
-               rule=dict(add='a view present, none empty, in every outline, touching the shape or 3+ cells',
+               rule=dict(add='2+ views present on their own pictures, none empty, no ballot empty, in every outline, touching the shape or 3+ cells',
                          remove='2+ views empty, no ballot present or agree', min_px=MIN_PX, unseen_weight=W_UNSEEN))
     save = dict(coords32=np.argwhere(new).astype(np.int32))
     if 'structure64' in raw:

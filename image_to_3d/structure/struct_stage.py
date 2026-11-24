@@ -88,9 +88,12 @@ def contacts_side(a):
     return out
 
 
+_DEPTH = {}
+
+
 def depth_at(wdir, view, pts):
     """Median depth of each pixel set under MoGe-2 and VGGT (depth only; None where a witness is missing) — 10-26:
-    VGGT in DA3 mono's place, taken out (the same depth as these two)."""
+    VGGT in DA3 mono's place, taken out (the same depth as these two). Each map read once (11-24)."""
     res = {}
     for w in ('moge2', 'vggt'):
         if not wdir or wdir == '-':
@@ -99,9 +102,11 @@ def depth_at(wdir, view, pts):
             p = os.path.join(wdir, 'single', FILES[view][:-4] + '_geo.npz')
         else:
             p = os.path.join(wdir, f'w_{w}', FILES[view][:-4] + '.npz')
-        if not os.path.exists(p):
+        if p not in _DEPTH:
+            _DEPTH[p] = (np.load(p)['pts'][0][..., 2] if w == 'vggt' else np.load(p)['depth']) if os.path.exists(p) else None
+        d = _DEPTH[p]
+        if d is None:
             continue
-        d = np.load(p)['pts'][0][..., 2] if w == 'vggt' else np.load(p)['depth']
         sc = d.shape[0] / 1024
         res[w] = [float(np.nanmedian(d[np.clip((yy * sc).astype(int), 0, d.shape[0] - 1), np.clip((xx * sc).astype(int), 0, d.shape[1] - 1)]))
                   for yy, xx in pts]
@@ -245,10 +250,14 @@ def main():
     #   stacked parts by the same top-to-bottom order), the width from the end views (theirs)
     # The heights the end views read stay in the record: S-4's 1:3 then marks an end view whose height alone differs
     # (the RC tail seen high from the front, far away) — an end view's height is weak, the side's is strong.
+    # (11-24 user: no view is a condition — 1, 2, 3 or 4 pictures) without a plan the parts along the length are the
+    # side's own (side_parts: its horizontal elements, by their places and sizes in the side — the side's strong axes
+    # are the length and the height); a plan, where drawn, gives them as above
     REL = os.environ.get('ST_REL', '1') == '1'
     used_f = set()
     rel_note = None
-    if REL and 'top' in A and CAMS is not None and FILES['top'] in CAMS:
+    plan_ok = 'top' in A and CAMS is not None and FILES['top'] in CAMS
+    if REL:
         Hobj = E['H_px'] / K
         L_all = z_nose - z_tail
 
@@ -327,7 +336,49 @@ def main():
                 return short[:n] if n > 1 else short[:1]
             return sorted([y for _, y in c], reverse=True)[:n]
 
-        segs = plan_parts()
+        def side_parts():
+            """the side's parts along its length: its horizontal elements (not the belly, not a line running most of
+            the length — the body's), those overlapping in length one part (plates stacked at one length); each
+            (share f0, f1 nose → tail, size class by its length share of the longest part's)"""
+            els = sorted([e for e in side_els if e['kind'] != 'belly' and (e['z0'] - e['z1']) < 0.7 * L_all],
+                         key=lambda e: -e['z0'])
+            out = []
+            for e in els:
+                p = next((p for p in out if min(p['z0'], e['z0']) - max(p['z1'], e['z1']) >= 0.3 * min(p['z0'] - p['z1'], e['z0'] - e['z1'])), None)
+                if p is None:
+                    out.append(dict(z0=float(e['z0']), z1=float(e['z1'])))
+                else:
+                    p['z0'], p['z1'] = max(p['z0'], float(e['z0'])), min(p['z1'], float(e['z1']))
+            if not out:
+                return out
+            top_ = max(p['z0'] - p['z1'] for p in out)
+            for p in out:
+                p['f0'], p['f1'] = (z_nose - p['z0']) / L_all, (z_nose - p['z1']) / L_all
+                p['w'] = (p['z0'] - p['z1']) / top_
+                p['cls'] = 'big' if p['w'] >= 0.6 else 'small'
+            return out
+
+        def near_far(view, groups):
+            """(11-24 user: which end a thing stands at is read in its own view) the order near → far of pixel sets
+            [(yy, xx), …] in one view by its depth witnesses — where every witness there agrees; else None"""
+            if len(groups) < 2:
+                return list(range(len(groups))) if groups else None
+            dep = depth_at(wdir, view, groups)
+            orders = {tuple(np.argsort(v)) for v in dep.values() if all(np.isfinite(v))}
+            return list(orders.pop()) if len(orders) == 1 else None
+
+        def band_pixels(view, idx):
+            F_ = fr if view == 'front' else rr
+            yy_, xx_ = [], []
+            for i in idx:
+                b = F_['bands'][i]['px']
+                ys_, xs_ = np.nonzero(A[view][b['y0']:b['y1'] + 1, b['x0']:b['x1'] + 1])
+                yy_.append(ys_ + b['y0'])
+                xx_.append(xs_ + b['x0'])
+            return np.concatenate(yy_), np.concatenate(xx_)
+
+        segs = plan_parts() if plan_ok else side_parts()
+        src = 'plan' if plan_ok else 'side'
         PF = end_plates(fb, 'front') if fr is not None else []
         PR = end_plates(rb, 'rear') if rr is not None else []
         made = []
@@ -341,11 +392,14 @@ def main():
             if ys is not None:
                 meas['side'] = ys
             xs_ = [abs(v) for p in (f, r) if p is not None for v in (p['x0'], p['x1'])]
-            S.append(dict(kind='band', seen=sorted(set(['top'] + list(meas))), x0=-max(xs_), x1=max(xs_), y=float(np.median(list(meas.values()))),
+            # (11-24 user: the views are not exact projections — an end view's height is its camera's and its
+            # perspective's, never matched against the side's) the height is the side's; the end views' are a record
+            y_ = float(ys) if ys is not None else float(np.median(list(meas.values())))
+            S.append(dict(kind='band', seen=sorted(set((['top'] if src == 'plan' else []) + list(meas))), x0=-max(xs_), x1=max(xs_), y=y_,
                           thick=max(p['thick'] for p in (f, r) if p is not None), z0=sg['z0'], z1=sg['z1'], heights=meas,
-                          depth_from='relation: length from the plan part, height from the side', relation=True,
+                          depth_from=f'relation: length from the {src} part, height from the side', relation=True,
                           front_band=f['idx'] if f else None, rear_band=r['idx'] if r else None,
-                          plan_part=[round(sg['f0'], 3), round(sg['f1'], 3)],
+                          length_part=[src, round(sg['f0'], 3), round(sg['f1'], 3)],
                           **({'only': 'front'} if r is None and rr is not None else {'only': 'rear'} if f is None and fr is not None else {})))
             if f is not None:
                 used_f.update(f['idx'])
@@ -365,15 +419,98 @@ def main():
                 for k in range(n_):
                     part(sg[0], pf[k] if pf else None, pr[k] if pr else None, hs[k] if k < len(hs) else None)
             elif len(sg) >= 2:
-                if len(pf) == 1:
-                    part(sg[0], pf[0], None, (side_heights(sg[0]['z0'], sg[0]['z1'], 1) or [None])[0])
-                if len(pr) == 1:
-                    part(sg[-1], None, pr[0], (side_heights(sg[-1]['z0'], sg[-1]['z1'], 1) or [None])[0])
-        rel_note = dict(plan_parts=[{k: (round(v, 3) if isinstance(v, float) else v) for k, v in s_.items()} for s_ in segs],
+                # (11-24 user) several parts of this class along the length: an end view's plates of the class, near →
+                # far in that view (its depth witnesses), are the parts from that view's own end inward — the front
+                # sees the nose end nearest, the rear the tail end. Witnesses disagreeing: a single plate stands at the
+                # view's own end, several are left unpaired
+                pair_ = {}
+                for view, plates, own in (('front', pf, list(range(len(sg)))), ('rear', pr, list(range(len(sg) - 1, -1, -1)))):
+                    if not plates:
+                        continue
+                    order = near_far(view, [band_pixels(view, p['idx']) for p in plates])
+                    if order is None:
+                        order = [0] if len(plates) == 1 else []
+                    for rank, k_ in enumerate(order[:len(sg)]):
+                        pair_.setdefault(own[rank], {})[view] = plates[k_]
+                for k_, fr_ in sorted(pair_.items()):
+                    part(sg[k_], fr_.get('front'), fr_.get('rear'), (side_heights(sg[k_]['z0'], sg[k_]['z1'], 1) or [None])[0])
+        # (11-24 user: every part the views read is used, not the horizontal plates only) plates an elevation sees
+        # face-on — a rocket's fins, a rudder seen flat: runs of rows where the outline stands out on one side of the
+        # body by more than half again the body's usual half-width (the median over its rows), over 3 % of its height
+        # or more. The view that sees it flat reads its extent out from the body and its rows; the elevation at a
+        # right angle reads where it can be across (its own outline's run at those rows — the plate's thickness is not
+        # read, so its place is kept from the ballot where the reading view shows it, never filled). Both end views
+        # seeing a plate on the same side at overlapping rows: one part
+        def face_plates(view):
+            m_ = A[view]
+            ys_, xs_ = np.nonzero(m_)
+            rows = np.arange(ys_.min(), ys_.max() + 1)
+            L_ = np.full(len(rows), np.nan)
+            R_ = np.full(len(rows), np.nan)
+            for i_, r_ in enumerate(rows):
+                c_ = np.nonzero(m_[r_])[0]
+                if len(c_):
+                    L_[i_], R_[i_] = c_.min(), c_.max()
+            cc_ = float(np.nanmedian((L_ + R_) / 2))
+            med = float(np.nanmedian(np.fmax(cc_ - L_, R_ - cc_)))
+            out = []
+            for sgn, h_ in ((-1, cc_ - L_), (1, R_ - cc_)):
+                lab, n_ = ndimage.label(np.nan_to_num(h_, nan=0.0) > 1.5 * med)
+                for q in range(1, n_ + 1):
+                    r = np.nonzero(lab == q)[0]
+                    if len(r) < 0.03 * len(rows):
+                        continue
+                    out.append(dict(v0=int(rows[r.min()]), v1=int(rows[r.max()]), root=cc_ + sgn * med, tip=cc_ + sgn * float(np.nanmax(h_[r]))))
+            return out
+
+        def run_at(view, v0, v1, key):
+            """an elevation's own outline across at rows v0…v1: (min, max) in units, or None"""
+            c_ = np.nonzero(A[view][max(v0, 0):v1 + 1].any(0))[0]
+            if not len(c_):
+                return None
+            a_ = to_units(view, u=[c_.min(), c_.max()])[key]
+            return float(min(a_)), float(max(a_))
+
+        FPs = []
+        for view in [k for k in ('front', 'rear') if k in A]:
+            for p in face_plates(view):
+                xa = to_units(view, u=[p['root'], p['tip']])['x']
+                ya = to_units(view, v=[p['v1'], p['v0']])['y']
+                q = dict(x0=float(min(xa)), x1=float(max(xa)), y0=float(ya[0]), y1=float(ya[1]), v0=p['v0'], v1=p['v1'], read_by=[view], across='side')
+                m_ = next((e for e in FPs if e['across'] == 'side' and view not in e['read_by'] and np.sign(e['x0'] + e['x1']) == np.sign(q['x0'] + q['x1'])
+                           and min(e['y1'], q['y1']) - max(e['y0'], q['y0']) >= 0.5 * min(e['y1'] - e['y0'], q['y1'] - q['y0'])), None)
+                if m_ is None:
+                    FPs.append(q)
+                else:
+                    m_['read_by'].append(view)
+                    m_['x0'], m_['x1'] = min(m_['x0'], q['x0']), max(m_['x1'], q['x1'])
+                    m_['y0'], m_['y1'] = min(m_['y0'], q['y0']), max(m_['y1'], q['y1'])
+                    m_['v0'], m_['v1'] = min(m_['v0'], q['v0']), max(m_['v1'], q['v1'])
+        for p in face_plates('side'):
+            za = to_units('side', u=[p['root'], p['tip']])['z']
+            ya = to_units('side', v=[p['v1'], p['v0']])['y']
+            FPs.append(dict(z0=float(max(za)), z1=float(min(za)), y0=float(ya[0]), y1=float(ya[1]), v0=p['v0'], v1=p['v1'], read_by=['side'],
+                            across=ends[0]))
+        for e in FPs:
+            if e['across'] == 'side':
+                zr = run_at('side', e['v0'], e['v1'], 'z')
+                if zr is None:
+                    continue
+                e['z0'], e['z1'] = zr[1], zr[0]
+            else:
+                xr = run_at(e['across'], e['v0'], e['v1'], 'x')
+                if xr is None:
+                    continue
+                e['x0'], e['x1'] = xr
+            S.append(dict(kind='fplate', seen=sorted(set(e['read_by'] + [e['across']])), read_by=e['read_by'], x0=e['x0'], x1=e['x1'],
+                          y=(e['y0'] + e['y1']) / 2, thick=e['y1'] - e['y0'], z0=e['z0'], z1=e['z1'], heights={}, relation=True, fill=False,
+                          depth_from=f'relation: a plate {"/".join(e["read_by"])} sees face-on, across by the {e["across"]}\'s outline'))
+            made.append(len(S) - 1)
+        rel_note = dict(length_parts_from=src, length_parts=[{k: (round(v, 3) if isinstance(v, float) else v) for k, v in s_.items()} for s_ in segs],
                         front_plates=[dict(y=round(p['y'], 4), span=round(p['span'], 4), cls=p['cls'], bands=p['idx']) for p in PF],
                         rear_plates=[dict(y=round(p['y'], 4), span=round(p['span'], 4), cls=p['cls'], bands=p['idx']) for p in PR],
                         parts=made)
-    rec['relation'] = rel_note if rel_note is not None else dict(abstained='no plan view or no cameras' if REL else 'ST_REL=0')
+    rec['relation'] = rel_note if rel_note is not None else dict(abstained='ST_REL=0')
     for i, b in enumerate(fb):
         if i in used_f:
             continue
@@ -425,37 +562,9 @@ def main():
                       z0=z0, z1=z1, heights={'rear': c['y'], **({'side': float((el['y0'] + el['y1']) / 2)} if el else {})},
                       depth_from='side element' if el else ('side outline at its height (no side element)' if sr else 'rear end (no side element)'),
                       rear_band=j, only='rear' if fr is not None else None))
-    # the plan, set on the side's length: its orientation (quarter turn and which end is the nose) by the best
-    # correlation of its width profile along the length with the side's height profile (shuttle 0.64, biplane 0.60 —
-    # the other orientations ≤ 0.40), its rows → z by the side's length, its columns → x on the same scale
-    plan = None
-    if 'top' in A:
-        best = None
-        ys0, xs0 = np.nonzero(A['side'])
-        sp = A['side'][ys0.min():ys0.max() + 1, xs0.min():xs0.max() + 1].sum(0).astype(float)      # nose (left) first
-        for k in range(4):
-            t = np.rot90(A['top'], k)
-            yy, xx = np.nonzero(t)
-            t = t[yy.min():yy.max() + 1, xx.min():xx.max() + 1]
-            for flip in (False, True):
-                t2 = t[::-1] if flip else t
-                pp = t2.sum(1).astype(float)
-                a_ = np.interp(np.linspace(0, 1, 200), np.linspace(0, 1, len(pp)), pp)
-                b_ = np.interp(np.linspace(0, 1, 200), np.linspace(0, 1, len(sp)), sp)
-                c_ = float(np.corrcoef(a_, b_)[0, 1])
-                if best is None or c_ > best[0]:
-                    best = (c_, k, flip, t2)
-        c_, k, flip, t2 = best
-        Lp = t2.shape[0]
-        scale = (z_nose - z_tail) / max(Lp - 1, 1)                  # units per plan pixel
-        cols = np.nonzero(t2.any(0))[0]
-        cc = (cols.min() + cols.max()) / 2
-        row_w = np.array([(np.nonzero(r)[0].max() - np.nonzero(r)[0].min()) * scale if r.any() else 0.0 for r in t2])
-        plan = dict(corr=round(c_, 3), quarter_turns=k, flipped=flip, width_units=round(float((cols.max() - cols.min()) * scale), 4))
-        rec['checks']['plan'] = plan
-        rec['checks']['plan_width_over_front_width'] = round(plan['width_units'] / width_f, 3)
-        # (11-23 user) a band's length is no longer looked up in the plan's rows as wide as the band (plan_zrange, from
-        # 10-14): one view's width value matched against another's — the plan's parts come in by the relation rule (S-3a)
+    # (11-24 user: one judgment of the plan's orientation) the plan's turn is the cameras' (cameras.plan_orient: the
+    # side's height along its length against the plan's width, the person's choice where unsure) — read above as
+    # 'turn'; this stage no longer judges it again
     # a structure seen from one end only, linked to a side element that runs most of the length (the belly): it
     # stands at that end, not along the whole element — clipped to the end quarter
     L_ = z_nose - z_tail
@@ -528,21 +637,50 @@ def main():
         za = float(to_units('side', u=v_['x'])['z'])
         ya = to_units('side', v=[v_['y1'], v_['y0']])['y']
         sv.append(dict(z=za, y0=float(ya[0]), y1=float(ya[1]), kind=v_['kind']))
+    # (11-24 user: which end is read in the view itself, no heights matched across views) an end view's vertical plates
+    # in groups (a mirror pair at one length is one group), near → far by that view's depth witnesses, are the side's
+    # vertical plates in groups along the length from that view's own end: the length and the height the side's, the
+    # place across the end view's. Witnesses disagreeing: one group stands at the view's own end, more are left
+    sgrp = []
+    for s_ in sorted([s_ for s_ in sv if s_['kind'] == 'plate'], key=lambda s_: -s_['z']):
+        if sgrp and abs(sgrp[-1][-1]['z'] - s_['z']) < 0.03:
+            sgrp[-1].append(s_)
+        else:
+            sgrp.append([s_])
     for view, F_ in (('front', fr), ('rear', rr)):
         if F_ is None:
             continue
-        for v_ in F_['verticals']:
-            if v_['kind'] != 'plate' or abs(v_['w']) < 0.03:
-                continue
-            x = float(to_units(view, u=v_['px']['x'])['x'])
-            ya = to_units(view, v=[v_['px']['y1'], v_['px']['y0']])['y']
-            cand = [s_ for s_ in sv if s_['kind'] == 'plate' and min(s_['y1'], ya[1]) - max(s_['y0'], ya[0]) > 0.5 * (ya[1] - ya[0])]
-            zc = (max(cand, key=lambda s_: s_['z'])['z'] if view == 'front' else min(cand, key=lambda s_: s_['z'])['z']) if cand else (z_nose if view == 'front' else z_tail)
-            if any(s_['kind'] == 'vplate' and abs(s_['x0'] - x) < 0.04 and abs(s_['z0'] - zc) < 0.05 for s_ in S):
-                continue
-            S.append(dict(kind='vplate', seen=[view] + (['side'] if cand else []), x0=x, x1=x, y=float((ya[0] + ya[1]) / 2), y_lo=float(ya[0]),
-                          y_hi=float(ya[1]), thick=float(ya[1] - ya[0]), z0=zc + 0.04, z1=zc - 0.04, heights={view: float((ya[0] + ya[1]) / 2)},
-                          depth_from='side vertical' if cand else f'{view} end (no side vertical)'))
+        vs = [v_ for v_ in F_['verticals'] if v_['kind'] == 'plate' and abs(v_['w']) >= 0.03]
+        groups = []
+        for v_ in sorted(vs, key=lambda v_: abs(v_['w'])):
+            if groups and abs(abs(groups[-1][-1]['w']) - abs(v_['w'])) < 0.03 and np.sign(groups[-1][-1]['w']) != np.sign(v_['w']):
+                groups[-1].append(v_)
+            else:
+                groups.append([v_])
+        if not groups:
+            continue
+        pix = [(np.concatenate([np.arange(v_['px']['y0'], v_['px']['y1'] + 1)] * 3),
+                np.concatenate([np.full(v_['px']['y1'] - v_['px']['y0'] + 1, int(v_['px']['x']) + d) for d in (-1, 0, 1)])) for v_ in [g[0] for g in groups]]
+        order = near_far(view, pix) if len(groups) > 1 else [0]
+        if order is None:
+            order = []
+        sides = sgrp if view == 'front' else sgrp[::-1]
+        for rank, gi in enumerate(order):
+            sg_ = sides[rank] if rank < len(sides) else None
+            for v_ in groups[gi]:
+                x = float(to_units(view, u=v_['px']['x'])['x'])
+                ya = to_units(view, v=[v_['px']['y1'], v_['px']['y0']])['y']
+                if sg_:
+                    zc = float(np.mean([s_['z'] for s_ in sg_]))
+                    ylo, yhi = min(s_['y0'] for s_ in sg_), max(s_['y1'] for s_ in sg_)
+                else:
+                    zc, ylo, yhi = (z_nose if view == 'front' else z_tail), float(ya[0]), float(ya[1])
+                if any(s_['kind'] == 'vplate' and abs(s_['x0'] - x) < 0.04 and abs(s_['z0'] - (zc + 0.04)) < 0.05 for s_ in S):
+                    continue
+                S.append(dict(kind='vplate', seen=[view] + (['side'] if sg_ else []), x0=x, x1=x, y=(ylo + yhi) / 2, y_lo=ylo,
+                              y_hi=yhi, thick=yhi - ylo, z0=zc + 0.04, z1=zc - 0.04, heights={view: float((ya[0] + ya[1]) / 2)},
+                              relation=bool(sg_), fill=False,
+                              depth_from='side vertical, by the view\'s near → far' if sg_ else f'{view} end (no side vertical)'))
     # (STRUCT_CAM) the end views' readings taken on the plane at each structure's length: height and width
     if CAMS is not None:
         for s_ in S:
@@ -558,6 +696,8 @@ def main():
                 s_['y'] = h['front']
             else:
                 s_['x0'], s_['x1'] = sorted([end_true(v_, app[v_], zg(v_), s_['x0'])[1], end_true(v_, app[v_], zg(v_), s_['x1'])[1]])
+                if s_.get('relation'):
+                    continue                             # (11-24: its height the side's; the end views' a record)
                 if s_['kind'] == 'vplate':
                     s_['y_lo'] = end_true(v_, s_['y_lo'], zg(v_))[0]
                     s_['y_hi'] = end_true(v_, s_['y_hi'], zg(v_))[0]
@@ -567,7 +707,10 @@ def main():
     for s_ in S:
         h = s_.get('heights', {})
         s_['odd_view'] = None
-        if len(h) >= 3:
+        # (11-24 user: the views are not exact projections — each view's camera looks from its own angle, a tail drawn
+        # above the body in one view and below it in another) the relation rule's parts compare no heights across
+        # views: no odd view is told by numbers. The other structures keep the 1:3 record
+        if len(h) >= 3 and not s_.get('relation'):
             med = float(np.median(list(h.values())))
             far = max(h, key=lambda k: abs(h[k] - med))
             others = [v for k, v in h.items() if k != far]
@@ -589,21 +732,9 @@ def main():
     wf, wr = -(cfront - centre[0]), -(crear - centre[0])
     b_ = (wf - wr) / (lf - lr) if lf != lr else 0.0
     rec['body_line'] = dict(part=None, a=round(float(wf - b_ * lf), 5), b=round(float(b_), 5), source='structure stage')
-    # S-5 FUSE_PARTS weights: the structures' places on 64³, per view 1 or ST_DOWN where that view is the odd one
-    views_all = [FILES[k] for k in ('front', 'side', 'rear', 'top') if k in A]
-    cells, part, seen = [], [], []
-    for pi, s_ in enumerate(S):
-        lo = np.array([min(s_['x0'], s_['x1']) - 0.01, s_['y'] - max(s_['thick'] / 2, 0.015), min(s_['z0'], s_['z1']) - 0.01])
-        hi = np.array([max(s_['x0'], s_['x1']) + 0.01, s_['y'] + max(s_['thick'] / 2, 0.015), max(s_['z0'], s_['z1']) + 0.01])
-        i0 = np.clip(np.floor((lo + 0.5) * 64).astype(int), 0, 63)
-        i1 = np.clip(np.ceil((hi + 0.5) * 64).astype(int), 0, 63)
-        g = np.stack(np.meshgrid(*[np.arange(i0[d], i1[d] + 1) for d in range(3)], indexing='ij'), -1).reshape(-1, 3)
-        cells.append(g)
-        part.append(np.full(len(g), pi))
-        seen.append([ST_DOWN if s_['odd_view'] and FILES.get(s_['odd_view']) == f else 1.0 for f in views_all])
-    if cells:
-        np.savez_compressed(os.path.join(out, 's_fuse.npz'), cells64=np.concatenate(cells).astype(np.int16), part=np.concatenate(part).astype(np.int16),
-                            seen=np.array(seen, np.float32), files=np.array(views_all), names=np.array([f'S{i:02d}_{s_["kind"]}' for i, s_ in enumerate(S)]))
+    # (11-24 user: no duplicate work) the S-5 per-view weights file (s_fuse.npz) is no longer written: no generation
+    # read it since 10-27, and the integration's record of 'lacking' structures it fed was the relation rule's own
+    # fill test again
     rec['turned_down'] = [dict(structure=f'S{i:02d}', view=s_['odd_view'], heights=s_['heights'], weight=ST_DOWN) for i, s_ in enumerate(S) if s_['odd_view']]
     json.dump(rec, open(os.path.join(out, 'structure.json'), 'w'), indent=1, ensure_ascii=False, default=float)
     draw(A, fr, rr, sd, sc_side, S, rec, os.path.join(out, 'struct.png'), os.path.basename(os.path.dirname(os.path.abspath(vdir))))

@@ -1,20 +1,19 @@
-"""The relation rule's parts applied at the integration's one decision (11-23 user). The structure stage (S-3a) reads a
-part from each view's strong information and the parts' relations inside each view: how many (every view), where along
-the length (the plan), how high (the side), how wide (the end views). Where an END view's height of that part alone
-differs from the others (1:3 — an end view's height is its weak reading: it cannot tell where along the length the
-part is, and a far part is drawn higher or lower), the first shape often holds the part twice: once where the strong
-views put it, once where that end view drew it (the RC glider's tail, one plate in every view, generated twice). Here,
-for such a part only:
+"""The relation rule's parts applied at the integration's one decision (11-23 user; 11-24 user: every part, every
+view). The structure stage (S-3a) reads each part from each view's strong information and the parts' relations inside
+each view: how many (every view), where along the length (the plan, or the side without one), how high (the side), how
+wide (the end views); and the plates an elevation sees face-on (a rocket's fins), out from the body and their rows by
+that view, across by the elevation at a right angle. A part read by two views or more is the drawings' own; here, for
+every such part alike:
 
-  remove  the first shape's cells at the odd end view's height (from half-way between the two heights to as far past
-          the odd one), inside the part's width and length and outside every other part's place, whose run of cells
-          up and down ends inside that band — a plate copy, not a member standing through (a fin runs on below)
-  add     the part's own place, when the first shape (once the copy is out) holds under half of its columns: the layers
-          its height and thickness cross, in columns where the first shape has nothing at that height, on every
-          view's object — each view but the odd one shows object pixels (≥ min_px) where the cell falls
+  keep    the first shape's cells in the part's place (one cell around) that the ballot would remove stay, where every
+          view reading the part shows object pixels (≥ min_px) in the cell's footprint — the drawings place it there
+          (a rocket's fin: two witnesses' depths seen through a clear bottle took a whole fin out, 11-24)
+  copy    the band parts at one length are as many stacked plates as the views read there: thin horizontal layers
+          of the first shape there beyond that count are copies — each part keeps the layer nearest its height (the
+          side's), the others go (no heights matched across views: each view's camera looks from its own angle)
+  fill    a band part the first shape holds under half of: its layers, where every view shows object pixels
 
-Nothing else: a part whose odd view is the side (the strong one for height) is a record only, and no cell is kept from
-the ballot here (11-22's 'keep' rules, evidence/placement.py, are gone with it). REL_APPLY=0: off.
+REL_APPLY=0: off.
 """
 import json
 import os
@@ -48,62 +47,111 @@ def apply(occ, remove, add, views, fov, struct_dir, min_px, insil):
     St = json.load(open(sj)).get('structures', [])
     P = ((np.argwhere(np.ones((G,) * 3, bool)) + 0.5) / G - 0.5).reshape((G,) * 3 + (3,))
     cell = 1.0 / G
-    plates = [s for s in St if s.get('kind') in ('band', 'line')]
+    plates = [s for s in St if s.get('kind') in ('band', 'line', 'fplate')]
+    parts = [s for s in St if s.get('relation') and len(s.get('seen', [])) >= 2]
+    ii = {f: np.pad(v[3].astype(np.int64), ((1, 0), (1, 0))).cumsum(0).cumsum(1) for f, v in views.items()}
+
+    def shown(ci, files):
+        """each cell's footprint holds object pixels (≥ min_px) in every one of these views' pictures"""
+        ok = np.ones(len(ci), bool)
+        for f in files:
+            if f not in views or not len(ci):
+                continue
+            uv = np.stack([I.project_cells(ci + c, views[f][0], fov) for c in CORNERS], 1)
+            u0 = np.clip(np.floor(uv[..., 0].min(1)).astype(int), 0, S)
+            u1 = np.clip(np.ceil(uv[..., 0].max(1)).astype(int), 0, S)
+            v0 = np.clip(np.floor(uv[..., 1].min(1)).astype(int), 0, S)
+            v1 = np.clip(np.ceil(uv[..., 1].max(1)).astype(int), 0, S)
+            A = ii[f]
+            ok &= (A[v1, u1] - A[v0, u1] - A[v1, u0] + A[v0, u0]) >= min_px
+        return ok
+
+    # keep
+    keep = np.zeros_like(remove)
+    for s in parts:
+        own = ndimage.binary_dilation(_box(s, G, P, cell), structure=np.ones((3, 3, 3), bool))
+        ci = np.argwhere(own & occ & remove)
+        rb = s.get('read_by') or [k for k in s.get('heights', {})]
+        files = [FILES[k] for k in rb if FILES.get(k) in views]
+        if not files:
+            continue                                     # (no picture that reads it is in the decision: nothing kept)
+        ok = shown(ci, files)
+        keep[tuple(ci[ok].T)] = True
+    n_keep = int(keep.sum())
+    remove = remove & ~keep
     out = np.zeros_like(remove)
     put = np.zeros_like(add)
-    ii = {f: np.pad(v[3].astype(np.int64), ((1, 0), (1, 0))).cumsum(0).cumsum(1) for f, v in views.items()}
-    for s in St:
-        o = s.get('odd_view')
-        if not s.get('relation') or o not in ENDS or o not in s.get('heights', {}):
+    # copy (11-24 user: by count, not by heights matched across views) the band parts at one length are as many
+    # stacked plates as the views read there; the first shape's thin horizontal layers there (runs of one or two
+    # cells up and down, spread over 30 % or more of the parts' columns — a plate, not a body's wall) beyond that
+    # count are copies: each part keeps the layer nearest its height (the side's), the others go, outside what is
+    # kept and outside every other part's place
+    bands_ = [t for t in parts if t.get('kind') == 'band']
+    groups = {}
+    for t in bands_:
+        groups.setdefault((round(min(t['z0'], t['z1']), 3), round(max(t['z0'], t['z1']), 3)), []).append(t)
+    xs_, zs_ = P[:, 0, :, 0], P[:, 0, :, 2]
+    for (z0, z1), grp in groups.items():
+        x0 = min(min(t['x0'], t['x1']) for t in grp)
+        x1 = max(max(t['x0'], t['x1']) for t in grp)
+        colm = (xs_ >= x0) & (xs_ <= x1) & (zs_ >= z0) & (zs_ <= z1)
+        if colm.sum() < 3:
             continue
-        y, yo = float(s['y']), float(s['heights'][o])
-        lo, hi = sorted([(y + yo) / 2, yo + (yo - y) / 2])
-        others = np.zeros_like(occ)
-        for t in plates:
-            if t is not s:
-                others |= _box(t, G, P, cell)
-        x0, x1 = sorted([s['x0'], s['x1']])
-        z0, z1 = sorted([s['z0'], s['z1']])
-        m = occ & ~others & (P[..., 0] >= x0) & (P[..., 0] <= x1) & (P[..., 2] >= z0) & (P[..., 2] <= z1) & \
-            (P[..., 1] >= lo) & (P[..., 1] <= hi)
-        gone = []
-        for (a, b, c) in np.argwhere(m):
+        thin = np.zeros_like(occ)
+        for (a, c) in np.argwhere(colm):
             col = occ[a, :, c]
-            b0 = b1 = b
-            while b0 > 0 and col[b0 - 1]:
-                b0 -= 1
-            while b1 < G - 1 and col[b1 + 1]:
-                b1 += 1
-            if (b0 + 0.5) / G - 0.5 >= lo and (b1 + 0.5) / G - 0.5 <= hi:
-                gone.append((a, b, c))
-        gone = np.array(gone, int).reshape(-1, 3)
-        out[tuple(gone.T)] = True
-        # the part's own place: held per column of its width and length (a cell within one cell of its height range)
-        own = _box(s, G, P, cell)
-        foot = own.any(1)
-        have = (occ & ~out & ~remove)
-        ys = np.nonzero(own.any((0, 2)))[0]
-        held_cols = have[:, max(ys.min() - 1, 0):ys.max() + 2, :].any(1) if len(ys) else np.zeros_like(foot)
-        held = float(ndimage.binary_dilation(held_cols, structure=np.ones((3, 3), bool))[foot].mean()) if foot.any() else 1.0
-        n_add = 0
-        if held < 0.5 and foot.any():
-            ci = np.argwhere(own & ~held_cols[:, None, :] & insil)
-            ok = np.ones(len(ci), bool)
-            for f, (c2w, _, _, _) in views.items():
-                if f == FILES.get(o) or not len(ci):
+            b = 0
+            while b < G:
+                if col[b]:
+                    e = b
+                    while e + 1 < G and col[e + 1]:
+                        e += 1
+                    if e - b + 1 <= 2:
+                        thin[a, b:e + 1, c] = True
+                    b = e + 1
+                else:
+                    b += 1
+        cnt = thin.transpose(0, 2, 1)[colm].sum(0)                # thin cells per height
+        on = cnt >= max(3, 0.3 * int(colm.sum()))
+        lab, n_ = ndimage.label(on)
+        layers = [np.nonzero(lab == q)[0] for q in range(1, n_ + 1)]
+        rec_g = dict(length=[z0, z1], parts=len(grp), layers=[[int(l.min()), int(l.max())] for l in layers], removed=0)
+        if len(layers) > len(grp):
+            mid = [float(l.mean()) for l in layers]
+            kept_l = {int(np.argmin([abs(m - ((float(t['y']) + 0.5) * G - 0.5)) for m in mid])) for t in grp}
+            others = np.zeros_like(occ)
+            for t in plates:
+                if t not in grp:
+                    others |= _box(t, G, P, cell)
+            for li, l in enumerate(layers):
+                if li in kept_l:
                     continue
-                uv = np.stack([I.project_cells(ci + c, c2w, fov) for c in CORNERS], 1)
-                u0 = np.clip(np.floor(uv[..., 0].min(1)).astype(int), 0, S)
-                u1 = np.clip(np.ceil(uv[..., 0].max(1)).astype(int), 0, S)
-                v0 = np.clip(np.floor(uv[..., 1].min(1)).astype(int), 0, S)
-                v1 = np.clip(np.ceil(uv[..., 1].max(1)).astype(int), 0, S)
-                A = ii[f]
-                ok &= (A[v1, u1] - A[v0, u1] - A[v1, u0] + A[v0, u0]) >= min_px
-            put[tuple(ci[ok].T)] = True
-            n_add = int(ok.sum())
-        rec['parts'].append(dict(heights={k: round(float(v), 4) for k, v in s['heights'].items()}, odd_view=o, band=[round(lo, 4), round(hi, 4)],
-                                 copy_cells=int(m.sum()), removed=int(len(gone)), held=round(held, 3), added=n_add))
+                sel = np.zeros_like(occ)
+                sel[:, l.min():l.max() + 1, :] = True
+                m = thin & sel & colm[:, None, :] & ~keep & ~others
+                out |= m
+                rec_g['removed'] += int(m.sum())
+        rec.setdefault('copies', []).append(rec_g)
+    # fill: a band part the first shape (once the copies are out) holds under half of: its layers, where every view
+    # shows object pixels
+    for t in parts:
+        held, n_add = None, 0
+        if t.get('kind') == 'band' and t.get('fill', True):
+            own = _box(t, G, P, cell)
+            foot = own.any(1)
+            have = occ & ~out & ~remove
+            ys = np.nonzero(own.any((0, 2)))[0]
+            held_cols = have[:, max(ys.min() - 1, 0):ys.max() + 2, :].any(1) if len(ys) else np.zeros_like(foot)
+            held = float(ndimage.binary_dilation(held_cols, structure=np.ones((3, 3), bool))[foot].mean()) if foot.any() else 1.0
+            if held < 0.5 and foot.any():
+                ci = np.argwhere(own & ~held_cols[:, None, :] & insil)
+                ok = shown(ci, list(views))
+                put[tuple(ci[ok].T)] = True
+                n_add = int(ok.sum())
+        rec['parts'].append(dict(kind=t.get('kind'), seen=t.get('seen'), y=round(float(t['y']), 4),
+                                 heights={k: round(float(v), 4) for k, v in t.get('heights', {}).items()},
+                                 held=None if held is None else round(held, 3), added=n_add))
     remove = remove | out
     add = (add | put) & ~(occ & ~remove)
-    rec['removed'], rec['added'] = int(out.sum()), int(put.sum())
+    rec['kept_from_ballot'], rec['removed'], rec['added'] = n_keep, int(out.sum()), int(put.sum())
     return remove, add, rec

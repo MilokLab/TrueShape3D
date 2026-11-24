@@ -72,10 +72,7 @@ SWITCHES = {
     # (11-23 user, later) the thin lines a switch again (on by default): the line pieces it adds can be what makes
     # thin-lined objects look untidy (the paraglider's lines) — to see with and without
     'lines': (True, 'arg --lines'),
-    # (11-23 user) test switches, in a box of their own on the page — each the other way of one rule, off by default:
-    # the vote's adding by two views (11-20's rule), every axis rescaled however small its correction (no ±5 % margin,
-    # a40960f). (11-24 user: the picture length's old formula and the closing patch without agreement removed)
-    'vote_two': (False, 'env EV_ADD_TWO=1'), 'axis_all': (False, 'env AXIS_MIN=0'),
+    # (11-24 user) no test switches: the vote's adding by two views and every axis scaled are the one path
     # (11-18 user) the texture has no switch: the texture flow on the finished shape at 1024, the drawings' detail
     # added on it (the palette repaint and the per-region paints gone with the blended projection)
 }
@@ -1015,9 +1012,6 @@ en:{
  
  'sw.facecut':'Face-on cut (stage 5)','sw.facecut_sub':'a plate seen face-on is cut where the drawings show nothing — off: ~30 s less',
  'sw.lines':'Restore thin lines','sw.lines_sub':'wires and struts at their real thickness; a line stands only when both its ends meet the shape',
- 'set.tests':'Test switches (off = the settled rule)',
- 'sw.vote_two':'Vote adding: two views','sw.vote_two_sub':'a cell is added when two views or more say present and no ballot says empty (11-20 rule) — off: one view present, none empty',
- 'sw.axis_all':'Axis scale: every axis','sw.axis_all_sub':'every picture rescaled however small its correction — off: corrections within ±5 % left as drawn',
  
  
  'set.rough':'Material roughness','set.rough_sub':'0 (mirror) – 1 (matte). Empty = the generator\'s value. One value for the whole surface — applies on the next Generate texture',
@@ -1121,9 +1115,6 @@ ko:{
  
  'sw.facecut':'정면 자르기 (5단계)','sw.facecut_sub':'정면으로 보이는 판 중 그림이 비었다고 하는 곳을 자름 — 끄면 약 30초 단축',
  'sw.lines':'가는 선 복원','sw.lines_sub':'와이어·지지대를 실제 굵기로. 양 끝이 형상에 닿는 선만 남김',
- 'set.tests':'시험용 스위치 (끔 = 확정 규칙)',
- 'sw.vote_two':'투표 더하기: 두 시점','sw.vote_two_sub':'두 시점 이상이 있다고 하고 어느 표도 비었다고 하지 않을 때만 칸을 더함(11-20 규칙) — 끄면 한 시점 있다·반대 없음',
- 'sw.axis_all':'축별 배율: 모든 축','sw.axis_all_sub':'보정이 아무리 작아도 그림을 다시 그림 — 끄면 ±5 % 이내 보정은 그대로',
  
  
  'set.rough':'재질 거칠기','set.rough_sub':'0(거울)~1(무광). 비우면 생성기 값. 표면 전체에 한 값 — 바꾼 뒤 텍스처 생성을 다시 누르면 적용',
@@ -1199,7 +1190,7 @@ function buttons(j){$('#go').disabled=j.imported?['queued','running'].includes(j
 const ROLES=['front','side','rear','side_mirror','top','off'];
 // the switches shown in the settings tab (their names and notes: sw.<key>, sw.<key>_sub)
 const SW=['facecut','lines'];
-const SWT=['vote_two','axis_all'];   // (11-23 user: test switches, in a box of their own)   // (11-23 user: the repairs and the alignment always on; the carving gone; the thin lines a switch again)
+// (11-23 user: the repairs and the alignment always on; the carving gone; the thin lines a switch again)
 let J=[],waitTop=new Set(),sel=null,q='low',sw={},views=[],edited=null,shown='',sure=false,topRot=null;
 const od=$('#outdir');
 try{od.value=localStorage.getItem('outdir')||'';sw=JSON.parse(localStorage.getItem('switches')||'{}')}catch(e){}
@@ -1323,12 +1314,6 @@ function drawSettings(d){swDefaults=d;const p=$('#p_settings');p.innerHTML='<h3>
  SW.forEach(k=>{if(!(k in sw))sw[k]=d[k];const l=document.createElement('label');l.className='sw';
   l.innerHTML=`<input type="checkbox" ${sw[k]?'checked':''}><span>${t('sw.'+k)}<small>${t('sw.'+k+'_sub')}</small></span>`;
   l.querySelector('input').onchange=e=>{sw[k]=e.target.checked;try{localStorage.setItem('switches',JSON.stringify(sw))}catch(x){}};p.appendChild(l)});
- const tb=document.createElement('div');tb.style.cssText='border:1px solid #6a5a2a;border-radius:6px;padding:6px 10px;margin:12px 0;background:#1d1a12';
- tb.innerHTML='<h3 style="margin:2px 0 4px;color:#e0b84a">'+t('set.tests')+'</h3>';
- SWT.forEach(k=>{if(!(k in sw))sw[k]=d[k];const l=document.createElement('label');l.className='sw';
-  l.innerHTML=`<input type="checkbox" ${sw[k]?'checked':''}><span>${t('sw.'+k)}<small>${t('sw.'+k+'_sub')}</small></span>`;
-  l.querySelector('input').onchange=e=>{sw[k]=e.target.checked;try{localStorage.setItem('switches',JSON.stringify(sw))}catch(x){}};tb.appendChild(l)});
- p.appendChild(tb);
  const mr=document.createElement('label');mr.className='sw';let mv='';try{mv=localStorage.getItem('mat_rough')||''}catch(x){}
  mr.innerHTML=`<input id="matRough" type="number" min="0" max="1" step="0.05" value="${mv}" style="width:70px"><span>${t('set.rough')}<small>${t('set.rough_sub')}</small></span>`;
  mr.querySelector('input').onchange=e=>{try{localStorage.setItem('mat_rough',e.target.value)}catch(x){}};p.appendChild(mr);

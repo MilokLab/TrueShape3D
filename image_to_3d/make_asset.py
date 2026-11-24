@@ -428,8 +428,6 @@ def main():
     # (11-23 user) the functions this run had on — read back from the logs before, now written down
     rec['switches'] = dict(fix=int(a.fix), facecut=int(a.facecut), align=int(a.align), lines=int(a.lines),
                            **({'ref': a.ref} if getattr(a, 'ref', None) else {}))
-    # (11-23 user) the page's test switches, as the environment gave them
-    rec['switches']['tests'] = dict(vote_two=os.environ.get('EV_ADD_TWO') == '1', axis_all=os.environ.get('AXIS_MIN') == '0')
     if a.imported:
         todo = [s_ for s_ in todo if s_ in IMPORT_STEPS]
         rec['mesh_in'] = 'source.ply'                  # (the box mirror off; solidify's input)
@@ -830,7 +828,7 @@ def main():
             # (its features too: when the ballot changes nothing this shape is kept, and the parts read them)
             gen_raw(VD(), len(real), first, extra={'SS_COORDS': P('s0/skel_coords.npz'), 'TEX': '0', 'SAVE_FEAT': P('s1/feat.npz')},
                     reframed=again)
-        run([PY, *M('integrate'), VD(), WD(), first, P('integrate'), P('s0/s_fuse.npz')], log)
+        run([PY, *M('integrate'), VD(), WD(), first, P('integrate'), P('s0/structure.json')], log)
         rec['integrate'] = {k: v for k, v in json.load(open(P('integrate/integrate.json'))).items() if k != 'views'}
 
     def regen():

@@ -27,6 +27,11 @@ How, for each view the generator was given (every drawn view of a turnaround she
     others, a rear view drawn in perspective, cannot veto alone); with fewer, every other view
     Where the shape lacks it (the generator dropped it) the depths of its two ends are searched instead, on a grid
     across the object, for the placing the other view covers best — two views fix a straight line in 3D
+  1b (11-24 user) one drawn line read as broken pieces is one line: collinear pieces of alike width with a short gap
+    between them joined end to end (join_broken)
+  2b (11-24 user) a plate seen edge-on is drawn as a line too: a piece whose 3D place has the shape's thin surface
+    going on beside it, past its reach, along its middle is that plate's edge, not a line — left as the shape has it
+    (beside_sheet)
   3 one line seen in both views is kept once (ends and direction alike)
   4 the generator's swollen copy taken out of the mesh: faces within reach of the line's axis that sit on something
     thin (a ray inward from the face meets the far side within that reach), not near the line's ends — the ends are
@@ -113,6 +118,7 @@ def pieces(view):
     """The straight line pieces of a view's picture: (x0, y0, x1, y1, width px, rgb) in source pixels — the thin
     ones (under LINE_W), and the wider ones (under MISS_W) where the generated shape does not cover the picture: a
     part the generator dropped (a da Vinci glider's tail boom, 5 px wide, left the tail fan floating)."""
+    view.joined = 0                                     # (no line drawn: nothing joined)
     max_w = LINE_W / view.scale
     skel, width = T.thin_skeleton(view.mask, max_w)
     if getattr(view, 'cover', None) is not None:
@@ -175,7 +181,69 @@ def pieces(view):
         w = float(np.median(width[ys_[i[ok]], xs_[i[ok]]]))
         rgb = np.median(view.rgb[ys_[i[ok]], xs_[i[ok]]].astype(np.float32), 0)
         out.append((x0, y0, x1, y1, w, rgb.tolist()))
+    out, view.joined = join_broken(out, float(os.environ.get('LINE_GAP', 24.0)) / view.scale)
     return out
+
+
+def join_broken(pcs, gap_max):
+    """(11-24 user: the thin lines of a biplane or a paraglider read as broken pieces, not as lines — each piece
+    rebuilt alone left floating stubs and the line was never whole) the pieces of one drawn line joined: collinear
+    (within 4°, both ends of one within 2.5 px of the other's line), widths alike (within ×2.5), and the gap between
+    their near ends no more than gap_max (source px) and no more than half the shorter piece. The joined piece runs
+    from end to end; its width the pieces' length-weighted mean, its colour the longer one's. → (pieces, joins)"""
+    P = [list(p) for p in pcs]
+    n_join, sin4 = 0, np.sin(np.radians(4))
+    merged = True
+    while merged:
+        merged = False
+        P.sort(key=lambda p: -np.hypot(p[2] - p[0], p[3] - p[1]))
+        for i in range(len(P)):
+            a0, a1 = np.array(P[i][:2]), np.array(P[i][2:4])
+            la = float(np.linalg.norm(a1 - a0))
+            u = (a1 - a0) / max(la, 1e-6)
+            for j in range(i + 1, len(P)):
+                b0, b1 = np.array(P[j][:2]), np.array(P[j][2:4])
+                lb = float(np.linalg.norm(b1 - b0))
+                v_ = (b1 - b0) / max(lb, 1e-6)
+                if abs(np.cross(u, v_)) > sin4 or abs(np.cross(u, b0 - a0)) > 2.5 or abs(np.cross(u, b1 - a0)) > 2.5:
+                    continue
+                wa, wb = P[i][4], P[j][4]
+                if max(wa, wb) > 2.5 * max(min(wa, wb), 1e-6):
+                    continue
+                tb = sorted([float(np.dot(b0 - a0, u)), float(np.dot(b1 - a0, u))])
+                gap = max(tb[0] - la, -tb[1])
+                if gap > min(gap_max, 0.5 * min(la, lb)):
+                    continue
+                t0, t1 = min(0.0, tb[0]), max(la, tb[1])
+                q0, q1 = a0 + u * t0, a0 + u * t1
+                P[i] = [float(q0[0]), float(q0[1]), float(q1[0]), float(q1[1]), (wa * la + wb * lb) / max(la + lb, 1e-6), P[i][5]]
+                del P[j]
+                n_join += 1
+                merged = True
+                break
+            if merged:
+                break
+    return [tuple(p) for p in P], n_join
+
+
+def beside_sheet(p0, p1, reach, Vt, thin_v):
+    """(11-24 user: a plate seen edge-on is drawn as a line — its edge was pulled in to a tube and the plate spoiled)
+    True when the shape's thin surface goes on beside the line, 2–4 reaches from its axis, along most of its middle
+    (14 of 20 stretches of the middle 70 %): the line is a plate's edge-on view. Posts or wires crossing it meet a few
+    stretches only."""
+    a = torch.tensor(p0, dtype=torch.float32, device='cuda')
+    ax = torch.tensor(p1, dtype=torch.float32, device='cuda') - a
+    ln = float(ax.norm())
+    if ln < 1e-6:
+        return False
+    u = ax / ln
+    t = (Vt - a) @ u
+    rad = (Vt - a - t[:, None] * u).norm(dim=1)
+    sel = thin_v & (t > 0.15 * ln) & (t < 0.85 * ln) & (rad > 2 * reach) & (rad < 4 * reach)
+    if not bool(sel.any()):
+        return False
+    bins = torch.clamp(((t[sel] / ln - 0.15) / 0.7 * 20).long(), 0, 19)
+    return int(torch.unique(bins).numel()) >= 14
 
 
 def theil_sen(s, t):
@@ -491,26 +559,40 @@ def main():
     bvh = BVH(torch.tensor(V, dtype=torch.float32, device='cuda'), torch.tensor(F, dtype=torch.int32, device='cuda'))
     for A in views:
         A.set_cover(V)
+    # the shape's thin surface (a ray inward meets the far side within 8 voxels): the generator's copies of lines, and
+    # the plates an edge-on view draws as lines (beside_sheet)
+    Vt = torch.tensor(V, dtype=torch.float32, device='cuda')
+    vn = torch.tensor(np.asarray(m.vertex_normals), dtype=torch.float32, device='cuda')
+    vox = 1.0 / 1024
+    _, _, thick = bvh.ray_trace(Vt - vn * 1e-4, -vn)
+    thin_v = torch.isfinite(thick) & (thick < 8.0 * vox)
     lines = []
+    n_joined = n_plate = 0
     for a in range(len(views)):
         A, B = views[a], [views[b] for b in range(len(views)) if b != a]
         segs = pieces(A)
-        got = {'shape': 0, 'search': 0, 'none': 0}
+        n_joined += A.joined
+        got = {'shape': 0, 'search': 0, 'none': 0, 'plate': 0}
         for seg in segs:
             r = place(seg, A, B, bvh)
             if r is None:
                 got['none'] += 1
                 continue
-            got[r[2]] += 1
             # width: source px → 1024 px → generator units (the unit cube spans FILL of the frame at the object)
             # a line drawn 2 px wide or less is at the picture's limit: its real width is under a pixel, not 2 px
             # (a paraglider's 1–2 mm lines would come out 2 cm thick) — a fraction of a pixel then (SUBPX)
             w_px = seg[4] if seg[4] > 2.0 else float(os.environ.get('SUBPX', 0.6))
             w_units = w_px * A.scale / (S * 0.909)
-            lines.append(dict(p0=r[0].tolist(), p1=r[1].tolist(), r=max(w_units / 2, floor_r(mpu)), rgb=seg[5],
+            rr_ = max(w_units / 2, floor_r(mpu))
+            if beside_sheet(r[0], r[1], max(float(os.environ.get('REACH_VOX', 7)) * vox, 3.0 * rr_), Vt, thin_v):
+                got['plate'] += 1
+                continue
+            got[r[2]] += 1
+            lines.append(dict(p0=r[0].tolist(), p1=r[1].tolist(), r=rr_, rgb=seg[5],
                               view=names[a], how=r[2], cover=r[3]))
-        print(f'[lines] {names[a]}: {len(segs)} pieces → placed from the shape {got["shape"]}, '
-              f'by search {got["search"]}, dropped {got["none"]}', flush=True)
+        n_plate += got['plate']
+        print(f'[lines] {names[a]}: {len(segs)} pieces ({A.joined} joins of broken pieces) → placed from the shape '
+              f'{got["shape"]}, by search {got["search"]}, plates seen edge-on {got["plate"]}, dropped {got["none"]}', flush=True)
     # one line seen in both views: kept once
     keep = []
     for L in sorted(lines, key=lambda L: -L['cover']):
@@ -583,13 +665,8 @@ def main():
     # the generator's swollen copies drawn in to the line's real width: vertices near a line's axis, on something thin
     # (a ray inward meets the far side within 8 voxels), pulled toward the axis down to the line's radius — no holes,
     # and the ends (where it is attached) eased out over the last stretch instead of cut
-    Vt = torch.tensor(V, dtype=torch.float32, device='cuda')
-    vn = torch.tensor(np.asarray(m.vertex_normals), dtype=torch.float32, device='cuda')
-    vox = 1.0 / 1024
     moved = torch.zeros(len(V), dtype=torch.bool, device='cuda')
     newV = Vt.clone()
-    _, _, thick = bvh.ray_trace(Vt - vn * 1e-4, -vn)
-    thin_v = torch.isfinite(thick) & (thick < 8.0 * vox)
     for L in lines:
         p0 = torch.tensor(L['p0'], dtype=torch.float32, device='cuda')
         p1 = torch.tensor(L['p1'], dtype=torch.float32, device='cuda')
@@ -645,7 +722,7 @@ def main():
         trimesh.util.concatenate(parts).export(out)
     elif os.path.exists(out):
         os.remove(out)
-    json.dump(dict(lines=lines, seated=seated, thinned_vertices=int(rm.sum()), put_back_from_crossing=n_back, dash_pieces_dropped=dashes, unattached_lines_dropped=n_loose, mpu=mpu), open(os.path.join(run, 'lines.json'), 'w'), indent=0)
+    json.dump(dict(lines=lines, seated=seated, thinned_vertices=int(rm.sum()), put_back_from_crossing=n_back, dash_pieces_dropped=dashes, unattached_lines_dropped=n_loose, broken_pieces_joined=n_joined, plates_seen_edge_on=n_plate, mpu=mpu), open(os.path.join(run, 'lines.json'), 'w'), indent=0)
     rs = [L['r'] * mpu * 1000 for L in lines]
     print(f'[lines] {len(lines)} lines kept (radius {np.min(rs) if rs else 0:.1f}–{np.max(rs) if rs else 0:.1f} mm), '
           f'{int(rm.sum()):,} vertices of the generated copies drawn in to it, {dashes} dash pieces along them dropped → {out}', flush=True)
