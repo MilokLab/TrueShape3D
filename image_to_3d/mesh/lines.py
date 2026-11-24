@@ -658,9 +658,12 @@ def main():
     if att:
         print(f'[lines] {len(att)} floating pieces joined to the body (struts the pictures show): '
               + ', '.join(f'{a["piece_faces"]} faces, gap {a["gap"] * mpu:.2f} m' for a in att), flush=True)
-    if len(att) < len(cand):
-        print(f'[lines] {len(cand) - len(att)} floating pieces without a strut: {sum(not a["held"] for a in cand)} with the gap '
-              f'inside the body\'s outline in every view, {len(gone)} crumbs dropped', flush=True)
+    # (11-24 user: a rocket's fins generated apart from its body, the gap hidden behind the body in every picture) a
+    # floating piece whose gap no view shows — inside the body's outline in every view — is joined as the pictures
+    # have it: moved along its gap until it meets the body (a voxel short), not left floating, no strut
+    join = [a for a in cand if not a['held'] and int(lab[a['piece_v']]) not in gone]
+    if len(att) + len(join) < len(cand):
+        print(f'[lines] {len(cand) - len(att) - len(join)} floating pieces neither strut nor joined, {len(gone)} crumbs dropped', flush=True)
     lines += att
     # the generator's swollen copies drawn in to the line's real width: vertices near a line's axis, on something thin
     # (a ray inward meets the far side within 8 voxels), pulled toward the axis down to the line's radius — no holes,
@@ -694,6 +697,29 @@ def main():
         from image_to_3d.mesh.post_mesh import uncrossed
         Vp, n_back = uncrossed(V, Vp, F, vox)
         rm = np.any(Vp != V, axis=1)                  # (the ones still moved)
+    joined = []
+    if join:
+        src_, dst_ = [], []
+        for a in join:
+            sel = lab == int(lab[a['piece_v']])
+            d_ = np.array(a['p1']) - np.array(a['p0'])
+            g_ = float(np.linalg.norm(d_))
+            if g_ <= vox:
+                continue
+            t_ = d_ * (g_ - vox) / g_
+            src_.append(V[sel].copy())
+            Vp[sel] = Vp[sel] + t_
+            dst_.append(Vp[sel].copy())
+            joined.append(dict(faces=a['piece_faces'], gap=a['gap'], move=[round(float(x), 5) for x in t_]))
+        if joined:
+            # (the bake carries their colour along, as seat_floating's moves)
+            if os.path.exists(seated_path):
+                z_ = np.load(seated_path)
+                src_.insert(0, z_['source'])
+                dst_.insert(0, z_['vertices'])
+            np.savez(seated_path, source=np.concatenate(src_).astype(np.float32), vertices=np.concatenate(dst_).astype(np.float32))
+            print(f'[lines] {len(joined)} floating pieces whose gap no view shows joined to the body: '
+                  + ', '.join(f'{j_["faces"]} faces, gap {j_["gap"] * mpu:.3f} m' for j_ in joined), flush=True)
     if mesh_in == mesh_out:
         os.replace(mesh_in, mesh_in[:-4] + '_gen.ply')
     out_m = trimesh.Trimesh(Vp, F, process=False)
@@ -722,7 +748,7 @@ def main():
         trimesh.util.concatenate(parts).export(out)
     elif os.path.exists(out):
         os.remove(out)
-    json.dump(dict(lines=lines, seated=seated, thinned_vertices=int(rm.sum()), put_back_from_crossing=n_back, dash_pieces_dropped=dashes, unattached_lines_dropped=n_loose, broken_pieces_joined=n_joined, plates_seen_edge_on=n_plate, mpu=mpu), open(os.path.join(run, 'lines.json'), 'w'), indent=0)
+    json.dump(dict(lines=lines, seated=seated, thinned_vertices=int(rm.sum()), put_back_from_crossing=n_back, dash_pieces_dropped=dashes, unattached_lines_dropped=n_loose, broken_pieces_joined=n_joined, plates_seen_edge_on=n_plate, floating_joined=joined, mpu=mpu), open(os.path.join(run, 'lines.json'), 'w'), indent=0)
     rs = [L['r'] * mpu * 1000 for L in lines]
     print(f'[lines] {len(lines)} lines kept (radius {np.min(rs) if rs else 0:.1f}–{np.max(rs) if rs else 0:.1f} mm), '
           f'{int(rm.sum()):,} vertices of the generated copies drawn in to it, {dashes} dash pieces along them dropped → {out}', flush=True)

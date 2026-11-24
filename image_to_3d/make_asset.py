@@ -464,11 +464,16 @@ def main():
     def panels():
         if a.boxes:
             b = json.load(open(a.boxes))
-            json.dump({'views': {k: b[k] for k in ('front', 'side', 'rear', 'side_mirror', 'top') if k in b},
-                       'side_flip': b.get('side_flip', False), 'mirror_flip': b.get('mirror_flip', False), 'by_hand': True,
-                       **({'top_rot': int(b['top_rot'])} if b.get('top_rot') is not None else {}),
-                       **({'files': b['files']} if b.get('files') else {})},
-                      open(P('panels.json'), 'w'), indent=1)
+            # (11-24 user) what the detection found kept beside what the person set — panels.png shows both
+            old = json.load(open(P('panels.json'))) if os.path.exists(P('panels.json')) else {}
+            auto = old.get('auto') or ({'views': old.get('views', {}), 'side_flip': old.get('side_flip')}
+                                       if old and not old.get('by_hand') else None)
+            pj_ = {'views': {k: b[k] for k in ('front', 'side', 'rear', 'side_mirror', 'top') if k in b},
+                   'side_flip': b.get('side_flip', False), 'mirror_flip': b.get('mirror_flip', False), 'by_hand': True,
+                   **({'top_rot': int(b['top_rot'])} if b.get('top_rot') is not None else {}),
+                   **({'files': b['files']} if b.get('files') else {}), **({'auto': auto} if auto else {})}
+            json.dump(pj_, open(P('panels.json'), 'w'), indent=1)
+            run([PY, '-c', f'from image_to_3d.views import panels; panels.draw_choice({a.sheet!r}, {auto!r}, {pj_!r}, {P("panels.png")!r})'], log)
         else:
             run([PY, *M('panels'), a.sheet, P('panels.json'), P('panels.png')], log, env={'DEPTH_CACHE': P('depth_cache')})
 

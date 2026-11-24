@@ -652,5 +652,43 @@ def main(src, out, prev):
     return res
 
 
+def draw_choice(src, auto, final, path):
+    """(11-24 user: the preview showed the detection, not the boxes the run used) the sheet with the views the
+    detection found (thin, '자동') beside the ones set by the person (thick, '확정'); one box where both agree.
+    auto / final: {'views': {kind: [x0, y0, x1, y1]}, 'side_flip': bool} (final may hold 'files': views cut from
+    a picture of their own — not drawn on the sheet)."""
+    pv_ = Image.open(src)
+    if pv_.mode in ('RGBA', 'LA') or (pv_.mode == 'P' and 'transparency' in pv_.info):
+        pv = Image.new('RGB', pv_.size, (0, 0, 0))
+        pv.paste(pv_.convert('RGBA'), mask=pv_.convert('RGBA').getchannel('A'))
+    else:
+        pv = pv_.convert('RGB')
+    d = ImageDraw.Draw(pv)
+    font = label_font(24)
+    col = {'front': (220, 40, 40), 'side': (40, 160, 40), 'rear': (40, 90, 220), 'side_mirror': (120, 120, 120),
+           'top': (200, 140, 20)}
+    names = {'front': '정면', 'side': '측면', 'rear': '후면', 'side_mirror': '측면(거울)', 'top': '평면'}
+    av, fv = (auto or {}).get('views', {}), (final or {}).get('views', {})
+    own = set((final or {}).get('files') or {})
+    for k in [k for k in names if k in av or k in fv]:
+        a, f = av.get(k), (fv.get(k) if k not in own else None)
+        if a is not None and f is not None and list(a) == list(f):
+            d.rectangle(list(f), outline=col[k], width=6)
+            d.text((f[0] + 6, f[1] + 4), f'{names[k]} (자동 = 확정)', fill=col[k], font=font)
+            continue
+        if a is not None:
+            d.rectangle(list(a), outline=col[k], width=2)
+            d.text((a[0] + 6, a[3] - 30), f'자동: {names[k]}', fill=col[k], font=font)
+        if f is not None:
+            d.rectangle(list(f), outline=col[k], width=6)
+            d.text((f[0] + 6, f[1] + 4), f'확정: {names[k]}', fill=col[k], font=font)
+        elif k in own:
+            d.text((10, pv.height - 34 - 30 * len([x for x in own if x < k])), f'확정: {names[k]} — 다른 그림에서', fill=col[k], font=font)
+    fa, ff = (auto or {}).get('side_flip'), (final or {}).get('side_flip')
+    if fa is not None and ff is not None and bool(fa) != bool(ff):
+        d.text((10, 10), f'측면 방향: 자동 {"뒤집음" if fa else "그대로"} → 확정 {"뒤집음" if ff else "그대로"}', fill=(255, 255, 255), font=font)
+    pv.save(path)
+
+
 if __name__ == '__main__':
     main(*sys.argv[1:4])

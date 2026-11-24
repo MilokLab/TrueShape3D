@@ -4,7 +4,11 @@ object_mask(image) → (mask, info):
   alpha      a real transparent background is the best mask there is: used as given when ≥ 2 % of the pixels are
              transparent (specks dropped, tiny holes filled) — except an opaque piece that fills its own box (≥ 98 %):
              a photo pasted on a transparent canvas, not an object's outline (10-21: a collage of three car photos
-             on transparent gaps read as three rectangles, the cars never found) — inside it BiRefNet general decides
+             on transparent gaps read as three rectangles, the cars never found) — inside it BiRefNet general decides.
+             A soft matte is no cutout (11-24 user: a biplane sheet whose alpha held no opaque pixel at all, 32 % of
+             the sheet half-transparent — the mask at alpha ≥ 128 swelled, its struts' gaps filled, and the panel roles
+             and the view cut-outs read that): where most of the pixels the alpha keeps are half-transparent, the
+             sheet over mid-grey goes to BiRefNet general as an opaque sheet does
   birefnet   otherwise BiRefNet general (ZhengPeng7/BiRefNet, MIT, weights MIT — THIRD_PARTY_NOTICES.md) alone, as it
              is: no colour test, no SAM, no shadow or hole rules on top (user's decision 10-18 after three sheets: a
              paraglider on chroma green — its lines kept as object; an owl on a park-bench photo — the owl alone, a
@@ -80,6 +84,13 @@ def object_mask(image):
     """image: PIL (any mode) → (bool mask, info dict)."""
     if image.mode in ('RGBA', 'LA') or (image.mode == 'P' and 'transparency' in image.info):
         al = np.asarray(image.convert('RGBA'))[..., 3]
+        kept = al > 0
+        soft = kept.any() and ((al > 0) & (al < 255)).sum() > 0.5 * kept.sum()
+        if soft:
+            rgb = np.asarray(image.convert('RGBA')).astype(np.float32)
+            w = rgb[..., 3:] / 255.0
+            comp = Image.fromarray((rgb[..., :3] * w + 128.0 * (1 - w)).astype(np.uint8), 'RGB')
+            return bg_model_mask(comp), {'source': 'birefnet-general (soft alpha)'}
         if (al < 128).mean() >= 0.02:
             m = fill_holes(drop_specks(al >= 128))
             lab, n = ndimage.label(m, np.ones((3, 3)))
