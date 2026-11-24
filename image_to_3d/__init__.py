@@ -82,7 +82,7 @@ GROUPS = {
     'blender': ['blender_fix'],
     'output': ['bake', 'texture_color', 'review_render', 'review_stages', 'shape_analysis', 'asset_check', 'import_volume', 'ref_texture',
                'high_low'],
-    'evidence': ['integrate', 'ballot_roles', 'placement'],
+    'evidence': ['integrate', 'ballot_roles', 'relation'],
 }
 GROUP = {m: g for g, ms in GROUPS.items() for m in ms}
 

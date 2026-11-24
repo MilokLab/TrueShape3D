@@ -72,10 +72,9 @@ def see_through_patches(V, F, views_dir, depth_dir):
     rim_min = float(os.environ.get('SOLID_PATCH_RIM', '0.9'))
     # (11-22 user, the biplane: every patch of every view dropped — its head wing a hole in the plan off its rim's
     # depths, its tail fin's cloth cut by the depth jumps of the two fins overlapping in the side) the rules above
-    # judge one view alone. SOLID_PATCH_AGREE (1): a hole pixel they dropped is patched still when another view sees
-    # the same point as a gap too — its picture's object where our shape is not — and no view sees it on its
-    # background: two views and no veto, the rule of every cut and fill (10-28, 11-20). 0: off
-    agree_on = os.environ.get('SOLID_PATCH_AGREE', '1') == '1'
+    # judge one view alone. A hole pixel they dropped is patched still when another view sees the same point as a gap
+    # too — its picture's object where our shape is not — and no view sees it on its background: two views and no
+    # veto, the rule of every cut and fill (10-28, 11-20). (11-24 user: always on — the switch SOLID_PATCH_AGREE gone)
     # (11-03 user: the space plane's tail grew long speckled "wings" behind its trailing edges — the rear view's 3DGS
     # depth there hung the patch out behind the tail, where its rim's depths (the wing, long along that view's rays)
     # did not stop it) a patch is one view's evidence and stands only where the other views do not call the place
@@ -189,7 +188,7 @@ def see_through_patches(V, F, views_dir, depth_dir):
         PF.append(remap[Fv])
         base += len(used)
         agreed = 0
-        if agree_on and len(real) > 1:
+        if len(real) > 1:
             done = np.zeros((S, S), bool)
             done[vv[used], uu[used]] = True
             cy, cx = np.nonzero(hole & ~done & np.isfinite(za))

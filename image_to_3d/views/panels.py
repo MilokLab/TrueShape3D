@@ -603,7 +603,14 @@ def main(src, out, prev):
     json.dump(res, open(out, 'w'), indent=1, ensure_ascii=False)
     if os.environ.get('PANEL_PREVIEW') == '1':
         write_mask_preview(img, regions, os.path.splitext(prev)[0] + '_mask.png')
-    pv = Image.open(src).convert('RGB')
+    # (11-23 user) drawn as a person sees the sheet: its alpha over black — the colours a background tool left under
+    # alpha ≈ 0 were shown as a pastel smear
+    pv_ = Image.open(src)
+    if pv_.mode in ('RGBA', 'LA') or (pv_.mode == 'P' and 'transparency' in pv_.info):
+        pv = Image.new('RGB', pv_.size, (0, 0, 0))
+        pv.paste(pv_.convert('RGBA'), mask=pv_.convert('RGBA').getchannel('A'))
+    else:
+        pv = pv_.convert('RGB')
     d = ImageDraw.Draw(pv)
     font = label_font(26)
     col = {'front': (220, 40, 40), 'side': (40, 160, 40), 'rear': (40, 90, 220), 'side_mirror': (120, 120, 120),

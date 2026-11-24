@@ -16,9 +16,9 @@ Within a view: a model whose ballots split (under 2/3 alike) abstains there; the
 and only with two different models in that majority. Across the views:
   removed  two views or more say empty, none says present or agree — and no ballot of any view, the checker's too,
            calls the cell present or agreeing (the veto; a part was lost before to one view's 'empty')
-  added    the same rule the other way (11-20 user): two views or more say present, none says empty — and no ballot
-           of any view, the checker's too, calls the cell empty — every picture's outline holds the cell, and the added
-           cells touch the shape or come three or more together
+  added    a view says present, none says empty, every picture's outline holds the cell, and the added cells touch the
+           shape or come three or more together (11-23 user: back from 11-20's two views and the empty veto — the rule
+           of 11-16)
   else     unknown — the cell stays as it is (11-13 user: parts were lost before to 'unknown')
 
 How it came to this (11-13 … 11-16, test/1113_c, test/1116_a, test/1116_b; five objects, the user's verdicts on the
@@ -225,20 +225,26 @@ def decide(views, wdir, occ, insil, fov, tol):
     R_ = np.stack([opinion(REM, v, 'rem') for v in views])
     A_ = np.stack([opinion(ADD, v, 'add') for v in views])
     remove = occ & ((R_ == 1).sum(0) >= 2) & ~(R_ == -1).any(0)
-    add = ~occ & ((A_ == 1).sum(0) >= 2) & ~(A_ == -1).any(0) & insil
-    # the veto, both ways (11-20 user: adding and removing on the one rule, as cutting and keeping since 10-28 — a
-    # sailplane's tail was added from one view's 'present'): no ballot of any view — the checker's too — calls a
-    # removed cell present or agreeing, nor an added cell empty
+    add = ~occ & (A_ == 1).any(0) & ~(A_ == -1).any(0) & insil
+    # the veto: no ballot of any view — the checker's too — calls the cell present or agreeing (11-23 user: adding back
+    # on its own rule of 11-16; 11-20 had put it on the removing rule, two views and an empty veto)
     pa = np.zeros((G,) * 3, bool)
-    pe = np.zeros((G,) * 3, bool)
     for v in views:
         for m, a in sorted({(m, a) for _, m, a in slate(REM) + slate(ADD)} | {(CHECKER[0], 'fused')}):
             b = ballot(m, a, v)
             if b is not None:
                 pa |= b[1] | b[2]
-                pe |= b[0]
     remove &= ~pa
-    add &= ~pe
+    # (11-23 user, a test switch on the page: 투표 더하기 두 시점) EV_ADD_TWO=1 — 11-20's adding rule: two views or
+    # more say present and no ballot of any view says empty
+    if os.environ.get('EV_ADD_TWO') == '1':
+        pe = np.zeros((G,) * 3, bool)
+        for v in views:
+            for m, a in sorted({(m, a) for _, m, a in slate(REM) + slate(ADD)} | {(CHECKER[0], 'fused')}):
+                b = ballot(m, a, v)
+                if b is not None:
+                    pe |= b[0]
+        add = ~occ & ((A_ == 1).sum(0) >= 2) & ~(A_ == -1).any(0) & insil & ~pe
     # the touch: added cells touch the shape or come three or more together
     lab, n = ndimage.label(add, structure=np.ones((3, 3, 3)))
     near = ndimage.binary_dilation(occ, structure=np.ones((3, 3, 3)))

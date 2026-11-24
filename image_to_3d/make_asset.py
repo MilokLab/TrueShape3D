@@ -428,6 +428,8 @@ def main():
     # (11-23 user) the functions this run had on — read back from the logs before, now written down
     rec['switches'] = dict(fix=int(a.fix), facecut=int(a.facecut), align=int(a.align), lines=int(a.lines),
                            **({'ref': a.ref} if getattr(a, 'ref', None) else {}))
+    # (11-23 user) the page's test switches, as the environment gave them
+    rec['switches']['tests'] = dict(vote_two=os.environ.get('EV_ADD_TWO') == '1', axis_all=os.environ.get('AXIS_MIN') == '0')
     if a.imported:
         todo = [s_ for s_ in todo if s_ in IMPORT_STEPS]
         rec['mesh_in'] = 'source.ply'                  # (the box mirror off; solidify's input)

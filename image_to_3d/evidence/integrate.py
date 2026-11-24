@@ -10,16 +10,18 @@ front of it (the view saw through), nothing behind it. The ballot itself — who
 and the rule — is evidence/ballot_roles.py (11-16 user: the 3DGS face patches that voted here from 10-26 are gone;
 the witnesses' ballots by role took their place).
 Decision, once (ballot_roles.decide):
-  add      not in the first shape: two views or more say present, and no ballot of any view says empty (11-20 user:
-           the remove rule the other way), on every view's object (a picture's background hides nothing), touching the
-           shape or a piece of 3 cells or more
+  add      not in the first shape: a view says present, none empty, on every view's object (a picture's background
+           hides nothing), touching the shape or a piece of 3 cells or more (11-23 user: back from 11-20's two views)
   remove   in the first shape: two views or more say empty, and no ballot of any view says present or agree
   else     unchanged — unknown stays as it is
 Weights: an added cell outside a view's outline gets EV_UNSEEN_W (0.2) from that view — not seen there, not absence.
 The structure stage's structures (bands, plates, contacts the drawings place) do not vote (10-26: a structure's box is
-too coarse — voting with them swelled the shape); their placement is applied after the vote (11-22 user,
-evidence/placement.py: placed parts kept, a part following the odd picture of a 1:3 judgment out, a structure three
-views place and the first shape lacks in — each checked in the pictures), and those still lacking are recorded.
+too coarse — voting with them swelled the shape); those the first shape largely lacks are recorded as a check.
+(11-23 user: 11-22's placement applied after the vote — evidence/placement.py — taken out: its places were the
+drawings' values matched one against another — a band's length from the plan's width — not each view's own reading)
+The relation rule's parts (structure stage S-3a: each view's strong reading, the parts' relations inside each view)
+are applied after the vote where one END view alone draws a part at another height: its copy there out, the part's own
+place filled when the first shape lacks it (11-23 user, evidence/relation.py).
 
 → <out>/structure.npz (coords32 [, coords64]), fuse.npz, integrate.json, evidence.png
 usage: python -m image_to_3d.evidence.integrate <views dir> <witness dir> <raw.pt> <out dir> [s_fuse.npz]
@@ -205,14 +207,15 @@ def main():
         rec['structures'] = dict(lacking=lacking)
     # the decision, once
     remove, add, rec['ballot'] = BR.decide(views, wdir, occ, insil.reshape((G, G, G)), fov, tol)
-    # (11-22 user) the structure stage's placement applied: placed parts kept, the odd picture's copy out, a lacking
-    # structure in (evidence/placement.py)
-    from image_to_3d.evidence import placement as PL
-    remove, add, rec['placement'] = PL.apply(occ, remove, add, views, fov, os.path.dirname(sfuse) if sfuse else '', MIN_PX)
+    # (11-23 user) the relation rule's parts: a part one end view alone draws at another height — its copy there out,
+    # its own place filled when the first shape lacks it (evidence/relation.py)
+    from image_to_3d.evidence import relation as RL
+    remove, add, rec['relation'] = RL.apply(occ, remove, add, views, fov, os.path.dirname(sfuse) if sfuse else '', MIN_PX,
+                                            insil.reshape((G, G, G)))
     new = (occ | add) & ~remove
     rec.update(first_pass_cells=int(occ.sum()), added=int(add.sum()), removed=int(remove.sum()),
                unknown=rec['ballot']['unknown_cells'], changed=bool(add.any() or remove.any()),
-               rule=dict(add='2+ views present, no ballot empty, in every outline, touching the shape or 3+ cells',
+               rule=dict(add='a view present, none empty, in every outline, touching the shape or 3+ cells',
                          remove='2+ views empty, no ballot present or agree', min_px=MIN_PX, unseen_weight=W_UNSEEN))
     save = dict(coords32=np.argwhere(new).astype(np.int32))
     if 'structure64' in raw:

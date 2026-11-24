@@ -110,6 +110,11 @@ def cut(sheet: Image.Image, box: str):
         crop = crop.transpose({90: Image.Transpose.ROTATE_90, 180: Image.Transpose.ROTATE_180, 270: Image.Transpose.ROTATE_270}[rot])
         m = np.rot90(m, rot // 90)
     a = np.asarray(crop.convert('RGB')).astype(np.float32)
+    # (11-23 user) the picture as a person sees it: off the object nothing — a sheet whose transparent background hides
+    # colours under alpha ≈ 0 (a background tool's colour bleed: the paraglider's 46 % of pixels half-transparent, the
+    # biplane's 32 %) showed them to whatever read the RGB alone; view*_src.png carried them into stage 5–6's drawing
+    # lines (zoom_check.sheet_lines: 12–34 % of its lines off the object)
+    a[~m] = 0
     al = np.asarray(crop.convert('RGBA'))[..., 3] if info.get('source') == 'alpha' else None
     alpha = np.where(m, al if al is not None else 255, 0).astype(np.uint8)
     if not m.any():
