@@ -1086,7 +1086,7 @@ def fit_coherent(vdir, odir, ids=None):
     # picture scaled along its two axes apart so that the views sharing an axis measure it alike (axis_scale.py) —
     # the orientation found here then holds for the shape too, not for the turn alone. AXIS_SCALE=0: off
     axis_rec = None
-    if os.environ.get('AXIS_SCALE', '1') == '1':
+    if os.environ.get('AXIS_SCALE', '0') == '1':      # (11-25 user: the web switch, off by default — was '1' here)
         from image_to_3d.camera import axis_scale
         axis_rec = axis_scale.apply(odir, {views[i]['frame']['file_path']: cams[i] for i in ids})
     recs = {}
