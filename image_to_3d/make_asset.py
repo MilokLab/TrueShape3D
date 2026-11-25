@@ -427,6 +427,11 @@ def main():
     rec['quality'] = a.quality
     # (11-23 user) the functions this run had on — read back from the logs before, now written down
     rec['switches'] = dict(fix=int(a.fix), facecut=int(a.facecut), align=int(a.align), lines=int(a.lines),
+                           # (11-25 user) the four test switches, from the environment (the web page's boxes)
+                           axis_scale=int(os.environ.get('AXIS_SCALE', '0') == '1'),
+                           patch_agree=int(os.environ.get('SOLID_PATCH_AGREE', '0') == '1'),
+                           vote_add_two=int(os.environ.get('EV_VOTE_ADD2', '0') == '1'),
+                           relation_rule=int(os.environ.get('REL_RULE', '0') == '1'),
                            **({'ref': a.ref} if getattr(a, 'ref', None) else {}))
     if a.imported:
         todo = [s_ for s_ in todo if s_ in IMPORT_STEPS]
@@ -582,7 +587,7 @@ def main():
             pr = json.loads(saved['pitch_fit.json'])
             view_pitch.apply(fit, {f_: r_ for f_, r_ in pr.items() if isinstance(r_, dict)},
                              float(os.environ.get('FILL_SCALE', 1)) / float(pr.get('fill_scale', 1)))
-        if os.environ.get('AXIS_SCALE', '1') == '1':
+        if os.environ.get('AXIS_SCALE', '0') == '1':        # (11-25 user: a switch, off by default)
             # (11-21) the views on one set of axes again, on the new pictures (axis_scale.py, as cameras.py did)
             from image_to_3d.camera import axis_scale
             rec['camera_fit']['axis_scale'] = axis_scale.apply(
@@ -695,7 +700,8 @@ def main():
 
     def struct():
         """Stage S: the views' structures matched and laid on the shared axes (struct_stage.py) — before generating."""
-        run([PY, *M('struct_stage'), VD(), P('witness'), P('s0')], log)
+        # (11-25 user) the relation rule a switch (REL_RULE=1, off by default): off runs the structure stage of 11-20
+        run([PY, *M('struct_stage' if os.environ.get('REL_RULE', '0') == '1' else 'struct_stage_1120'), VD(), P('witness'), P('s0')], log)
         rec['structure'] = {k: v for k, v in json.load(open(P('s0/structure.json'))).items() if k in ('checks', 'turned_down', 'notes')}
 
     def parts():
@@ -944,7 +950,7 @@ def main():
         run([PY, *M('repair_merge'), s2_, s3_, VD(), P('s5/candidates.json'), P('s5')], log,
             env={} if a.fix else {'RM_OFF': '1'})
         run([PY, *M('stage6_shape'), P('s5'), VD(), P('s5d')], log,
-            env={'ST_SKIP': 'pair,centre' if a.facecut else 'pair,centre,face-on'})
+            env={'ST_SKIP': 'pair,centre,join' if a.facecut else 'pair,centre,join,face-on'})
         rec['mesh_in'] = 's5d/shape.pt'                  # (11-02: solidify's input; stage 6 comes after the QEM)
 
     def shape():

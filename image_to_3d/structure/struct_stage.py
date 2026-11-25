@@ -707,10 +707,9 @@ def main():
     for s_ in S:
         h = s_.get('heights', {})
         s_['odd_view'] = None
-        # (11-24 user: the views are not exact projections — each view's camera looks from its own angle, a tail drawn
-        # above the body in one view and below it in another) the relation rule's parts compare no heights across
-        # views: no odd view is told by numbers. The other structures keep the 1:3 record
-        if len(h) >= 3 and not s_.get('relation'):
+        # the 1:3 vote (11-24 user: a vote, not a 1:1 matching — kept for every structure): a view is odd where the
+        # other readings agree without it
+        if len(h) >= 3:
             med = float(np.median(list(h.values())))
             far = max(h, key=lambda k: abs(h[k] - med))
             others = [v for k, v in h.items() if k != far]
@@ -720,6 +719,33 @@ def main():
         s_['difference'] = ('one view disagrees (1:3) — turned down here' if s_['odd_view'] else
                             ('structure difference (seen from one end only)' if s_.get('only') else 'consistent'))
     rec['structures'] = [{k: (round(v, 4) if isinstance(v, float) else v) for k, v in s_.items()} for s_ in S]
+    # (11-24 user: one table the tools work from, not tools each judging alone) the part table: every relation part —
+    # what each view read of it (its height, its extent across, its length range, by which view), the 1:3 vote over
+    # its heights, its place, and the tools the integration uses on it: keep (its cells the ballot would take out, where
+    # the views that read it show it), and, where one end view alone read another height, copy (the plate that view's
+    # height made) and fill (its own place, when the first shape lacks it)
+    table = []
+    for i, s_ in enumerate(S):
+        if not s_.get('relation') or len(s_.get('seen', [])) < 2:
+            continue
+        h = s_.get('heights', {})
+        readings = {}
+        for v in s_.get('seen', []):
+            r_ = {}
+            if v in h:
+                r_['height'] = round(float(h[v]), 4)
+            if v in ('front', 'rear') or v in (s_.get('read_by') or []):
+                r_['across'] = [round(float(min(s_['x0'], s_['x1'])), 4), round(float(max(s_['x0'], s_['x1'])), 4)]
+            if v in ('side', 'top'):
+                r_['length'] = [round(float(min(s_['z0'], s_['z1'])), 4), round(float(max(s_['z0'], s_['z1'])), 4)]
+            readings[v] = r_
+        odd = s_.get('odd_view') if s_.get('odd_view') in ('front', 'rear') else None
+        tools = ['keep'] + (['copy', 'fill'] if odd and s_['kind'] in ('band', 'line') else [])
+        table.append(dict(id=f'P{len(table):02d}', structure=f'S{i:02d}', kind=s_['kind'], views=readings,
+                          read_by=s_.get('read_by') or [k for k in h if k != odd],
+                          vote=dict(heights={k: round(float(v), 4) for k, v in h.items()}, odd=odd),
+                          place={k: round(float(s_[k]), 4) for k in ('x0', 'x1', 'y', 'thick', 'z0', 'z1')}, tools=tools))
+    rec['part_table'] = table
     # object frame and body line (stage 3 reads them): the generator's axes (the cameras are no longer turned to fit),
     # centred between the views; the body's centre line from the front's and the rear's centre columns
     cx_ = {k: float(to_units(k, u=F_['px']['cx'])['x']) for k, F_ in (('front', fr), ('rear', rr)) if F_ is not None}

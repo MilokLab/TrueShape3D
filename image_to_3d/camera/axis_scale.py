@@ -14,10 +14,10 @@ stays).
 
 Scaled about the frame centre, as view_pitch's reframing (the pitch's shift scales with it). The picture and its
 _added mask are rewritten; views.json gets placed / offset per axis and scale_xy (lines.py maps the source picture
-with it), its 'axis_scale' the record. Abstains — nothing changed — without a plan view, with fewer than three views,
-or where a camera's picture axis is more than AXIS_TILT off a world axis.
+with it), its 'axis_scale' the record. Abstains — nothing changed — with fewer than two views (11-24 user: no view, the plan neither, a
+condition), or where a camera's picture axis is more than AXIS_TILT off a world axis.
 
-AXIS_SCALE=0 (make_asset / cameras.py env) turns it off.
+AXIS_SCALE=1 (make_asset env, the web page's switch) turns it on — off by default (11-25 user).
 """
 import json
 import os
@@ -30,9 +30,8 @@ from image_to_3d.camera import rig
 
 S = rig.S
 AXIS_TILT = float(os.environ.get('AXIS_TILT', '0.95'))   # a picture axis's cosine to its world axis, at least
-# an axis whose correction is under AXIS_MIN is left as drawn (11-22; 11-24 user: the drawings are no exact projections
-# — a small disagreement is absorbed, not forced to the pixel)
-AXIS_MIN = float(os.environ.get('AXIS_MIN', '0.05'))
+# (11-25 user) every axis scaled to the box: the ±5 % left-as-drawn margin (AXIS_MIN, 11-22) taken out — the
+# resampling it avoided is gone with the pictures drawn once from their source (render_from_source, 11-24)
 SPECK = float(os.environ.get('AXIS_SPECK', '0.005'))     # pieces under this share of the biggest left out of the extents
 FILL = 1 / (2 * 3.1192049980163574 * np.tan(np.radians(10)))  # prepare_views' framing: the rig's unit cube, 0.909
 AX = 'xyz'
@@ -162,8 +161,6 @@ def apply(odir, cams):
     redraw = set()
     if scales:
         for f, (sx, sy) in scales.items():
-            sx = sx if abs(sx - 1) >= AXIS_MIN else 1.0
-            sy = sy if abs(sy - 1) >= AXIS_MIN else 1.0
             rec['views'][f]['applied'] = [round(sx, 4), round(sy, 4)]
             if sx == 1.0 and sy == 1.0:
                 continue                         # (as drawn)

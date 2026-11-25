@@ -72,6 +72,14 @@ SWITCHES = {
     # (11-23 user, later) the thin lines a switch again (on by default): the line pieces it adds can be what makes
     # thin-lined objects look untidy (the paraglider's lines) — to see with and without
     'lines': (True, 'arg --lines'),
+    # (11-25 user) four functions of 11-22…11-24 as switches, off by default — the user runs with them off and on and
+    # judges the shapes: the axis scale (camera/axis_scale.py), the closing patch by two views (mesh/solidify.py), the
+    # vote's adding by two views and the veto (evidence/ballot_roles.py), the relation rule (structure stage relation
+    # parts + part table + evidence/relation.py; off runs the structure stage of 11-20)
+    'axis': (False, 'env AXIS_SCALE=1'),
+    'patch': (False, 'env SOLID_PATCH_AGREE=1'),
+    'vote2': (False, 'env EV_VOTE_ADD2=1'),
+    'rel': (False, 'env REL_RULE=1'),
     # (11-24 user) no test switches: the vote's adding by two views and every axis scaled are the one path
     # (11-18 user) the texture has no switch: the texture flow on the finished shape at 1024, the drawings' detail
     # added on it (the palette repaint and the per-region paints gone with the blended projection)
@@ -1012,6 +1020,10 @@ en:{
  
  'sw.facecut':'Face-on cut (stage 5)','sw.facecut_sub':'a plate seen face-on is cut where the drawings show nothing — off: ~30 s less',
  'sw.lines':'Restore thin lines','sw.lines_sub':'wires and struts at their real thickness; a line stands only when both its ends meet the shape',
+ 'sw.axis':'[Test] Axis scale','sw.axis_sub':'the views redrawn along each axis to one length, width and height (11-22) — off: the pictures as drawn',
+ 'sw.patch':'[Test] Closing patch by two views','sw.patch_sub':'a see-through hole one view\'s rules dropped is patched when another view sees the same gap (11-23) — off: one view\'s rules only',
+ 'sw.vote2':'[Test] Vote adding: two views','sw.vote2_sub':'a cell is added when two views show it present on their own pictures and no ballot says empty (11-24) — off: one view present, none empty (11-16)',
+ 'sw.rel':'[Test] Relation rule','sw.rel_sub':'the structure stage\'s relation parts and part table, keep / copy out / fill at the integration (11-23–24) — off: the structure stage of 11-20, nothing applied',
  
  
  'set.rough':'Material roughness','set.rough_sub':'0 (mirror) – 1 (matte). Empty = the generator\'s value. One value for the whole surface — applies on the next Generate texture',
@@ -1115,6 +1127,10 @@ ko:{
  
  'sw.facecut':'정면 자르기 (5단계)','sw.facecut_sub':'정면으로 보이는 판 중 그림이 비었다고 하는 곳을 자름 — 끄면 약 30초 단축',
  'sw.lines':'가는 선 복원','sw.lines_sub':'와이어·지지대를 실제 굵기로. 양 끝이 형상에 닿는 선만 남김',
+ 'sw.axis':'[시험] 축별 배율','sw.axis_sub':'시점 그림을 축마다 다시 그려 길이·폭·높이를 하나로 맞춤(11-22) — 끄면 그림 그대로',
+ 'sw.patch':'[시험] 닫기 패치 두 시점 동의','sw.patch_sub':'한 시점 규칙이 뺀 구멍 패치를 다른 시점도 같은 틈으로 보면 다시 붙임(11-23) — 끄면 한 시점 규칙만',
+ 'sw.vote2':'[시험] 투표 더하기 두 시점','sw.vote2_sub':'두 시점이 자기 그림 위에서 있다고 하고 비었다는 표가 없을 때만 더함(11-24) — 끄면 한 시점 있다 + 반대 없음(11-16)',
+ 'sw.rel':'[시험] 관계 규칙','sw.rel_sub':'구조 단계 관계 부품·부품표, 통합 단계 지키기·사본 빼기·채우기(11-23~24) — 끄면 11-20 구조 단계, 적용 없음',
  
  
  'set.rough':'재질 거칠기','set.rough_sub':'0(거울)~1(무광). 비우면 생성기 값. 표면 전체에 한 값 — 바꾼 뒤 텍스처 생성을 다시 누르면 적용',
@@ -1189,7 +1205,7 @@ const askTop=j=>!!j.top_ask&&topRot===null;
 function buttons(j){$('#go').disabled=j.imported?['queued','running'].includes(j.status):(!canGo(j)||askNose(j)||askTop(j));$('#tex').disabled=j.imported?['queued','running'].includes(j.status):!canTex(j);}
 const ROLES=['front','side','rear','side_mirror','top','off'];
 // the switches shown in the settings tab (their names and notes: sw.<key>, sw.<key>_sub)
-const SW=['facecut','lines'];
+const SW=['facecut','lines','axis','patch','vote2','rel'];
 // (11-23 user: the repairs and the alignment always on; the carving gone; the thin lines a switch again)
 let J=[],waitTop=new Set(),sel=null,q='low',sw={},views=[],edited=null,shown='',sure=false,topRot=null;
 const od=$('#outdir');

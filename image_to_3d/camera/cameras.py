@@ -493,7 +493,7 @@ def _pair(Fi, Wi, ni, Fj, Wj, nj):
     return (num / den if den > 0 else None), den, per
 
 
-def joint_turns(vdir, views, ids, c2w0, H, base=None, feats=None, rolls=(0.0, 90.0, 180.0, 270.0)):
+def joint_turns(vdir, views, ids, c2w0, H, base=None, feats=None, rolls=(0.0, 90.0, 180.0, 270.0), vary=None):
     """Every combination of the views' quarter turns (the front fixed) scored by the six pairs on the shared 3D bins;
     base: small turns (yaw, pitch, roll about the quarter turn) per view, as fitted (the check after the fit).
     → combinations best first [(turns, joint, weight, coherence, pairs)], the features, what the picture needs"""
@@ -503,7 +503,8 @@ def joint_turns(vdir, views, ids, c2w0, H, base=None, feats=None, rolls=(0.0, 90
         feats = _dino_patches(vdir, views, ids)
     fd, pc, S = feats
     base = base or {i: (0.0, 0.0, 0.0) for i in ids}
-    cand = {i: ((0.0,) if k == 0 else rolls) for k, i in enumerate(ids)}
+    # vary (11-24 user): the views whose quarter turn is judged — the others stay at the rig (one combination each)
+    cand = {i: ((0.0,) if k == 0 or (vary is not None and i not in vary) else rolls) for k, i in enumerate(ids)}
 
     def cam(i, r):
         y, p, d = base[i]
@@ -675,7 +676,7 @@ def _asym(M):
     return np.clip(M - M[::-1], 0, None)
 
 
-def one_vs_three(vdir, views, ids, c2w0, H, base=None, rolls=(0.0, 90.0, 180.0, 270.0)):
+def one_vs_three(vdir, views, ids, c2w0, H, base=None, rolls=(0.0, 90.0, 180.0, 270.0), vary=None):
     """(user, 10-07) Each view at each quarter turn against ONE structure: the one the other views make together (their
     hull — each view in it fixes the axes it sees: the front and rear width and height, the side length and height,
     the plan length and width), not pair by pair. One score per view and turn: how its spreads on the three planes
@@ -691,7 +692,8 @@ def one_vs_three(vdir, views, ids, c2w0, H, base=None, rolls=(0.0, 90.0, 180.0, 
     sig = 0.7 * G / 16                         # the cameras' slack kept at one size (0.044 of the cube) at any grid
     S = 512
     base = base or {i: (0.0, 0.0, 0.0) for i in ids}
-    cand = {i: ((0.0,) if k == 0 else rolls) for k, i in enumerate(ids)}
+    # vary (11-24 user): the views whose quarter turn is judged — the others stay at the rig (one combination each)
+    cand = {i: ((0.0,) if k == 0 or (vary is not None and i not in vary) else rolls) for k, i in enumerate(ids)}
     px = {i: _alpha_px(views, i, R, S) for i in ids}
 
     def cam(i, r):
@@ -745,14 +747,14 @@ def one_vs_three(vdir, views, ids, c2w0, H, base=None, rolls=(0.0, 90.0, 180.0, 
     return res, dict(cam=cam, A=A_, structure=structure, G=G, cand=cand)
 
 
-def choose_1v3(rows, ids, table):
+def choose_1v3(rows, ids, table, judged=None):
     """Each view's turn judged by its own 1:3 score: a combination stands when every view (the front aside) scores best
     at its turn with the others' turns as they are; of those (silhouette coherence leaving out combinations whose hull
     falls apart), the highest mean. A view whose turn wins by less than PLAN_MARGIN is flagged; of near-equal
     combinations the features (DINOv3 joint) then decide."""
     drop = float(os.environ.get('PLAN_COH_DROP', '0.15'))
     tie = float(os.environ.get('PLAN_MARGIN', '0.02'))
-    judged = ids[1:]
+    judged = list(judged) if judged is not None else ids[1:]
     for r in rows:
         t = r['turn_ids']
         margins, axis_m = {}, {}
@@ -842,39 +844,6 @@ def picture_1v3(path, vdir, views, ids, rows, chosen, info, draw):
     img.save(path)
 
 
-PLAN_TIE = float(os.environ.get('PLAN_TIE', '0.1'))     # the plan's turn asked of the person under this margin
-
-
-def _stretch_sums(mask, d, n=200):
-    """An outline's pixels per stretch along the unit picture direction d (u right, v down), from the end d points to."""
-    ys, xs = np.nonzero(mask)
-    if len(ys) < 20:
-        return None
-    s_ = np.stack([xs, ys], 1).astype(np.float64) @ d
-    b = np.clip(((s_.max() - s_) / max(float(np.ptp(s_)), 1e-9) * n).astype(int), 0, n - 1)
-    return np.bincount(b, minlength=n).astype(np.float64)
-
-
-def _nose_way(cam):
-    """The picture direction in which the object's nose (+z in the generator frame) lies from its middle."""
-    from image_to_3d.camera import rig as R_
-    uv, _ = R_.project(cam, R_.gen_to_world(np.array([[0.0, 0.0, 0.0], [0.0, 0.0, 0.3]])))
-    d = uv[1] - uv[0]
-    return d / max(float(np.linalg.norm(d)), 1e-9)
-
-
-def plan_orient(side_mask, side_cam, top_mask, top_cam_at, turns=(0.0, 90.0, 180.0, 270.0)):
-    """(11-24 user: the structure stage's reading of the plan, now the cameras' one) per quarter turn of the plan's
-    camera: the correlation of the plan's width along its length, nose first as that turn puts the nose, with the
-    side's height along its length, nose first. → {turn: correlation}"""
-    sp = _stretch_sums(side_mask, _nose_way(side_cam))
-    out = {}
-    for r in turns:
-        pp = _stretch_sums(top_mask, _nose_way(top_cam_at(r)))
-        out[r] = float(np.corrcoef(pp, sp)[0, 1]) if sp is not None and pp is not None and pp.std() > 0 and sp.std() > 0 else -1.0
-    return out
-
-
 def _role(views, i):
     f = views[i]['frame']['file_path']
     return '톱뷰' if 'top' in f else '후면' if 'azim180' in f else '측면' if ('azim090' in f or 'azim270' in f) else '정면'
@@ -960,11 +929,11 @@ def fit_coherent(vdir, odir, ids=None):
 
     timing = []
 
-    def judge(base=None, feats=None):
+    def judge(base=None, feats=None, vary=None):
         t0 = time.time()
-        rows, feats, draw = joint_turns(vdir, views, ids, c2w0, H, base=base, feats=feats)
+        rows, feats, draw = joint_turns(vdir, views, ids, c2w0, H, base=base, feats=feats, vary=vary)
         t1 = time.time()
-        table, odraw = one_vs_three(vdir, views, ids, c2w0, H, base=base)
+        table, odraw = one_vs_three(vdir, views, ids, c2w0, H, base=base, vary=vary)
         timing.append(dict(features=round(t1 - t0, 1), one_vs_three=round(time.time() - t1, 1)))
         print(f'[cameras] timing: features {t1 - t0:.1f} s, 1:3 {time.time() - t1:.1f} s', flush=True)
         for r in rows:
@@ -1005,38 +974,59 @@ def fit_coherent(vdir, odir, ids=None):
         for i in (ids if CAM_PRELEVEL else []):              # each drawing's own tilt still applies
             ang[i] = (0.0, 0.0, pre[i])
             cams[i] = camera(c2w0[i], *ang[i])
-    if len(ids) > 2:
-        # (11-24 user) one judgment of the plan's turn, the structure's: the 1:3 quarter turns (DINOv3 features and the
-        # 1:3 silhouette spreads, 50–70 s) asked the person on nearly every four-wheeled object, and the structure stage
-        # judged the plan again its own way. The elevations stay at the rig (upright on a sheet; their roles and the
-        # side's direction are the panels'); the plan's quarter turn is the one under which its width along its length
-        # follows the side's height along its length (plan_orient); a margin under PLAN_TIE asks the person (make_asset
-        # --ask-plan) and a turn the person chose is kept (CAM_FIXED). joint_turns / one_vs_three / choose_1v3 stay in
-        # this file, out of the path
+    top_ = [i for i in ids if 'top' in views[i]['frame']['file_path']]
+    if len(ids) > 2 and top_:
+        # (11-24 user) the 1:3 judgment of the plan's quarter turn only: the elevations stay at the rig (upright on a
+        # sheet, their roles and the side's direction the panels'), so 4 combinations are judged, not 64 — the same
+        # judgment, a fraction of its time. (A plan turn read from the side's height against the plan's width was
+        # tried the same day and taken out: a crawler crane's raised boom and wide body sit at different lengths, and
+        # it chose the wrong end as sure.) Its margin under PLAN_MARGIN asks the person (make_asset --ask-plan)
+        rows, feats, plan_draw, one_draw, table = judge(base={i: (0.0, 0.0, pre[i]) for i in ids} if CAM_PRELEVEL else None,
+                                                        vary=set(top_))
+        chosen, info = choose_1v3(rows, ids, table, judged=top_)
+        turn.update(chosen['turn_ids'])
+        # the rig is the base, the 1:3 judgment its correction (user 10-15: both used, one assisting): a view leaves the
+        # rig's quarter turn only where its own 1:3 margin shows the evidence (≥ PLAN_MARGIN); the drawn tilt (prelevel)
+        # is applied always. Owl sheet (front / side / rear): side 0.0068, rear 0.0047 — the other views are front and
+        # rear on one axis, no depth for the side to be judged by — both stay at the rig; biplane: 0.104 / 0.068 / top
+        # 0.054, its top's 180° kept. And none at all when the judgment is unsure (its margins below PLAN_MARGIN, the
+        # features deciding): each view's margin is measured with the others at their judged turns, so one view's margin
+        # over a wrong neighbour vouches for nothing (10-15 owl, framed at 0.75: rear 0.023 with the side at 270°; the
+        # rig-or-fit choice let the turns through at 0.904 against the rig's 0.896 — a monster). CAM_TURN_GATE=0: the
+        # judged turns as they are
+        if os.environ.get('CAM_TURN_GATE', '1') == '1':
+            held = {}
+            for v in top_:
+                m_v = chosen['margins'].get(v)
+                a_v = (chosen.get('axis_margins') or {}).get(v)
+                # a quarter turn whose axis is clear stays even when its half-turn is not (10-26: the ship's plan was
+                # held at the rig — its length laid across — though every judged combination put it at 90° or 270°)
+                if turn[v] in (90.0, 270.0) and a_v is not None and a_v >= info['tie']:
+                    continue
+                if turn[v] != 0.0 and (info['unsure'] or m_v is None or m_v < info['tie']):
+                    held[_role(views, v)] = turn[v]
+                    turn[v] = 0.0
+            if held:
+                print(f'[cameras] quarter turns without evidence held at the rig: {held} (margins below {info["tie"]})', flush=True)
+            info['held_at_rig'] = held
+        # CAM_FIXED (10-27): views whose turn the person chose in the web page (the picture already turned) — kept at
+        # the rig whatever the judgment says
         fixed = [x for x in os.environ.get('CAM_FIXED', '').split(',') if x]
-        top_ = [i for i in ids if 'top' in views[i]['frame']['file_path']]
-        side_ = [i for i in ids if 'azim090' in views[i]['frame']['file_path']]
-        info = dict(tie=PLAN_TIE, how="the side's height along its length against the plan's width along its length")
-        judged = {}
-        if top_ and side_:
-            t_, s_ = top_[0], side_[0]
-            sc = plan_orient(views[s_]['alpha'].cpu().numpy(), (c2w0[s_], views[s_]['fov']),
-                             views[t_]['alpha'].cpu().numpy(), lambda r: (camera(c2w0[t_], 0.0, 0.0, r + pre[t_]), views[t_]['fov']))
-            order_ = sorted(sc, key=lambda r: -sc[r])
-            best_r = order_[0]
-            margin = round(sc[order_[0]] - sc[order_[1]], 4)
-            judged['톱뷰'] = best_r
-            info.update(scores={str(int(r)): round(v, 4) for r, v in sc.items()}, margins={'톱뷰': margin}, unsure=margin < PLAN_TIE)
-            if views[t_]['frame']['file_path'] in fixed:
-                info['fixed_by_person'] = {'톱뷰': best_r}       # (the picture already turned by the person)
-            else:
-                turn[t_] = float(best_r)
-            print(f"[cameras] plan turn (the side's height against the plan's width along the length): {info['scores']} → "
-                  f"{best_r:.0f}°, margin {margin}" + (' (unsure)' if info['unsure'] else '')
-                  + (' — the person\'s turn kept' if 'fixed_by_person' in info else ''), flush=True)
-        else:
-            info['abstained'] = 'no side or no plan view'
-        plan_turn = dict(chosen={_role(views, v): turn[v] for v in ids}, judged=judged, **info)
+        for v in ids[1:]:
+            if views[v]['frame']['file_path'] in fixed:
+                info.setdefault('fixed_by_person', {})[_role(views, v)] = turn[v]
+                turn[v] = 0.0
+        if info.get('fixed_by_person'):
+            print(f'[cameras] turns chosen by the person, kept at the rig (judged: {info["fixed_by_person"]})', flush=True)
+        keep = lambda r: {k: ({_role(views, v): x for v, x in val.items()} if k in ('per_view', 'parts', 'margins', 'axis_margins') else val)
+                          for k, val in r.items() if k != 'turn_ids'}
+        plan_turn = dict(chosen={**chosen['turns'], **{_role(views, v): turn[v] for v in ids}}, judged=chosen['turns'], **{k: v for k, v in keep(chosen).items() if k != 'turns'}, **info,
+                         best=[keep(r) for r in rows[:10]])
+        print(f'[cameras] view turns (1:3): {chosen["turns"]} — mean {chosen["score"]}, per view '
+              f'{ {_role(views, v): x for v, x in chosen["per_view"].items()} }, margins '
+              f'{ {_role(views, v): x for v, x in chosen["margins"].items()} }' + (' (unsure: features decided)' if info['unsure'] else ''), flush=True)
+        for r in rows[:5]:
+            print(f'[cameras]   {r["turns"]}: mean {r["score"]}, stands {r["stands"]}, features {r["joint"]}, coherence {r["coherence"]}', flush=True)
         for i in (ids if CAM_PRELEVEL else ids[1:]):
             ang[i] = (0.0, 0.0, turn[i] + pre[i])
             cams[i] = camera(c2w0[i], *ang[i])
@@ -1059,6 +1049,11 @@ def fit_coherent(vdir, odir, ids=None):
                     ang[i], cams[i] = (0.0, 0.0, turn[i]), alt[i]
                     print(f'[cameras] {f}: its drawn tilt {pre[i]:+.1f}° lowers the views\' coherence '
                           f'({c_without:.4f} → {c_with:.4f}) — not applied', flush=True)
+    elif len(ids) > 2:
+        # (no plan view: no quarter turn to judge — each drawing's own tilt still applies, as with two views)
+        for i in (ids if CAM_PRELEVEL else []):
+            ang[i] = (0.0, 0.0, pre[i])
+            cams[i] = camera(c2w0[i], *ang[i])
     # no small-angle silhouette fit (structure first, user 10-14; the CAM_FIT=1 fit taken out 10-27) — the drawings'
     # disagreements are not absorbed into camera turns (they tilted the side 12° past its own drawn axis and split the generated body); each
     # view keeps its own drawn tilt (prelevel) and its 1:3 quarter turn, the structure stage (struct_stage.py) reads

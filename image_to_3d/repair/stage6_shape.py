@@ -383,6 +383,53 @@ def main():
         if drop.sum() < 30:
             return None
         return without(drop, dict(summary=f'plate faces seen face-on where the drawing is empty: {int(drop.sum())} faces cut', per_view=per))
+    # 2c (11-24 user: the alignment's job — a piece the drawings show joined stands joined) a piece floating free of
+    # the body (0.2–45 % of the faces) whose gap no view shows — the gap's middle inside the body's outline in every
+    # view, the drawing holding object along it — is moved whole along its gap to meet the body, a voxel short (a
+    # rocket's fins generated apart). A gap seen outside the body somewhere is a strut's: the lines step's
+    def join_move(sup):
+        from scipy.spatial import cKDTree
+        e_ = np.concatenate([F[:, [0, 1]], F[:, [1, 2]]])
+        _, lab_ = connected_components(coo_matrix((np.ones(len(e_)), (e_[:, 0], e_[:, 1])), shape=(len(V), len(V))), directed=False)
+        cnt = np.bincount(lab_[F[:, 0]], minlength=lab_.max() + 1)
+        body = int(np.argmax(cnt))
+        bv = np.nonzero(lab_ == body)[0]
+        tree = cKDTree(V[bv])
+        outl = {}
+        for f_, c2w_ in vl:
+            tri, _, _ = ZC.render(V, F[lab_[F[:, 0]] == body], c2w_, fov, ZC.ZC_RES)
+            outl[f_] = tri >= 0
+        vox = 1.0 / 1024
+        V2, done = V.copy(), []
+        for c in np.nonzero((cnt >= 0.002 * cnt.sum()) & (cnt <= 0.45 * cnt.sum()))[0]:
+            if c == body:
+                continue
+            cv = np.nonzero(lab_ == c)[0]
+            sub = cv[:: max(1, len(cv) // 4000)]
+            d, j = tree.query(V[sub])
+            i = int(np.argmin(d))
+            a_, b_ = V[sub[i]], V[bv[j[i]]]
+            gap = float(d[i])
+            if gap < 2 * vox or gap > 0.6:
+                continue
+            G_ = a_[None] + (b_ - a_)[None] * np.linspace(0, 1, 16)[:, None]
+            hidden, drawn = True, True
+            for f_, c2w_ in vl:
+                uv = PS.project(G_[4:-4], c2w_, fov) * (ZC.ZC_RES / PS.R)
+                u = np.clip(uv[:, 0].astype(int), 0, ZC.ZC_RES - 1)
+                v = np.clip(uv[:, 1].astype(int), 0, ZC.ZC_RES - 1)
+                hidden &= bool(outl[f_][v, u].all())
+                drawn &= bool(drawn_at(G_, f_, c2w_).mean() >= 0.8)
+            if not (hidden and drawn):
+                continue
+            V2[cv] += (b_ - a_) * (gap - vox) / gap
+            done.append(dict(faces=int(cnt[c]), gap=round(gap, 4)))
+        if not done:
+            return None
+        return V2, F, P, dict(summary=f'{len(done)} floating pieces whose gap no view shows joined to the body: '
+                              + ', '.join(f'{x["faces"]} faces, gap {x["gap"]}' for x in done), joined=done)
+    step('join pieces the drawings show joined', join_move)
+
     if os.environ.get('ST_FACECUT', '1') == '1':       # (10-18: 0 to leave it out — the owl's gaps traced)
         step('face-on cut', face_on_cut)
 
