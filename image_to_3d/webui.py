@@ -17,6 +17,7 @@ each job runs in its own process group — every process it started is ended wit
 and the file cache (WSL's above all) is emptied before and after every job, a failed or cancelled one too (make_asset.py itself
 empties it only on success). Windows gets the cache back sooner with autoMemoryReclaim in .wslconfig (user's choice).
 """
+import atexit
 import json
 import os
 import re
@@ -38,6 +39,7 @@ STATE = os.path.join(JOBS, 'jobs.json')
 os.makedirs(JOBS, exist_ok=True)
 LOCK = threading.Lock()
 RUNNING = {}                      # job id → Popen of its make_asset run
+PGID_FILE = 'run.pgid'            # (11-25 user) a running job's process group, in its folder while it runs
 STEPS = ['panels', 'views', 'cameras', 'witness', 'struct', 'generate', 'project', 'integrate', 'regen', 'parts', 'relations',
          'repair', 'solidify', 'rails', 'qem', 'shape', 'tubes', 'lines', 'sheet', 'analysis', 'texture', 'bake', 'lod']   # (make_asset's order)
 # (the shape part runs through the shape analysis — 10-25 user: it is part of the run; 'analysis' alone: older jobs' part)
@@ -492,11 +494,18 @@ def worker():
             p = subprocess.Popen(cmd, stdout=f, stderr=subprocess.STDOUT, env=step_env(dict(os.environ, **env)),
                                  start_new_session=True)        # its own process group: ended as one
             RUNNING[nxt['id']] = p
+            # (11-25 user) the group written down, so that a page server started again ends it when this one stopped
+            # without doing so (stop_left_runs)
+            open(os.path.join(jd, PGID_FILE), 'w').write(str(p.pid))
             rc = p.wait()
         RUNNING.pop(nxt['id'], None)
         try:
             os.killpg(p.pid, signal.SIGKILL)                    # whatever it left behind
         except (ProcessLookupError, PermissionError):
+            pass
+        try:
+            os.remove(os.path.join(jd, PGID_FILE))
+        except OSError:
             pass
         if clean:
             drop_caches()
@@ -608,6 +617,7 @@ class H(BaseHTTPRequestHandler):
                 out.append(dict(j, step=cur, done=len(set(skip) | {s for s in ran if s in ps}), total=len(ps),
                                 seconds=round(sum(steps.values())), vram=vmax, vram_own=vown, shape_ok=shape_ok, tex_ok=tex_ok,
                                 shape_glb=shape_ok and os.path.exists(os.path.join(jd, 'shape.glb')), lods=lods_of(jd),
+                                lods_set=j.get('lods') or '',
                                 ana_ok=analysed(jd), chk_ok=os.path.exists(os.path.join(jd, 'asset_check.json')),
                                 eta=eta(j, cur, steps, ran, skip) if running else None,
                                 stalled=stalled(j, jd, cur) if running else None))
@@ -1218,7 +1228,8 @@ $('#pickdir').onclick=async()=>{$('#msg').textContent=t('out.pick_msg');
 function tabs(id){$$('#'+id+' button').forEach(b=>b.onclick=()=>{$$('#'+id+' button').forEach(x=>x.classList.toggle('sel',x===b));
  const ps=[...b.parentElement.parentElement.querySelectorAll('.pane')];ps.forEach(p=>p.classList.toggle('sel',p.id==='p_'+b.dataset.t));if(b.dataset.t==='log')log();if(b.dataset.t==='views'){const j=J.find(x=>x.id===sel);if(j&&!j.imported)drawViews(j);}if(b.dataset.t==='analysis'){anaShown='';analysis(J.find(x=>x.id===sel));}if(b.dataset.t==='check'){chkShown='';checkView(J.find(x=>x.id===sel));}})}
 tabs('ctabs');tabs('rtabs');const show=(t,k)=>$(`#${t} button[data-t=${k}]`).click();
-$$('#qseg button').forEach(b=>b.onclick=()=>{q=b.dataset.q;$$('#qseg button').forEach(x=>x.classList.toggle('sel',x===b))});
+$$('#qseg button').forEach(b=>b.onclick=()=>{q=b.dataset.q;$$('#qseg button').forEach(x=>x.classList.toggle('sel',x===b));try{localStorage.setItem('quality',q)}catch(e){}});
+$('#seed').onchange=e=>{try{localStorage.setItem('seed',e.target.value)}catch(x){}};
 $('#seedfix').onchange=e=>{$('#seed').disabled=!e.target.checked;if(e.target.checked&&!$('#seed').value)$('#seed').value=Math.floor(Math.random()*2**31)};
 // the input (10-21 user): single — one turnaround sheet a job (several files: a job each); multi — one picture per
 // view (a front, a side, …), all the files one job, each picture one box chosen the same way
@@ -1250,7 +1261,7 @@ async function up(fs){if(!fs.length)return;
  for(const f of fs){$('#msg').textContent=t('detect.one',{name:f.name});thumb(URL.createObjectURL(f));
  const r=await fetch('/api/upload',{method:'POST',headers:{'X-Filename':encodeURIComponent(f.name)},body:f});const j=await r.json();
  await refresh();pick(j.id);} $('#msg').textContent='';}
-function pick(id){sel=id;const j=J.find(x=>x.id===id);if(!j)return;if(j.outdir)od.value=j.outdir;edited=null;if(j.imported){thumb('');views=[];$('#stage').className='';$('#stage').innerHTML='<div class="st">'+t('glb.note')+'</div><div class="st">'+t('glb.ref')+' <input type="file" id="refin" accept="image/*"> <span id="refst">'+(j.ref?t('glb.ref_set'):t('glb.ref_none'))+'</span></div>';$('#refin').onchange=e=>{const f=e.target.files[0];if(!f)return;fetch('/api/job/'+j.id+'/ref',{method:'POST',headers:{'X-Filename':encodeURIComponent(f.name)},body:f}).then(r=>r.json()).then(x=>{if(x.error){alert(t(x.error));return;}$('#refst').textContent=t('glb.ref_set');refresh();});};$('#label').value=j.label||'';$('#length').value=j.length||'';drawJobs();buttons(j);result(j);show('ctabs','result');return;}if(j.sources)strip(j.sources.map((_,i)=>`/api/job/${j.id}/pic/${i}`));else thumb('/api/job/'+j.id+'/sheet');views=j.views.map(v=>({...v}));$('#flip').checked=!!j.flip;sure=false;topRot=(j.top_rot??null);
+function pick(id){sel=id;const j=J.find(x=>x.id===id);if(!j)return;showSettings(j);edited=null;if(j.imported){thumb('');views=[];$('#stage').className='';$('#stage').innerHTML='<div class="st">'+t('glb.note')+'</div><div class="st">'+t('glb.ref')+' <input type="file" id="refin" accept="image/*"> <span id="refst">'+(j.ref?t('glb.ref_set'):t('glb.ref_none'))+'</span></div>';$('#refin').onchange=e=>{const f=e.target.files[0];if(!f)return;fetch('/api/job/'+j.id+'/ref',{method:'POST',headers:{'X-Filename':encodeURIComponent(f.name)},body:f}).then(r=>r.json()).then(x=>{if(x.error){alert(t(x.error));return;}$('#refst').textContent=t('glb.ref_set');refresh();});};$('#label').value=j.label||'';$('#length').value=j.length||'';drawJobs();buttons(j);result(j);show('ctabs','result');return;}if(j.sources)strip(j.sources.map((_,i)=>`/api/job/${j.id}/pic/${i}`));else thumb('/api/job/'+j.id+'/sheet');views=j.views.map(v=>({...v}));$('#flip').checked=!!j.flip;sure=false;topRot=(j.top_rot??null);
  $('#label').value=j.label||'';$('#length').value=j.length||'';drawViews(j);drawJobs();
  buttons(j);
  if(j.shape_ok){result(j);show('ctabs','result')}else{show('ctabs','views')}}
@@ -1326,9 +1337,20 @@ function drawGpu(gs,cur){let b=$('#gpusel');if(!b){b=document.createElement('div
  <div class="st" style="margin-top:4px">${t('gpu.note')}</div>`:'<div class="st">'+t('gpu.none')+'</div>');
  const sel=$('#gpuSel');if(sel)sel.onchange=async e=>{await fetch('/api/gpu',{method:'POST',body:JSON.stringify({uuid:e.target.value})});b.dataset.key='';refresh();};}
 let swDefaults=null;
+// (11-25 user) the settings shown are the selected job's own once it has been started (its record: quality, seed,
+// switches, save folder, materials, LODs) — what it runs or ran with; a job not started yet, and no job, show the
+// last ones entered (the browser's). What is shown is what a start sends: a change made here is the job's next run.
+function lastEntered(){const g=k=>{try{return localStorage.getItem(k)}catch(e){return null}};let s={};try{s=JSON.parse(g('switches')||'{}')}catch(e){}
+ return {quality:g('quality')||'low',seed:g('seed')||'',switches:s,outdir:g('outdir')||'',mat_rough:g('mat_rough')||'',mat_metal:g('mat_metal')||'',lods_set:g('lods')||''}}
+function showSettings(j){const m=lastEntered(),own=!!(j&&j.quality&&j.switches),v=own?j:m;
+ q=v.quality==='high'?'high':'low';$$('#qseg button').forEach(x=>x.classList.toggle('sel',x.dataset.q===q));
+ $('#seed').value=v.seed??'';
+ od.value=(j&&j.outdir)||(own?'':m.outdir);
+ sw={...(swDefaults||{}),...m.switches,...(own?v.switches:{})};$$('#p_settings input[data-sw]').forEach(e=>{e.checked=!!sw[e.dataset.sw]});
+ const set=(id,x)=>{const e=$('#'+id);if(e)e.value=x??''};set('matRough',v.mat_rough);set('matMetal',v.mat_metal);set('lods',v.lods_set);}
 function drawSettings(d){swDefaults=d;const p=$('#p_settings');p.innerHTML='<h3>'+t('set.title')+'</h3>';
  SW.forEach(k=>{if(!(k in sw))sw[k]=d[k];const l=document.createElement('label');l.className='sw';
-  l.innerHTML=`<input type="checkbox" ${sw[k]?'checked':''}><span>${t('sw.'+k)}<small>${t('sw.'+k+'_sub')}</small></span>`;
+  l.innerHTML=`<input type="checkbox" data-sw="${k}" ${sw[k]?'checked':''}><span>${t('sw.'+k)}<small>${t('sw.'+k+'_sub')}</small></span>`;
   l.querySelector('input').onchange=e=>{sw[k]=e.target.checked;try{localStorage.setItem('switches',JSON.stringify(sw))}catch(x){}};p.appendChild(l)});
  const mr=document.createElement('label');mr.className='sw';let mv='';try{mv=localStorage.getItem('mat_rough')||''}catch(x){}
  mr.innerHTML=`<input id="matRough" type="number" min="0" max="1" step="0.05" value="${mv}" style="width:70px"><span>${t('set.rough')}<small>${t('set.rough_sub')}</small></span>`;
@@ -1439,7 +1461,7 @@ async function analysis(j){const box=$('#ana');
  <div class="row" style="margin:8px 0"><a href="/api/job/${j.id}/analysis/${it[2]}" download><button>${it[2]}</button></a><a href="/api/job/${j.id}/analysis/analysis.json" download><button>analysis.json</button></a></div>`;}
 async function log(){if(!sel)return;const r=await fetch('/api/job/'+sel+'/log');$('#log').textContent=await r.text();}
 async function refresh(){const r=await fetch('/api/jobs');const d=await r.json();J=d.jobs;if(!od.value&&d.outdir)od.value=d.outdir;
- if(!$('#p_settings').children.length)drawSettings(d.switches);drawGpu(d.gpus||[],d.gpu);drawJobs();
+ if(!$('#p_settings').children.length){drawSettings(d.switches);showSettings(J.find(x=>x.id===sel)||null);}drawGpu(d.gpus||[],d.gpu);drawJobs();
  // (10-28 user: the plan view's question came up only on a click of the job card — half an hour taken for a run) the
  // selected job's question drawn as it arrives, as that click would, on the view tab; the tab's title marks any waiting
  const now=new Set(J.filter(topWait).map(x=>x.id));document.title=(now.size?t('app.need'):'')+t('app.title');
@@ -1460,8 +1482,67 @@ refresh();setInterval(refresh,4000);hw();setInterval(hw,2500);
 </script></body></html>'''
 
 
+def stop_jobs():
+    """(11-25 user) The running jobs' process groups ended with the page server: each job runs in a group of its own
+    (start_new_session, so that its cancel ends all of it), which the signal ending the page never reaches — a job
+    left running went on using the GPU beside the next page's jobs, unseen."""
+    for p in list(RUNNING.values()):
+        try:
+            os.killpg(p.pid, signal.SIGKILL)
+        except (ProcessLookupError, PermissionError):
+            pass
+
+
+def group_alive(g):
+    """Whether a process of group g is one of this project's (its command line names image_to_3d) — a group id
+    reused by another program is left alone."""
+    for d in os.listdir('/proc'):
+        if not d.isdigit():
+            continue
+        try:
+            s = open(f'/proc/{d}/stat').read()
+            if int(s[s.rfind(')') + 2:].split()[2]) != g:
+                continue
+            if b'image_to_3d' in open(f'/proc/{d}/cmdline', 'rb').read():
+                return True
+        except (OSError, ValueError, IndexError):
+            continue
+    return False
+
+
+def stop_left_runs():
+    """(11-25 user) The groups a page server that stopped without ending them left (killed, WSL stopped, a crash):
+    each job folder's run.pgid, its group ended when its processes are still there."""
+    if not os.path.isdir(JOBS):
+        return
+    for d in os.listdir(JOBS):
+        f = os.path.join(JOBS, d, PGID_FILE)
+        if not os.path.isfile(f):
+            continue
+        try:
+            g = int(open(f).read().strip())
+        except (OSError, ValueError):
+            g = 0
+        if g > 1 and group_alive(g):
+            try:
+                os.killpg(g, signal.SIGKILL)
+                print(f'[webui] {d}: its run left by the page server before ended (process group {g})', flush=True)
+            except (ProcessLookupError, PermissionError):
+                pass
+        try:
+            os.remove(f)
+        except OSError:
+            pass
+
+
 def main():
     port = int(sys.argv[1]) if len(sys.argv) > 1 else 8765
+    stop_left_runs()
+    atexit.register(stop_jobs)
+    for sig_ in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT):
+        # (TERM and HUP by default end the process without atexit; INT is ignored in a page started in the background)
+        # → SystemExit in the main thread: atexit's stop_jobs runs
+        signal.signal(sig_, lambda s, _f: sys.exit(128 + s))
     with LOCK:
         st = load()
         for j in st['jobs'].values():      # a job left 'running' by a stopped page server is not running any more
