@@ -81,6 +81,10 @@ SWITCHES = {
     # rule no switch — always on, after the 30-run test: the rocket's four fins back, no other object changed; the
     # closing patch by two views likewise always on, its pieces held as a one-view patch is but for the rim's depths)
     'vote2': (False, 'env EV_VOTE_ADD2=1'),
+    # (11-26 user) the front camera's angle: the end views' pitch calibrated (view_pitch.py PITCH_CAL: level within 18 %,
+    # each view on its own) and the generator reading the front through its own camera (generate_mv CAM_FRONT_ABS — it
+    # put the front on its fixed level pose before)
+    'camfront': (False, 'env PITCH_CAL=1 CAM_FRONT_ABS=1'),
     # (11-24 user) no test switches: the vote's adding by two views and every axis scaled are the one path
     # (11-18 user) the texture has no switch: the texture flow on the finished shape at 1024, the drawings' detail
     # added on it (the palette repaint and the per-region paints gone with the blended projection)
@@ -413,8 +417,9 @@ def command(j):
     # (11-23 user) the test switches
     for k_, (_, how) in SWITCHES.items():
         if how.startswith('env ') and sw.get(k_, False):
-            n_, v_ = how[4:].split('=')
-            env[n_] = v_
+            for a_ in how[4:].split():                  # (one or more NAME=VALUE)
+                n_, v_ = a_.split('=')
+                env[n_] = v_
     env.update(gpu_env(j.get('gpu')))
     return cmd, env
 
@@ -1030,6 +1035,7 @@ en:{
  'sw.facecut':'Face-on cut (stage 5)','sw.facecut_sub':'a plate seen face-on is cut where the drawings show nothing — off: ~30 s less',
  'sw.lines':'Restore thin lines','sw.lines_sub':'wires and struts at their real thickness; a line stands only when both its ends meet the shape',
  'sw.vote2':'[Test] Vote adding: two views','sw.vote2_sub':'a cell is added when two views show it present on their own pictures and no ballot says empty (11-24) — off: one view present, none empty (11-16)',
+ 'sw.camfront':'[Test] Front camera angle','sw.camfront_sub':'the front and rear drawn from above measured (calibrated: near level taken as level) and the generator given the front camera as measured (11-26) — off: the front read as level by the generator',
  
  
  'set.rough':'Material roughness','set.rough_sub':'0 (mirror) – 1 (matte). Empty = the generator\'s value. One value for the whole surface — applies on the next Generate texture',
@@ -1134,6 +1140,7 @@ ko:{
  'sw.facecut':'정면 자르기 (5단계)','sw.facecut_sub':'정면으로 보이는 판 중 그림이 비었다고 하는 곳을 자름 — 끄면 약 30초 단축',
  'sw.lines':'가는 선 복원','sw.lines_sub':'와이어·지지대를 실제 굵기로. 양 끝이 형상에 닿는 선만 남김',
  'sw.vote2':'[시험] 투표 더하기 두 시점','sw.vote2_sub':'두 시점이 자기 그림 위에서 있다고 하고 비었다는 표가 없을 때만 더함(11-24) — 끄면 한 시점 있다 + 반대 없음(11-16)',
+ 'sw.camfront':'[시험] 정면 카메라 각도','sw.camfront_sub':'위에서 내려다본 정면·후면의 각도를 재고(보정: 0° 근처는 0°) 생성기가 그 정면 카메라 그대로 읽음(11-26) — 끄면 생성기는 정면을 똑바로 읽음',
  
  
  'set.rough':'재질 거칠기','set.rough_sub':'0(거울)~1(무광). 비우면 생성기 값. 표면 전체에 한 값 — 바꾼 뒤 텍스처 생성을 다시 누르면 적용',
@@ -1208,7 +1215,7 @@ const askTop=j=>!!j.top_ask&&topRot===null;
 function buttons(j){$('#go').disabled=j.imported?['queued','running'].includes(j.status):(!canGo(j)||askNose(j)||askTop(j));$('#tex').disabled=j.imported?['queued','running'].includes(j.status):!canTex(j);}
 const ROLES=['front','side','rear','side_mirror','top','off'];
 // the switches shown in the settings tab (their names and notes: sw.<key>, sw.<key>_sub)
-const SW=['facecut','lines','vote2'];
+const SW=['facecut','lines','vote2','camfront'];
 // (11-23 user: the repairs and the alignment always on; the carving gone; the thin lines a switch again)
 let J=[],waitTop=new Set(),sel=null,q='low',sw={},views=[],edited=null,shown='',sure=false,topRot=null;
 const od=$('#outdir');
