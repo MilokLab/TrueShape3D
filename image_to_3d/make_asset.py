@@ -428,7 +428,6 @@ def main():
     # (11-23 user) the functions this run had on — read back from the logs before, now written down
     rec['switches'] = dict(fix=int(a.fix), facecut=int(a.facecut), align=int(a.align), lines=int(a.lines),
                            # (11-25 user) the four test switches, from the environment (the web page's boxes)
-                           axis_scale=int(os.environ.get('AXIS_SCALE', '0') == '1'),
                            vote_add_two=int(os.environ.get('EV_VOTE_ADD2', '0') == '1'),
                            **({'ref': a.ref} if getattr(a, 'ref', None) else {}))
     if a.imported:
@@ -585,11 +584,6 @@ def main():
             pr = json.loads(saved['pitch_fit.json'])
             view_pitch.apply(fit, {f_: r_ for f_, r_ in pr.items() if isinstance(r_, dict)},
                              float(os.environ.get('FILL_SCALE', 1)) / float(pr.get('fill_scale', 1)))
-        if os.environ.get('AXIS_SCALE', '0') == '1':        # (11-25 user: a switch, off by default)
-            # (11-21) the views on one set of axes again, on the new pictures (axis_scale.py, as cameras.py did)
-            from image_to_3d.camera import axis_scale
-            rec['camera_fit']['axis_scale'] = axis_scale.apply(
-                fit, {f_['file_path']: f_['transform_matrix'] for f_ in meta['frames']})
         rec['views_dir'] = 'views_fit'
         rec['camera_fit']['reused_after_reframe'] = True
         print('[make_asset] views framed again — the chosen cameras put on them as they are (rotations only)', flush=True)

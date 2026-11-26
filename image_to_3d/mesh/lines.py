@@ -67,7 +67,8 @@ class View:
         self.fov = fov
         self.f = (S / 2) / np.tan(fov / 2)
         self.scale, (self.ox, self.oy) = info['scale'], info['offset']
-        # (11-21) axis_scale: the picture scaled along each axis apart — the source mapped with both
+        # (11-21) axis_scale: the picture scaled along each axis apart — the source mapped with both (11-26: removed;
+        # kept for the jobs made with it)
         self.sx, self.sy = info.get('scale_xy', [self.scale, self.scale])
         if fitted:                                      # cameras.py re-framed this picture
             self.scale *= fitted['scale']

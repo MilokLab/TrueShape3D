@@ -91,6 +91,146 @@ def contacts_side(a):
 _DEPTH = {}
 
 
+# (11-26 user) the ratio table: each view measured in its own extent — the drawings are drawn at their own scales, so
+# a part's place in pixels or units never matches across views, its place as a share of the view's own extent does.
+# Each view one scale (its drawing's proportions kept); the views sharing an axis (height: the elevations; across:
+# the end views and the plan; length: the side and the plan) close a loop of scales — what does not close is the
+# sheet's own disagreement. Pieces under RATIO_SPECK of the biggest are not the object's extent
+RATIO_SPECK = float(os.environ.get('RATIO_SPECK', '0.005'))
+
+
+def own_mask(m):
+    """the view's object without its specks (pieces under RATIO_SPECK of the biggest)"""
+    lab, n = ndimage.label(m)
+    if n == 0:
+        return m
+    sz = np.bincount(lab.ravel())[1:]
+    return np.isin(lab, 1 + np.nonzero(sz >= RATIO_SPECK * sz.max())[0])
+
+
+def plan_axes(cam):
+    """the plan picture's length direction (nose → tail) and its across direction (towards +x), from its camera"""
+    from image_to_3d.camera import rig
+    pr = lambda g: rig.project(cam, rig.gen_to_world(np.array([g])))[0][0]
+    pn, pt = pr([0.0, 0.0, 0.5]), pr([0.0, 0.0, -0.5])
+    ln = (pt - pn) / max(np.linalg.norm(pt - pn), 1e-9)
+    wd = np.array([-ln[1], ln[0]])
+    if (pr([0.5, 0.0, 0.0]) - pr([-0.5, 0.0, 0.0])) @ wd < 0:
+        wd = -wd
+    return pn, ln, wd
+
+
+def view_frame(A, cams):
+    """each view's own extent per axis (units: to_units' for the elevations, the plan's pixels along its axes) and the
+    scale loop → (ext {view: {axis: (lo, hi)}}, loop record)"""
+    ext, px = {}, {}
+    for v in ('front', 'rear', 'side'):
+        if v not in A:
+            continue
+        ys, xs = np.nonzero(own_mask(A[v]))
+        if not len(ys):
+            continue
+        a = sorted(to_units(v, u=[xs.min(), xs.max()])['z' if v == 'side' else 'x'].tolist())
+        h = sorted(to_units(v, v=[ys.max(), ys.min()])['y'].tolist())
+        ext[v] = {'length' if v == 'side' else 'across': tuple(a), 'height': tuple(h)}
+        px[v] = {'length' if v == 'side' else 'across': float(xs.max() - xs.min() + 1), 'height': float(ys.max() - ys.min() + 1)}
+    if 'top' in A and cams is not None and FILES['top'] in cams:
+        pn, ln, wd = plan_axes(cams[FILES['top']])
+        ys, xs = np.nonzero(own_mask(A['top']))
+        P = np.stack([xs, ys], 1).astype(float) - pn
+        sl, sw = P @ ln, P @ wd
+        ext['top'] = {'length': (float(sl.min()), float(sl.max())), 'across': (float(sw.min()), float(sw.max()))}
+        px['top'] = {'length': float(np.ptp(sl) + 1), 'across': float(np.ptp(sw) + 1)}
+    views = list(px)
+    loop = dict(views=views, extent_px={v: {k: round(x, 1) for k, x in d.items()} for v, d in px.items()})
+    if len(views) < 2:
+        loop['abstained'] = 'one view'
+        return ext, loop
+    idx = {v: i for i, v in enumerate(views)}
+    rows, rhs, pairs = [], [], []
+    for a in ('height', 'across', 'length'):
+        vs = [v for v in views if a in px[v]]
+        for i in range(len(vs)):
+            for j in range(i + 1, len(vs)):
+                r = np.zeros(len(views))
+                r[idx[vs[i]]], r[idx[vs[j]]] = 1.0, -1.0
+                rows.append(r)
+                rhs.append(np.log(px[vs[j]][a]) - np.log(px[vs[i]][a]))
+                pairs.append((a, vs[i], vs[j]))
+    if not pairs:
+        loop['abstained'] = 'no shared axis'
+        return ext, loop
+    ref = 'front' if 'front' in idx else views[0]
+    r = np.zeros(len(views))
+    r[idx[ref]] = 10.0
+    x = np.linalg.lstsq(np.array(rows + [r]), np.array(rhs + [0.0]), rcond=None)[0]
+    sc = {v: float(np.exp(x[idx[v]])) for v in views}
+    unit = sc[ref] * px[ref]['height' if 'height' in px[ref] else next(iter(px[ref]))]
+    loop.update(reference=ref, scale={v: round(sc[v], 4) for v in views},
+                scaled={v: {a: round(sc[v] * x_ / unit, 4) for a, x_ in px[v].items()} for v in views},
+                pairs=[dict(axis=a, views=[v, w], ratio=round(sc[v] * px[v][a] / (sc[w] * px[w][a]), 4)) for a, v, w in pairs])
+    loop['closes_within'] = round(float(max(abs(np.log(q['ratio'])) for q in loop['pairs'])), 4)
+    return ext, loop
+
+
+def ratio_table(S, ext, loop):
+    """every part read by two views or more on one axis: its place (and size) as a share of each view's own extent —
+    height from the ground, length from the nose, across from the −x end; the plan's readings come as shares already —
+    and the spread between the views on that axis"""
+    def share(v, a, x):
+        lo, hi = ext[v][a]
+        if hi - lo <= 1e-9:
+            return None
+        return (hi - x) / (hi - lo) if (v == 'side' and a == 'length') else (x - lo) / (hi - lo)
+
+    out = []
+    for i, s_ in enumerate(S):
+        pic = s_.get('pic')
+        if not pic:
+            continue
+        axes = {}
+        for v, rd in pic.items():
+            if v not in ext and v != 'top':
+                continue
+            for a, val in rd.items():
+                if a.endswith('_share'):
+                    a_ = a[:-6]
+                    q = list(val) if isinstance(val, (list, tuple)) else [val]
+                    axes.setdefault(a_, {})[v] = [round(float(x), 4) for x in q] if len(q) > 1 else round(float(q[0]), 4)
+                    if a_ == 'across' and not isinstance(val, (list, tuple)):
+                        axes[a_][v] = {'span': round(float(val), 4)}
+                    continue
+                if v == 'top' or a not in ext.get(v, {}):
+                    continue
+                q = sorted(val) if isinstance(val, (list, tuple)) else [val]
+                r = [share(v, a, float(x)) for x in q]
+                if any(x is None for x in r):
+                    continue
+                r = sorted(r)
+                if a == 'across':
+                    lo, hi = ext[v][a]
+                    axes.setdefault(a, {})[v] = {'span': round(float((max(q) - min(q)) / (hi - lo)), 4), 'at': [round(x, 4) for x in r]}
+                else:
+                    axes.setdefault(a, {})[v] = round(r[0], 4) if len(r) == 1 else [round(x, 4) for x in r]
+        cmp_ = {}
+        for a, d in axes.items():
+            if len(d) < 2:
+                continue
+            if a == 'across':
+                sp = [x['span'] for x in d.values()]
+                cmp_[a] = dict(span_spread=round(max(sp) - min(sp), 4))
+            else:
+                mid = [float(np.mean(x)) if isinstance(x, list) else float(x) for x in d.values()]
+                cmp_[a] = dict(place_spread=round(max(mid) - min(mid), 4))
+                sz = [x[1] - x[0] for x in d.values() if isinstance(x, list)]
+                if len(sz) >= 2:
+                    cmp_[a]['size_spread'] = round(max(sz) - min(sz), 4)
+        if cmp_:
+            out.append(dict(structure=f'S{i:02d}', kind=s_['kind'], shares=axes, spread=cmp_,
+                            worst=round(max(v_ for c in cmp_.values() for v_ in c.values()), 4)))
+    return dict(loop=loop, parts=out)
+
+
 def depth_at(wdir, view, pts):
     """Median depth of each pixel set under MoGe-2 and VGGT (depth only; None where a witness is missing) — 10-26:
     VGGT in DA3 mono's place, taken out (the same depth as these two). Each map read once (11-24)."""
@@ -159,6 +299,7 @@ def main():
     sc_side = contacts_side(A['side'])
     sv_side = SM.verticals_of(A['side'], SM.SM_VERT)
     rec = dict(views=vdir, plan_turn=turn, checks={}, structures=[], notes=[])
+    EXT, LOOP = view_frame(A, CAMS)
     # S-2 shared scale: everything in units; checks of what the views share
     def band_units(view, b):
         px = b['px']
@@ -320,6 +461,8 @@ def main():
                 p['cls'] = 'big' if p['span'] >= 0.6 * top_ else 'small'
             return out
 
+        side_len = {}
+
         def side_heights(z0, z1, n):
             """the side's horizontal elements at that length (top to bottom): the short ones first, the long ones
             (a body line running past) only when the short ones are fewer than the plates there"""
@@ -331,6 +474,8 @@ def main():
                 ov = min(e['z0'], z0) - max(e['z1'], z1)
                 if ov >= 0.3 * min(seg, e['z0'] - e['z1']):
                     c.append(((e['z0'] - e['z1']) >= 0.7 * L_all, float((e['y0'] + e['y1']) / 2)))
+                    if (e['z0'] - e['z1']) < 0.7 * L_all:
+                        side_len[round(c[-1][1], 6)] = (float(e['z0']), float(e['z1']))   # (the ratio table)
             short = sorted([y for lg, y in c if not lg], reverse=True)
             if len(short) >= n:
                 return short[:n] if n > 1 else short[:1]
@@ -395,11 +540,23 @@ def main():
             # (11-24 user: the views are not exact projections — an end view's height is its camera's and its
             # perspective's, never matched against the side's) the height is the side's; the end views' are a record
             y_ = float(ys) if ys is not None else float(np.median(list(meas.values())))
+            pic = {}                                    # (11-26 user: each view's own reading, for the ratio table)
+            for v_, q_ in (('front', f), ('rear', r)):
+                if q_ is not None:
+                    pic[v_] = dict(height=float(q_['y']), across=[float(q_['x0']), float(q_['x1'])])
+            if ys is not None:
+                pic['side'] = dict(height=float(ys))
+                if round(float(ys), 6) in side_len:
+                    pic['side']['length'] = list(side_len[round(float(ys), 6)])
+            if src == 'plan':
+                pic['top'] = dict(length_share=[float(sg['f0']), float(sg['f1'])], across_share=float(sg['w']))
+            else:
+                pic.setdefault('side', {})['length'] = [float(sg['z0']), float(sg['z1'])]
             S.append(dict(kind='band', seen=sorted(set((['top'] if src == 'plan' else []) + list(meas))), x0=-max(xs_), x1=max(xs_), y=y_,
                           thick=max(p['thick'] for p in (f, r) if p is not None), z0=sg['z0'], z1=sg['z1'], heights=meas,
                           depth_from=f'relation: length from the {src} part, height from the side', relation=True,
                           front_band=f['idx'] if f else None, rear_band=r['idx'] if r else None,
-                          length_part=[src, round(sg['f0'], 3), round(sg['f1'], 3)],
+                          length_part=[src, round(sg['f0'], 3), round(sg['f1'], 3)], pic=pic,
                           **({'only': 'front'} if r is None and rr is not None else {'only': 'rear'} if f is None and fr is not None else {})))
             if f is not None:
                 used_f.update(f['idx'])
@@ -477,12 +634,14 @@ def main():
                 xa = to_units(view, u=[p['root'], p['tip']])['x']
                 ya = to_units(view, v=[p['v1'], p['v0']])['y']
                 q = dict(x0=float(min(xa)), x1=float(max(xa)), y0=float(ya[0]), y1=float(ya[1]), v0=p['v0'], v1=p['v1'], read_by=[view], across='side')
+                q['raw'] = {view: dict(x0=q['x0'], x1=q['x1'], y0=q['y0'], y1=q['y1'])}     # (its own reading: the ratio table)
                 m_ = next((e for e in FPs if e['across'] == 'side' and view not in e['read_by'] and np.sign(e['x0'] + e['x1']) == np.sign(q['x0'] + q['x1'])
                            and min(e['y1'], q['y1']) - max(e['y0'], q['y0']) >= 0.5 * min(e['y1'] - e['y0'], q['y1'] - q['y0'])), None)
                 if m_ is None:
                     FPs.append(q)
                 else:
                     m_['read_by'].append(view)
+                    m_['raw'][view] = q['raw'][view]
                     m_['x0'], m_['x1'] = min(m_['x0'], q['x0']), max(m_['x1'], q['x1'])
                     m_['y0'], m_['y1'] = min(m_['y0'], q['y0']), max(m_['y1'], q['y1'])
                     m_['v0'], m_['v1'] = min(m_['v0'], q['v0']), max(m_['v1'], q['v1'])
@@ -490,7 +649,7 @@ def main():
             za = to_units('side', u=[p['root'], p['tip']])['z']
             ya = to_units('side', v=[p['v1'], p['v0']])['y']
             FPs.append(dict(z0=float(max(za)), z1=float(min(za)), y0=float(ya[0]), y1=float(ya[1]), v0=p['v0'], v1=p['v1'], read_by=['side'],
-                            across=ends[0]))
+                            across=ends[0], raw={'side': dict(z0=float(max(za)), z1=float(min(za)), y0=float(ya[0]), y1=float(ya[1]))}))
         for e in FPs:
             if e['across'] == 'side':
                 zr = run_at('side', e['v0'], e['v1'], 'z')
@@ -502,7 +661,13 @@ def main():
                 if xr is None:
                     continue
                 e['x0'], e['x1'] = xr
-            S.append(dict(kind='fplate', seen=sorted(set(e['read_by'] + [e['across']])), read_by=e['read_by'], x0=e['x0'], x1=e['x1'],
+            pic = {}
+            for v_ in e['read_by']:
+                r_ = e['raw'][v_]
+                pic[v_] = (dict(height=[r_['y0'], r_['y1']], across=[r_['x0'], r_['x1']]) if v_ in ('front', 'rear') else
+                           dict(height=[r_['y0'], r_['y1']], length=[r_['z0'], r_['z1']]))
+            pic.setdefault(e['across'], {}).update({'length': [e['z0'], e['z1']]} if e['across'] == 'side' else {'across': [e['x0'], e['x1']]})
+            S.append(dict(kind='fplate', seen=sorted(set(e['read_by'] + [e['across']])), read_by=e['read_by'], x0=e['x0'], x1=e['x1'], pic=pic,
                           y=(e['y0'] + e['y1']) / 2, thick=e['y1'] - e['y0'], z0=e['z0'], z1=e['z1'], heights={}, relation=True, fill=False,
                           depth_from=f'relation: a plate {"/".join(e["read_by"])} sees face-on, across by the {e["across"]}\'s outline'))
             made.append(len(S) - 1)
@@ -539,7 +704,11 @@ def main():
             meas = {'front': b['y'], 'rear': c['y']}
             if el is not None:
                 meas['side'] = float((el['y0'] + el['y1']) / 2)
-            S.append(dict(kind=b['kind'], seen=['front', 'rear'] + (['side'] if el or sr else []), x0=min(b['x0'], c['x0']), x1=max(b['x1'], c['x1']),
+            pic = dict(front=dict(height=float(b['y']), across=[float(b['x0']), float(b['x1'])]),
+                       rear=dict(height=float(c['y']), across=[float(c['x0']), float(c['x1'])]))
+            if el is not None:
+                pic['side'] = dict(height=float((el['y0'] + el['y1']) / 2), length=[float(el['z0']), float(el['z1'])])
+            S.append(dict(kind=b['kind'], seen=['front', 'rear'] + (['side'] if el or sr else []), x0=min(b['x0'], c['x0']), x1=max(b['x1'], c['x1']), pic=pic,
                           y=float(np.median(list(meas.values()))), thick=max(b['thick'], c['thick']), z0=z0, z1=z1, heights=meas,
                           depth_from='side element' if el else ('side outline at its height (no side element)' if sr else 'whole length (no side element)'),
                           front_band=i, rear_band=best[1]))
@@ -547,7 +716,10 @@ def main():
             el = side_els[kf] if kf is not None else None
             sr = None if el else side_row(end_true('front', b['y'], z_nose)[0], 'front')
             z0, z1 = (el['z0'], el['z1']) if el else (sr or (z_nose, z_nose - 0.1 * (z_nose - z_tail)))
-            S.append(dict(kind=b['kind'], seen=['front'] + (['side'] if el or sr else []), x0=b['x0'], x1=b['x1'], y=b['y'], thick=b['thick'],
+            pic = dict(front=dict(height=float(b['y']), across=[float(b['x0']), float(b['x1'])]))
+            if el is not None:
+                pic['side'] = dict(height=float((el['y0'] + el['y1']) / 2), length=[float(el['z0']), float(el['z1'])])
+            S.append(dict(kind=b['kind'], seen=['front'] + (['side'] if el or sr else []), x0=b['x0'], x1=b['x1'], y=b['y'], thick=b['thick'], pic=pic,
                           z0=z0, z1=z1, heights={'front': b['y'], **({'side': float((el['y0'] + el['y1']) / 2)} if el else {})},
                           depth_from='side element' if el else ('side outline at its height (no side element)' if sr else 'front end (no side element)'),
                           front_band=i, only='front' if rr is not None else None))
@@ -558,7 +730,10 @@ def main():
         el = side_els[kr] if kr is not None else None
         sr = None if el else side_row(end_true('rear', c['y'], z_tail)[0], 'rear')
         z0, z1 = (el['z0'], el['z1']) if el else (sr or (z_tail + 0.1 * (z_nose - z_tail), z_tail))
-        S.append(dict(kind=c['kind'], seen=['rear'] + (['side'] if el or sr else []), x0=c['x0'], x1=c['x1'], y=c['y'], thick=c['thick'],
+        pic = dict(rear=dict(height=float(c['y']), across=[float(c['x0']), float(c['x1'])]))
+        if el is not None:
+            pic['side'] = dict(height=float((el['y0'] + el['y1']) / 2), length=[float(el['z0']), float(el['z1'])])
+        S.append(dict(kind=c['kind'], seen=['rear'] + (['side'] if el or sr else []), x0=c['x0'], x1=c['x1'], y=c['y'], thick=c['thick'], pic=pic,
                       z0=z0, z1=z1, heights={'rear': c['y'], **({'side': float((el['y0'] + el['y1']) / 2)} if el else {})},
                       depth_from='side element' if el else ('side outline at its height (no side element)' if sr else 'rear end (no side element)'),
                       rear_band=j, only='rear' if fr is not None else None))
@@ -677,7 +852,10 @@ def main():
                     zc, ylo, yhi = (z_nose if view == 'front' else z_tail), float(ya[0]), float(ya[1])
                 if any(s_['kind'] == 'vplate' and abs(s_['x0'] - x) < 0.04 and abs(s_['z0'] - (zc + 0.04)) < 0.05 for s_ in S):
                     continue
-                S.append(dict(kind='vplate', seen=[view] + (['side'] if sg_ else []), x0=x, x1=x, y=(ylo + yhi) / 2, y_lo=ylo,
+                pic = {view: dict(height=[float(ya[0]), float(ya[1])])}
+                if sg_:
+                    pic['side'] = dict(height=[ylo, yhi], length=[zc, zc])
+                S.append(dict(kind='vplate', seen=[view] + (['side'] if sg_ else []), x0=x, x1=x, y=(ylo + yhi) / 2, y_lo=ylo, pic=pic,
                               y_hi=yhi, thick=yhi - ylo, z0=zc + 0.04, z1=zc - 0.04, heights={view: float((ya[0] + ya[1]) / 2)},
                               relation=bool(sg_), fill=False,
                               depth_from='side vertical, by the view\'s near → far' if sg_ else f'{view} end (no side vertical)'))
@@ -718,7 +896,8 @@ def main():
                 s_['y'] = float(np.mean(others))
         s_['difference'] = ('one view disagrees (1:3) — turned down here' if s_['odd_view'] else
                             ('structure difference (seen from one end only)' if s_.get('only') else 'consistent'))
-    rec['structures'] = [{k: (round(v, 4) if isinstance(v, float) else v) for k, v in s_.items()} for s_ in S]
+    rec['ratio_table'] = ratio_table(S, EXT, LOOP)
+    rec['structures'] = [{k: (round(v, 4) if isinstance(v, float) else v) for k, v in s_.items() if k != 'pic'} for s_ in S]
     # (11-24 user: one table the tools work from, not tools each judging alone) the part table: every relation part —
     # what each view read of it (its height, its extent across, its length range, by which view), the 1:3 vote over
     # its heights, its place, and the tools the integration uses on it: keep (its cells the ballot would take out, where
@@ -744,7 +923,8 @@ def main():
         table.append(dict(id=f'P{len(table):02d}', structure=f'S{i:02d}', kind=s_['kind'], views=readings,
                           read_by=s_.get('read_by') or [k for k in h if k != odd],
                           vote=dict(heights={k: round(float(v), 4) for k, v in h.items()}, odd=odd),
-                          place={k: round(float(s_[k]), 4) for k in ('x0', 'x1', 'y', 'thick', 'z0', 'z1')}, tools=tools))
+                          place={k: round(float(s_[k]), 4) for k in ('x0', 'x1', 'y', 'thick', 'z0', 'z1')}, tools=tools,
+                          ratios=next((q for q in rec['ratio_table']['parts'] if q['structure'] == f'S{i:02d}'), None)))
     rec['part_table'] = table
     # object frame and body line (stage 3 reads them): the generator's axes (the cameras are no longer turned to fit),
     # centred between the views; the body's centre line from the front's and the rear's centre columns
@@ -764,6 +944,11 @@ def main():
     rec['turned_down'] = [dict(structure=f'S{i:02d}', view=s_['odd_view'], heights=s_['heights'], weight=ST_DOWN) for i, s_ in enumerate(S) if s_['odd_view']]
     json.dump(rec, open(os.path.join(out, 'structure.json'), 'w'), indent=1, ensure_ascii=False, default=float)
     draw(A, fr, rr, sd, sc_side, S, rec, os.path.join(out, 'struct.png'), os.path.basename(os.path.dirname(os.path.abspath(vdir))))
+    lp = rec['ratio_table']['loop']
+    print(f'[struct] ratio table: scales {lp.get("scale")}, pairs ' + ', '.join(f'{q["axis"]} {"/".join(q["views"])} {q["ratio"]}' for q in lp.get('pairs', []))
+          + f'; {len(rec["ratio_table"]["parts"])} parts compared', flush=True)
+    for q in rec['ratio_table']['parts']:
+        print(f'  {q["structure"]} {q["kind"]:7s} 차이 {q["spread"]} 비율 {q["shares"]}', flush=True)
     print(f'[struct] {len(S)} structures ({sum(1 for s_ in S if s_["kind"] == "contact")} contact groups); turned down {rec["turned_down"]}; '
           f'checks {rec["checks"]}; notes {rec["notes"]}', flush=True)
     for i, s_ in enumerate(S):
