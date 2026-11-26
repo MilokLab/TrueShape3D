@@ -54,7 +54,7 @@ import subprocess
 import time
 
 from image_to_3d import gpu_smi, paths, step as M, step_env
-from image_to_3d.npz_io import npz_ok, save_npz, set_done
+from image_to_3d.npz_io import fresh_dir, npz_ok, save_npz, set_done
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 PY = paths.PY
@@ -713,6 +713,9 @@ def main():
         <w>/aug/<transform>/w_<model>/. w: their folder (the 'project' step's redrawn views: witness_proj)."""
         from image_to_3d.evidence import ballot_roles as BR
         w = w or P('witness')
+        # (11-26 user) an earlier run's witnesses only when they read these same pictures (a setting may have placed
+        # them otherwise: the front camera's angle, the boxes)
+        fresh_dir(w, VD(), log=lambda m: print(m, flush=True))
         os.makedirs(os.path.join(w, 'single'), exist_ok=True)
         # the transformed views first (pictures only): a model then takes the drawn views and its transformed ones in
         # one process

@@ -148,12 +148,14 @@ def sam3_instances(views_dir, cache):
     every view, as before."""
     words = [w['word'] for w in json.load(open(os.path.join(HERE, 'sam3_part_vocab.json')))['words']]
     keep_at = float(os.environ.get('SAM3_VIEW_KEEP', '0.05'))
-    tag = dict(words=words, view_keep=keep_at)
+    # (11-26 user) and the pictures it read: a job run again with the pictures placed otherwise makes it again
+    from image_to_3d.npz_io import pictures_id
+    tag = dict(words=words, view_keep=keep_at, pictures=pictures_id(views_dir))
     if cache and os.path.exists(cache):
         z = np.load(cache, allow_pickle=True)
         if 'made' in z and z['made'].item() == tag:
             return z['rec'].item()
-        print('[part_split] SAM 3 cache made with other words or another view rule — made again', flush=True)
+        print('[part_split] SAM 3 cache made with other words, another view rule or other pictures — made again', flush=True)
     from image_to_3d.parts.parts import Sam3Parts
     from image_to_3d import tick, acc
     S3 = Sam3Parts()
