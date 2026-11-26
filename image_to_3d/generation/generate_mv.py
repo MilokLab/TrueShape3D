@@ -995,6 +995,29 @@ def install_keyed_noise(pipe, seed):
     smp.sample = sample
 
 
+def install_front_abs():
+    """CAM_FRONT_ABS=1 (11-26 user, a test; off by default): every view projected through its own camera, the front's
+    included. Pixal3D puts the main view (the front) on its fixed front pose F and every other view relative to it
+    (compute_relative_calc_mat: F · inv(C_0) · C_i) — a front drawn from above, given its camera, was still read as
+    level, and the shape made in that camera's frame. F is the rig's level front (camera_angle_x and distance the
+    rig's), so F · inv(F) · C_i = C_i: each view's own camera, the shape in the world frame every other stage reads."""
+    if os.environ.get('CAM_FRONT_ABS', '0') != '1':
+        return
+    from pixal3d.trainers.flow_matching.mixins import image_conditioned_proj as icp
+
+    def own_cameras(transform_matrix, distance, front_view_transform_matrix):
+        F = front_view_transform_matrix.to(transform_matrix.device).float().clone()
+        F[1, 3] = -distance.reshape(-1)[0].float()
+        B, V = transform_matrix.shape[:2]
+        with torch.amp.autocast('cuda', enabled=False):
+            Fb = F.unsqueeze(0).expand(B * V, 4, 4)
+            calc = torch.bmm(Fb, torch.bmm(torch.linalg.inv(Fb), transform_matrix.float().reshape(B * V, 4, 4)))
+        return calc.reshape(B, V, 4, 4)
+
+    icp.compute_relative_calc_mat = own_cameras
+    print('[cameras] CAM_FRONT_ABS: every view through its own camera, the front not put on the fixed front pose', flush=True)
+
+
 # (11-26 user) the second pass local: what shape_cascade tells the hook below — the 32³ structure, the HR grid, the
 # first pass's HR resolution
 KEEP_STATE = {}
@@ -1164,6 +1187,7 @@ def main():
         from image_to_3d.generation import decoder_chunks
         decoder_chunks.apply()
     install_seed_pick(pipe, seed)
+    install_front_abs()                                 # (CAM_FRONT_ABS, a test — off unless set)
     install_keep_first(pipe)                            # (before the keyed noise: it gets the voxel-keyed noise)
     install_keyed_noise(pipe, seed)
     stages = []
