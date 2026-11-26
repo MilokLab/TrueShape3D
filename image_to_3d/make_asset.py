@@ -429,9 +429,7 @@ def main():
     rec['switches'] = dict(fix=int(a.fix), facecut=int(a.facecut), align=int(a.align), lines=int(a.lines),
                            # (11-25 user) the four test switches, from the environment (the web page's boxes)
                            axis_scale=int(os.environ.get('AXIS_SCALE', '0') == '1'),
-                           patch_agree=int(os.environ.get('SOLID_PATCH_AGREE', '0') == '1'),
                            vote_add_two=int(os.environ.get('EV_VOTE_ADD2', '0') == '1'),
-                           relation_rule=int(os.environ.get('REL_RULE', '0') == '1'),
                            **({'ref': a.ref} if getattr(a, 'ref', None) else {}))
     if a.imported:
         todo = [s_ for s_ in todo if s_ in IMPORT_STEPS]
@@ -700,8 +698,8 @@ def main():
 
     def struct():
         """Stage S: the views' structures matched and laid on the shared axes (struct_stage.py) — before generating."""
-        # (11-25 user) the relation rule a switch (REL_RULE=1, off by default): off runs the structure stage of 11-20
-        run([PY, *M('struct_stage' if os.environ.get('REL_RULE', '0') == '1' else 'struct_stage_1120'), VD(), P('witness'), P('s0')], log)
+        # (11-26 user) the relation rule always on (its switch and the structure stage of 11-20 removed)
+        run([PY, *M('struct_stage'), VD(), P('witness'), P('s0')], log)
         rec['structure'] = {k: v for k, v in json.load(open(P('s0/structure.json'))).items() if k in ('checks', 'turned_down', 'notes')}
 
     def parts():
@@ -836,9 +834,18 @@ def main():
             coords()
             real = json.load(open(os.path.join(VD(), 'views.json')))['real']
             os.makedirs(P('s1'), exist_ok=True)
+            # (11-26 user) the shape flows' states of this pass (SAVE_TRAJ) — the second pass keeps them away from the
+            # cells the vote changes; an earlier run's never read
+            if os.path.exists(P('s1/traj.pt')):
+                os.remove(P('s1/traj.pt'))
             # (its features too: when the ballot changes nothing this shape is kept, and the parts read them)
-            gen_raw(VD(), len(real), first, extra={'SS_COORDS': P('s0/skel_coords.npz'), 'TEX': '0', 'SAVE_FEAT': P('s1/feat.npz')},
+            gen_raw(VD(), len(real), first, extra={'SS_COORDS': P('s0/skel_coords.npz'), 'TEX': '0', 'SAVE_FEAT': P('s1/feat.npz'),
+                                                   'SAVE_TRAJ': P('s1/traj.pt')},
                     reframed=again)
+        # (11-26 user) this decision's weights only: integrate.py writes fuse.npz only when it adds cells, and a run
+        # again on the same job read the earlier run's (the crane's vote-adding test: the relation test's weights)
+        if os.path.exists(P('integrate/fuse.npz')):
+            os.remove(P('integrate/fuse.npz'))
         run([PY, *M('integrate'), VD(), WD(), first, P('integrate'), P('s0/structure.json')], log)
         rec['integrate'] = {k: v for k, v in json.load(open(P('integrate/integrate.json'))).items() if k != 'views'}
 
@@ -857,6 +864,10 @@ def main():
         extra = {'SS_COORDS': P('integrate/structure.npz'), 'TEX': '0', 'SAVE_FEAT': P('g2/feat.npz')}
         if os.path.exists(P('integrate/fuse.npz')):
             extra['FUSE_PARTS'] = P('integrate/fuse.npz')
+        # (11-26 user) the second pass local: the first pass's HR resolution, and its states kept away from the cells
+        # the vote changed (generate_mv install_keep_first) — before, the whole object was made anew
+        if os.path.exists(P('s1/traj.pt')):
+            extra['KEEP_TRAJ'] = P('s1/traj.pt')
         def again():
             generate()
             integrate()

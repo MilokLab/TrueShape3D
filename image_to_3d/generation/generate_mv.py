@@ -716,6 +716,7 @@ def shape_cascade(pipe, views, seed, ss_params, shape_params, hr_resolution, max
     # numbers — the noise is keyed by voxel — and the fusion's proxy is built at the shape stage instead, the same)
     cond = None if os.environ.get('SS_COORDS') else pipe.get_proj_cond_ss([views], **cam)
     coords = pipe.sample_sparse_structure(cond, 32, 1, ss_params)
+    KEEP_STATE['coords32'] = coords                    # (install_keep_first)
     del cond
     torch.cuda.empty_cache()
     cond = pipe.get_proj_cond_shape(pipe.image_cond_model_shape_512, [views], coords, **cam)
@@ -737,16 +738,21 @@ def shape_cascade(pipe, views, seed, ss_params, shape_params, hr_resolution, max
     # 7.5 GB), so about 8 k for 6 GB (an estimate from two runs)
     cap = min(int(max_num_tokens), int(os.environ.get('TOKEN_CAP', '8000')))
     floor = int(os.environ.get('TOKEN_FLOOR', '512'))
-    res = hr_resolution
+    # (11-26 user) the second pass at the first pass's HR resolution (KEEP_TRAJ): a structure a few cells smaller
+    # passed under the token cap at a finer grid and the whole shape was another (the rocket, 1152 → 1280)
+    fixed = KEEP_STATE.get('ref_res')
+    res = fixed or hr_resolution
     while True:
         g = res // 16
         q = torch.cat([hr[:, :1], ((hr[:, 1:] + 0.5) / 512 * (g - 1)).round().int()], 1).unique(dim=0)
-        if q.shape[0] < cap or res - 128 < floor:
+        if fixed or q.shape[0] < cap or res - 128 < floor:
             break
         res -= 128
     del lr, hr
     torch.cuda.empty_cache()
-    print(f'[cascade] structure 32³: {coords.shape[0]} voxels → HR {res}: {q.shape[0]} tokens', flush=True)
+    print(f'[cascade] structure 32³: {coords.shape[0]} voxels → HR {res}: {q.shape[0]} tokens'
+          + (' (the first pass\'s resolution)' if fixed else ''), flush=True)
+    KEEP_STATE['grid_hr'], KEEP_STATE['res'] = res // 16, res
     cond = pipe.get_proj_cond_shape(pipe.image_cond_model_shape_1024, [views], q, **cam, grid_resolution_override=res // 16)
     slat = _hr_sample(pipe, cond, q, res, 'cascade', shape_params)
     del cond, q
@@ -989,6 +995,114 @@ def install_keyed_noise(pipe, seed):
     smp.sample = sample
 
 
+# (11-26 user) the second pass local: what shape_cascade tells the hook below — the 32³ structure, the HR grid, the
+# first pass's HR resolution
+KEEP_STATE = {}
+
+
+def install_keep_first(pipe):
+    """(11-26 user, the 30-run test: the second pass made the whole object anew — the crane's deck, the space plane's
+    engines changed far from the 1–3 cells the vote changed; the rocket's HR resolution 1152 → 1280, another grid)
+      SAVE_TRAJ=<pt>  (the first pass) each shape flow's state after every Euler step, its voxels, the 32³ structure
+                      and the HR resolution → <pt>
+      KEEP_TRAJ=<pt>  (the second pass) the HR resolution the first pass's; in each shape flow a voxel the first pass
+                      had, farther than KEEP_R (2) cells of 32³ from every cell the vote added or removed, is put back
+                      on the first pass's state after every step — it ends as the first pass's latent, and the voxels
+                      near the change are generated with it around them
+    The noise is keyed by voxel (install_keyed_noise), so a kept voxel starts as it did in the first pass."""
+    save, keep = os.environ.get('SAVE_TRAJ'), os.environ.get('KEEP_TRAJ')
+    if not save and not keep:
+        return
+    import numpy as np
+    smp = pipe.shape_slat_sampler
+    orig = smp.sample
+    ref = None
+    if keep:
+        kp = os.path.normpath(os.path.join(CWD, keep))
+        if os.path.exists(kp):
+            ref = torch.load(kp, map_location='cpu', weights_only=False)
+            KEEP_STATE['ref_res'] = int(ref['res'])
+        else:
+            print(f'[keep] {kp} missing — the second pass made whole', flush=True)
+    r_cells = int(os.environ.get('KEEP_R', '2'))
+    rec = {'stages': {}}
+
+    def key(c):
+        c = c.long()
+        return ((c[:, 0] * 4096 + c[:, 1]) * 4096 + c[:, 2]) * 4096 + c[:, 3]
+
+    def zone():
+        """32³ cells within KEEP_R of a cell in one of the two structures only"""
+        if 'zone' not in KEEP_STATE:
+            a = set(map(tuple, ref['coords32'][:, 1:].tolist()))
+            b = set(map(tuple, KEEP_STATE['coords32'][:, 1:].cpu().tolist()))
+            z = np.zeros((32, 32, 32), bool)
+            for c in a ^ b:
+                lo = np.clip(np.array(c) - r_cells, 0, 31)
+                hi = np.clip(np.array(c) + r_cells, 0, 31) + 1
+                z[lo[0]:hi[0], lo[1]:hi[1], lo[2]:hi[2]] = True
+            KEEP_STATE['zone'] = (z, len(a ^ b))
+        return KEEP_STATE['zone']
+
+    def sample(model, noise, *args, **kwargs):
+        name = next((k for k, m in pipe.models.items() if m is model), 'shape')
+        grid = 32 if name.endswith('_512') else KEEP_STATE.get('grid_hr')
+        st = ref['stages'].get(name) if ref is not None else None
+        r = None
+        if st is not None and grid and 'coords32' in KEEP_STATE:
+            z, n_edit = zone()
+            cur = key(noise.coords.cpu())
+            old = key(st['coords'])
+            order = torch.argsort(old)
+            pos = torch.searchsorted(old[order], cur).clamp(max=len(old) - 1)
+            hit = old[order][pos] == cur
+            src = order[pos]
+            c32 = (noise.coords[:, 1:].cpu().long() * 32) // grid
+            far = ~torch.from_numpy(z[c32[:, 0].numpy(), c32[:, 1].numpy(), c32[:, 2].numpy()])
+            known = hit & far
+            print(f'[keep] {name}: {int(known.sum())} of {len(cur)} voxels kept on the first pass '
+                  f'({n_edit} cells changed, {int((hit & ~far).sum())} of the first pass\'s within {r_cells} cells of them, '
+                  f'{int((~hit).sum())} new)', flush=True)
+            if known.any():
+                dev = noise.feats.device
+                rows = torch.nonzero(known).squeeze(1).to(dev)
+                traj = st['traj'][:, src[known]]                 # [steps, kept, C]
+                once0 = smp.sample_once
+                step = [0]
+
+                def once(model_, x_t, t, t_prev, cond=None, **kw):
+                    out = once0(model_, x_t, t, t_prev, cond, **kw)
+                    i = step[0]
+                    step[0] += 1
+                    if i < traj.shape[0]:
+                        f = out.pred_x_prev.feats.clone()
+                        f[rows] = traj[i].to(dev, f.dtype)
+                        out.pred_x_prev = out.pred_x_prev.replace(f)
+                    return out
+
+                smp.sample_once = once
+                try:
+                    r = orig(model, noise, *args, **kwargs)
+                finally:
+                    del smp.sample_once
+                if step[0] != traj.shape[0]:
+                    print(f'[keep] {name}: {step[0]} steps here, {traj.shape[0]} in the first pass', flush=True)
+        if r is None:
+            r = orig(model, noise, *args, **kwargs)
+        if save and KEEP_STATE.get('coords32') is not None:
+            if torch.equal(r.samples.coords, noise.coords):
+                rec['stages'][name] = dict(coords=noise.coords.cpu().int(),
+                                           traj=torch.stack([x.feats.float().cpu() for x in r.pred_x_t]))
+                rec['res'] = KEEP_STATE.get('res')
+                rec['coords32'] = KEEP_STATE['coords32'].cpu().int()
+                torch.save(rec, os.path.normpath(os.path.join(CWD, save)))
+            else:
+                print(f'[keep] {name}: the samples\' voxels not the noise\'s — not saved', flush=True)
+        return r
+
+    smp.sample = sample
+
+
 def run_low(pipe, views, seed, ss_params, shape_params):
     """The cascade's first half only: sparse structure 32³ → 512 shape on it, decoded at 512, no texture. Whether the
     views were put together right shows here already (where parts are and whether they are there); the 1024 stage and
@@ -1050,6 +1164,7 @@ def main():
         from image_to_3d.generation import decoder_chunks
         decoder_chunks.apply()
     install_seed_pick(pipe, seed)
+    install_keep_first(pipe)                            # (before the keyed noise: it gets the voxel-keyed noise)
     install_keyed_noise(pipe, seed)
     stages = []
     for name in dir(pipe):

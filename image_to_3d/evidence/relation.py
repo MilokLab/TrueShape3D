@@ -14,15 +14,14 @@ and the tools to use on it. Here each part gets its tools, and no tool acts on i
           height and thickness cross, in columns where the first shape has nothing at that height, where every view
           but the odd one shows object pixels (≥ min_px)
 
-REL_RULE=1: on (11-25 user: the relation rule a switch, off by default — one switch for the structure stage's
-relation parts and this step: make_asset runs the structure stage of 11-20, structure/struct_stage_1120.py, when off).
+Always on (11-26 user: the switch of 11-25 removed after the 30-run test — the rocket's four fins back, the other
+objects unchanged).
 """
 import json
 import os
 
 import numpy as np
 
-APPLY = os.environ.get('REL_RULE', '0') == '1'
 ENDS = ('front', 'rear')
 FILES = {'front': 'view00_azim000.png', 'side': 'view01_azim090.png', 'rear': 'view02_azim180.png', 'top': 'view04_top.png'}
 CORNERS = np.array([[i, j, k] for i in (0, 1) for j in (0, 1) for k in (0, 1)], float) - 0.5
@@ -38,10 +37,10 @@ def _box(s, G, P, pad_y):
 
 def apply(occ, remove, add, views, fov, struct_dir, min_px, insil):
     """views: {file: (c2w, dep, mv, pm)} at integrate.S; insil: (G, G, G) bool. → (remove, add, record)"""
-    rec = dict(on=APPLY, parts=[])
+    rec = dict(on=True, parts=[])
     sj = os.path.join(struct_dir, 'structure.json') if struct_dir else ''
-    if not APPLY or not sj or not os.path.exists(sj):
-        rec['why'] = 'off' if not APPLY else 'no structures'
+    if not sj or not os.path.exists(sj):
+        rec['why'] = 'no structures'
         return remove, add, rec
     from scipy import ndimage
     from image_to_3d.evidence import integrate as I
