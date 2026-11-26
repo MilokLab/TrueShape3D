@@ -18,7 +18,6 @@ import struct
 
 import numpy as np
 import torch
-from scipy import ndimage
 
 
 def tangents(V, F, UV, N):

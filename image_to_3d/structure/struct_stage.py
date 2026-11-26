@@ -101,11 +101,8 @@ RATIO_SPECK = float(os.environ.get('RATIO_SPECK', '0.005'))
 
 def own_mask(m):
     """the view's object without its specks (pieces under RATIO_SPECK of the biggest)"""
-    lab, n = ndimage.label(m)
-    if n == 0:
-        return m
-    sz = np.bincount(lab.ravel())[1:]
-    return np.isin(lab, 1 + np.nonzero(sz >= RATIO_SPECK * sz.max())[0])
+    from image_to_3d.camera import rig
+    return rig.own_mask(m, RATIO_SPECK)
 
 
 def plan_axes(cam):
@@ -370,7 +367,6 @@ def main():
         za = to_units('side', u=[u0, u1])['z']
         return float(max(za)), float(min(za))
 
-    pairs = {(p['front'], p['rear']) for p in []}
     used_r = set()
     S = []
     # S-3a the relation rule (11-23 user: "each view's strong information, and the parts' relations inside each view —
@@ -404,11 +400,7 @@ def main():
 
         def plan_parts():
             """the plan's parts along its length: (share f0, f1 nose → tail, width share of the widest, class)"""
-            cam = CAMS[FILES['top']]
-            pn = rig.project(cam, rig.gen_to_world(np.array([[0.0, 0.0, 0.5]])))[0][0]
-            pt = rig.project(cam, rig.gen_to_world(np.array([[0.0, 0.0, -0.5]])))[0][0]
-            ln = (pt - pn) / max(np.linalg.norm(pt - pn), 1e-9)
-            wd = np.array([-ln[1], ln[0]])
+            pn, ln, wd = plan_axes(CAMS[FILES['top']])
             yy, xx = np.nonzero(A['top'])
             P = np.stack([xx, yy], 1).astype(float)
             s, w = (P - pn) @ ln, (P - pn) @ wd
@@ -896,16 +888,22 @@ def main():
                 s_['y'] = float(np.mean(others))
         s_['difference'] = ('one view disagrees (1:3) — turned down here' if s_['odd_view'] else
                             ('structure difference (seen from one end only)' if s_.get('only') else 'consistent'))
-    rec['ratio_table'] = ratio_table(S, EXT, LOOP)
+    ratio = ratio_table(S, EXT, LOOP)
+    rec['scale_loop'] = ratio['loop']
     rec['structures'] = [{k: (round(v, 4) if isinstance(v, float) else v) for k, v in s_.items() if k != 'pic'} for s_ in S]
-    # (11-24 user: one table the tools work from, not tools each judging alone) the part table: every relation part —
-    # what each view read of it (its height, its extent across, its length range, by which view), the 1:3 vote over
-    # its heights, its place, and the tools the integration uses on it: keep (its cells the ballot would take out, where
-    # the views that read it show it), and, where one end view alone read another height, copy (the plate that view's
-    # height made) and fill (its own place, when the first shape lacks it)
+    # (11-24 user: one table the tools work from, not tools each judging alone; 11-26 user: one record per part — the
+    # ratio table's rows and the part table were two records of the same parts) the part table: every part read by two
+    # views or more — what each view read of it (its height, its extent across, its length range), and, where two views
+    # read it on one axis, its place as a share of each view's own extent (shares) and the spread between them; for a
+    # relation part also the 1:3 vote over its heights, its place, and the tools the integration uses on it: keep (its
+    # cells the ballot would take out, where the views that read it show it), and, where one end view alone read
+    # another height, copy (the plate that view's height made) and fill (its own place, when the first shape lacks it)
+    rows = {q['structure']: q for q in ratio['parts']}
     table = []
     for i, s_ in enumerate(S):
-        if not s_.get('relation') or len(s_.get('seen', [])) < 2:
+        sid = f'S{i:02d}'
+        rel = bool(s_.get('relation')) and len(s_.get('seen', [])) >= 2
+        if not rel and sid not in rows:
             continue
         h = s_.get('heights', {})
         readings = {}
@@ -918,13 +916,16 @@ def main():
             if v in ('side', 'top'):
                 r_['length'] = [round(float(min(s_['z0'], s_['z1'])), 4), round(float(max(s_['z0'], s_['z1'])), 4)]
             readings[v] = r_
-        odd = s_.get('odd_view') if s_.get('odd_view') in ('front', 'rear') else None
-        tools = ['keep'] + (['copy', 'fill'] if odd and s_['kind'] in ('band', 'line') else [])
-        table.append(dict(id=f'P{len(table):02d}', structure=f'S{i:02d}', kind=s_['kind'], views=readings,
-                          read_by=s_.get('read_by') or [k for k in h if k != odd],
-                          vote=dict(heights={k: round(float(v), 4) for k, v in h.items()}, odd=odd),
-                          place={k: round(float(s_[k]), 4) for k in ('x0', 'x1', 'y', 'thick', 'z0', 'z1')}, tools=tools,
-                          ratios=next((q for q in rec['ratio_table']['parts'] if q['structure'] == f'S{i:02d}'), None)))
+        e = dict(id=f'P{len(table):02d}', structure=sid, kind=s_['kind'], views=readings)
+        if sid in rows:
+            e.update(shares=rows[sid]['shares'], spread=rows[sid]['spread'], worst=rows[sid]['worst'])
+        if rel:
+            odd = s_.get('odd_view') if s_.get('odd_view') in ('front', 'rear') else None
+            e.update(read_by=s_.get('read_by') or [k for k in h if k != odd],
+                     vote=dict(heights={k: round(float(v), 4) for k, v in h.items()}, odd=odd),
+                     place={k: round(float(s_[k]), 4) for k in ('x0', 'x1', 'y', 'thick', 'z0', 'z1')},
+                     tools=['keep'] + (['copy', 'fill'] if odd and s_['kind'] in ('band', 'line') else []))
+        table.append(e)
     rec['part_table'] = table
     # object frame and body line (stage 3 reads them): the generator's axes (the cameras are no longer turned to fit),
     # centred between the views; the body's centre line from the front's and the rear's centre columns
@@ -944,11 +945,13 @@ def main():
     rec['turned_down'] = [dict(structure=f'S{i:02d}', view=s_['odd_view'], heights=s_['heights'], weight=ST_DOWN) for i, s_ in enumerate(S) if s_['odd_view']]
     json.dump(rec, open(os.path.join(out, 'structure.json'), 'w'), indent=1, ensure_ascii=False, default=float)
     draw(A, fr, rr, sd, sc_side, S, rec, os.path.join(out, 'struct.png'), os.path.basename(os.path.dirname(os.path.abspath(vdir))))
-    lp = rec['ratio_table']['loop']
-    print(f'[struct] ratio table: scales {lp.get("scale")}, pairs ' + ', '.join(f'{q["axis"]} {"/".join(q["views"])} {q["ratio"]}' for q in lp.get('pairs', []))
-          + f'; {len(rec["ratio_table"]["parts"])} parts compared', flush=True)
-    for q in rec['ratio_table']['parts']:
-        print(f'  {q["structure"]} {q["kind"]:7s} 차이 {q["spread"]} 비율 {q["shares"]}', flush=True)
+    lp = rec['scale_loop']
+    print(f'[struct] scale loop: scales {lp.get("scale")}, pairs ' + ', '.join(f'{q["axis"]} {"/".join(q["views"])} {q["ratio"]}' for q in lp.get('pairs', []))
+          + f'; part table {len(table)} parts ({sum(1 for e in table if "tools" in e)} relation, '
+          f'{sum(1 for e in table if "shares" in e)} compared as shares)', flush=True)
+    for e in table:
+        if 'shares' in e:
+            print(f'  {e["id"]} {e["structure"]} {e["kind"]:7s} 차이 {e["spread"]} 비율 {e["shares"]}', flush=True)
     print(f'[struct] {len(S)} structures ({sum(1 for s_ in S if s_["kind"] == "contact")} contact groups); turned down {rec["turned_down"]}; '
           f'checks {rec["checks"]}; notes {rec["notes"]}', flush=True)
     for i, s_ in enumerate(S):

@@ -125,29 +125,18 @@ def extent_fit(cams, A, e, ratio, Ps, lo=None, hi=None):
                 sensitivity_deg=round(float(min(sens, 99.0)), 2), misfit=round(float(abs(h - want) / want), 4), aspect=round(float(Hf / Wf), 4), plan_ratio=round(ratio, 4))
 
 
-def _clean(m, speck=0.002):
-    lab, n = ndimage.label(m)
-    if n == 0:
-        return m
-    sz = np.bincount(lab.ravel())[1:]
-    return np.isin(lab, 1 + np.nonzero(sz >= speck * sz.max())[0])
+SPECK = 0.002                                         # pieces under this share of the biggest are specks
 
 
-def rough_body(cams, A, n=140):
-    """(PITCH_CAL) world points inside both the side's and the plan's outlines through their cameras"""
-    g = np.linspace(-0.5, 0.5, n)
-    X, Y, Z = np.meshgrid(g, g, g, indexing='ij')
-    P = np.stack([X.ravel(), Y.ravel(), Z.ravel()], 1)
-    keep = np.ones(len(P), bool)
-    for f in (SIDE, TOP):
-        uv, _ = rig.project(cams[f], rig.gen_to_world(P))
-        u, v = np.round(uv[:, 0]).astype(int), np.round(uv[:, 1]).astype(int)
-        ok = (u >= 0) & (u < S) & (v >= 0) & (v < S)
-        hit = np.zeros(len(P), bool)
-        m = _clean(A[f])
-        hit[ok] = m[v[ok], u[ok]]
-        keep &= hit
-    return rig.gen_to_world(P[keep])
+def rough_body(cams, A):
+    """(PITCH_CAL) world points inside both the side's and the plan's outlines through their cameras (the visual hull
+    of those two views, cameras.Hull on the CPU)"""
+    import torch
+    from image_to_3d.camera.cameras import Hull
+    fs = (SIDE, TOP)
+    H = Hull([dict(alpha=torch.from_numpy(rig.own_mask(A[f], SPECK)), fov=cams[f][1]) for f in fs], device='cpu')
+    occ = H.occupancy({k: cams[f][0] for k, f in enumerate(fs)}, range(len(fs)))
+    return H.W[torch.from_numpy(occ.ravel())].numpy().astype(np.float64)
 
 
 def outline_iou(Pw, cam, m):
@@ -207,7 +196,7 @@ def estimate(vdir, cams=None):
             if r2['misfit'] <= FIT_TOL and S_LIM[0] <= r2['scale'] <= S_LIM[1] and r2['sensitivity_deg'] <= MAX_SD:
                 if 'body' not in out:
                     out['body'] = rough_body(cams, A)
-                m_ = _clean(A[e])
+                m_ = rig.own_mask(A[e], SPECK)
                 i_up = outline_iou(out['body'], camera_at(cams[e], r['pitch']), m_)
                 i_dn = outline_iou(out['body'], camera_at(cams[e], r2['pitch']), m_)
                 r['sign'] = dict(above=dict(pitch=r['pitch'], iou=round(i_up, 3)), below=dict(pitch=r2['pitch'], iou=round(i_dn, 3)))

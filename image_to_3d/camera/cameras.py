@@ -169,8 +169,9 @@ class Hull:
     one the views carve each other away. (Silhouette coherence for camera calibration — Hernández, Schmitt & Cipolla,
     PAMI 2007 — here as a plain search over a few angles per view.)"""
 
-    def __init__(self, views, k=128, S=256):
-        g = torch.linspace(-0.55, 0.55, k, device='cuda')
+    def __init__(self, views, k=128, S=256, device='cuda'):
+        self.dev = device
+        g = torch.linspace(-0.55, 0.55, k, device=self.dev)
         P = torch.stack(torch.meshgrid(g, g, g, indexing='ij'), -1).reshape(-1, 3)
         self.W = torch.stack([P[:, 0], -P[:, 2], P[:, 1]], 1)
         self.k = k
@@ -180,7 +181,7 @@ class Hull:
         self.fov = [v['fov'] for v in views]
 
     def project(self, c2w, fov):
-        w2c = torch.tensor(np.linalg.inv(c2w), dtype=torch.float32, device='cuda')
+        w2c = torch.tensor(np.linalg.inv(c2w), dtype=torch.float32, device=self.dev)
         c = self.W @ w2c[:3, :3].T + w2c[:3, 3]
         f = (self.S / 2) / np.tan(fov / 2)
         u = (self.S / 2 + f * c[:, 0] / -c[:, 2]).long()
@@ -190,7 +191,7 @@ class Hull:
 
     def occupancy(self, cams, ids):
         """The hull of the views ids alone (k, k, k), indexed (x, z, −y) of the render frame — none: the whole cube."""
-        inside = torch.ones(len(self.W), dtype=torch.bool, device='cuda')
+        inside = torch.ones(len(self.W), dtype=torch.bool, device=self.dev)
         for i in ids:
             u, v, ok = self.project(cams[i], self.fov[i])
             inside &= ok & self.alpha[i][v, u]
@@ -199,14 +200,14 @@ class Hull:
     def coherence(self, cams, ids):
         """Mean over the views of IoU(hull seen through the view, the view's outline). cams: c2w per view id."""
         proj = {i: self.project(cams[i], self.fov[i]) for i in ids}
-        inside = torch.ones(len(self.W), dtype=torch.bool, device='cuda')
+        inside = torch.ones(len(self.W), dtype=torch.bool, device=self.dev)
         for i in ids:
             u, v, ok = proj[i]
             inside &= ok & self.alpha[i][v, u]
         res = []
         for i in ids:
             u, v, ok = proj[i]
-            m = torch.zeros(self.S, self.S, dtype=torch.bool, device='cuda')
+            m = torch.zeros(self.S, self.S, dtype=torch.bool, device=self.dev)
             sel = inside & ok
             m[v[sel], u[sel]] = True
             a = self.alpha[i]
@@ -1082,25 +1083,6 @@ def fit_coherent(vdir, odir, ids=None):
         from image_to_3d.camera import view_pitch
         view_pitch.apply(odir, {f: r_ for f, r_ in pitch_rec.items() if isinstance(r_, dict)})
         json.dump(pitch_rec, open(os.path.join(odir, 'pitch_fit.json'), 'w'), indent=1)
-    # CAM_FRONT_REDRAW=1 (11-26 user, a test; off by default): the front drawn from above or below (its pitch, above)
-    # drawn again as the level front camera sees it — the picture's plane through the object's centre facing the front
-    # (front_redraw) — and its camera put back level, before the depth witnesses read it: every later stage, the
-    # generator too, reads a level front. The other views as they are
-    if os.environ.get('CAM_FRONT_REDRAW', '0') == '1' and pitch_rec is not None:
-        for i in ids:
-            f = views[i]['frame']['file_path']
-            r_ = pitch_rec.get(f)
-            if not f.startswith('view00') or not (isinstance(r_, dict) and not r_.get('abstained') and r_.get('pitch')):
-                continue
-            level = camera(c2w0[i], ang[i][0], ang[i][1] - r_['pitch'], ang[i][2])
-            for g in (f, f[:-4] + '_added.png'):
-                if os.path.exists(os.path.join(odir, g)):
-                    front_redraw(os.path.join(odir, g), cams[i], level, views[i]['fov'])
-            r_['redrawn_level'] = True
-            ang[i], cams[i] = (ang[i][0], ang[i][1] - r_['pitch'], ang[i][2]), level
-            print(f'[cameras] {f}: drawn again for the level front camera (its pitch {r_["pitch"]:+.1f}° taken out, '
-                  f'CAM_FRONT_REDRAW)', flush=True)
-        json.dump(pitch_rec, open(os.path.join(odir, 'pitch_fit.json'), 'w'), indent=1)
     # (11-26 user) the axis scale of 11-21 (each picture scaled along its two axes apart, axis_scale.py) removed: it
     # changed the drawings the generator reads. The views' proportions are compared instead, each view one scale, in
     # the structure stage's ratio table (struct_stage.py) — the pictures stay as drawn
@@ -1129,32 +1111,6 @@ def fit_coherent(vdir, odir, ids=None):
               open(os.path.join(odir, 'camera_fit.json'), 'w'), indent=1)
     print(f'[cameras] silhouette coherence {base:.3f} (rig) → {fin:.3f} (fitted)', flush=True)
     return recs
-
-
-def front_redraw(path, c_from, c_to, fov):
-    """(CAM_FRONT_REDRAW) the picture at path, taken by c_from, as c_to sees the plane through the origin facing c_to:
-    each pixel of c_to's picture its ray met with that plane, the point read in c_from's picture (bilinear) — written
-    over path. A plane, so a part off it moves a little (its depth times the angle's sine); no shape is used"""
-    from scipy import ndimage
-    img = Image.open(path)
-    mode = img.mode
-    a = np.asarray(img.convert('RGBA')).astype(np.float32)
-    S_ = a.shape[0]
-    f = 1.0 / np.tan(fov / 2)
-    vv, uu = np.mgrid[:S_, :S_]
-    x = (uu + 0.5) / S_ * 2 - 1
-    y = 1 - (vv + 0.5) / S_ * 2
-    d = np.stack([x / f, y / f, -np.ones_like(x)], -1) @ c_to[:3, :3].T
-    o = c_to[:3, 3]
-    n = -c_to[:3, 2]
-    t = -(o @ n) / (d @ n)
-    P = o + t[..., None] * d
-    c = np.concatenate([P, np.ones((S_, S_, 1))], -1) @ np.linalg.inv(c_from).T
-    w = -c[..., 2]
-    us = (c[..., 0] * f / w + 1) / 2 * S_ - 0.5
-    vs = (1 - c[..., 1] * f / w) / 2 * S_ - 0.5
-    out = np.stack([ndimage.map_coordinates(a[..., k], [vs, us], order=1, mode='constant', cval=0) for k in range(4)], -1)
-    Image.fromarray(out.clip(0, 255).astype(np.uint8), 'RGBA').convert(mode).save(path)
 
 
 if __name__ == '__main__':

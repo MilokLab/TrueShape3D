@@ -25,6 +25,17 @@ def load(vdir):
             for fr in meta['frames']}
 
 
+def own_mask(m, speck):
+    """a picture's object without its specks: the pieces under `speck` of the biggest piece taken out (one function
+    for the camera stage's pitch, 0.002, and the structure stage's ratios, 0.005)"""
+    from scipy import ndimage
+    lab, n = ndimage.label(m)
+    if n == 0:
+        return m
+    sz = np.bincount(lab.ravel())[1:]
+    return np.isin(lab, 1 + np.nonzero(sz >= speck * sz.max())[0])
+
+
 def gen_to_world(p):
     p = np.asarray(p, np.float64)
     return np.stack([p[..., 0], -p[..., 2], p[..., 1]], -1)

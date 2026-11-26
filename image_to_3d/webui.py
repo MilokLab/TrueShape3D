@@ -74,18 +74,14 @@ SWITCHES = {
     # (11-23 user, later) the thin lines a switch again (on by default): the line pieces it adds can be what makes
     # thin-lined objects look untidy (the paraglider's lines) — to see with and without
     'lines': (True, 'arg --lines'),
-    # (11-25 user) four functions of 11-22…11-24 as switches, off by default — the user runs with them off and on and
-    # judges the shapes: the axis scale (camera/axis_scale.py; 11-26 user: removed), the closing patch by two views (mesh/solidify.py), the
-    # vote's adding by two views and the veto (evidence/ballot_roles.py), the relation rule (structure stage relation
-    # parts + part table + evidence/relation.py; off runs the structure stage of 11-20). (11-26 user: the relation
-    # rule no switch — always on, after the 30-run test: the rocket's four fins back, no other object changed; the
-    # closing patch by two views likewise always on, its pieces held as a one-view patch is but for the rim's depths)
+    # (11-25 user, a test switch, off) the vote's adding by two views and the veto (evidence/ballot_roles.py). Of the
+    # four test switches of 11-25 the axis scale was removed and the relation rule and the closing patch made always
+    # on after the user's 30-run test (11-26)
     'vote2': (False, 'env EV_VOTE_ADD2=1'),
     # (11-26 user) the front camera's angle: the end views' pitch calibrated (view_pitch.py PITCH_CAL: level within 18 %,
     # each view on its own) and the generator reading the front through its own camera (generate_mv CAM_FRONT_ABS — it
     # put the front on its fixed level pose before)
     'camfront': (False, 'env PITCH_CAL=1 CAM_FRONT_ABS=1'),
-    # (11-24 user) no test switches: the vote's adding by two views and every axis scaled are the one path
     # (11-18 user) the texture has no switch: the texture flow on the finished shape at 1024, the drawings' detail
     # added on it (the palette repaint and the per-region paints gone with the blended projection)
 }

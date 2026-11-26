@@ -50,9 +50,12 @@ def apply(occ, remove, add, views, fov, struct_dir, min_px, insil):
     P = ((np.argwhere(np.ones((G,) * 3, bool)) + 0.5) / G - 0.5).reshape((G,) * 3 + (3,))
     cell = 1.0 / G
     plates = [dict(t, **({'kind': t['kind']})) for t in St if t.get('kind') in ('band', 'line', 'fplate')]
-    # the part table (a structure.json written before it: its relation parts as the table, keep only)
+    # the part table's relation parts (those with tools; the table holds every part two views read — 11-26) — a
+    # structure.json written before it: its relation parts as the table, keep only
     table = sd.get('part_table')
-    if table is None:
+    if table is not None:
+        table = [e for e in table if e.get('tools')]
+    else:
         table = [dict(id=f'P{k:02d}', kind=t['kind'], read_by=t.get('read_by') or list(t.get('heights', {})),
                       vote=dict(heights=t.get('heights', {}), odd=None), tools=['keep'],
                       place={q: t[q] for q in ('x0', 'x1', 'y', 'thick', 'z0', 'z1')})
