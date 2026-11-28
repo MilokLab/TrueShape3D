@@ -26,7 +26,7 @@ import time
 
 import numpy as np
 import torch
-from PIL import Image, ImageDraw
+from PIL import Image
 from image_to_3d.paths import label_font
 from scipy import ndimage
 from scipy.spatial import cKDTree
