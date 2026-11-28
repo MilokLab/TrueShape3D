@@ -16,12 +16,11 @@ Within a view: a model whose ballots split (under 2/3 alike) abstains there; the
 and only with two different models in that majority. Across the views:
   removed  two views or more say empty, none says present or agree — and no ballot of any view, the checker's too,
            calls the cell present or agreeing (the veto; a part was lost before to one view's 'empty')
-  added    (switch EV_VOTE_ADD2, 11-25 user: off by default) off — the rule of 11-16: a view says present, none says
-           empty, every picture's outline holds the cell; on — two views or more show it present, each on its own
-           picture (the cells a view calls present, projected on that view's picture as cells' footprints, cover the
-           cell's place there), none says empty and no ballot of any view, the checker's too, does (the veto), every
-           picture's outline holds the cell (11-24 user: removing's rule, two views and the veto). Either way the added
-           cells touch the shape or come three or more together
+  added    two views or more show it present, each on its own picture (the cells a view calls present, projected
+           on that view's picture as cells' footprints, cover the cell's place there), none says empty and no ballot
+           of any view, the checker's too, does (the veto), every picture's outline holds the cell (11-24 user:
+           removing's rule, two views and the veto; 11-28 user: always — the switch EV_VOTE_ADD2 and the one-view rule
+           of 11-16 gone after the 7-object test). The added cells touch the shape or come three or more together
   else     unknown — the cell stays as it is (11-13 user: parts were lost before to 'unknown')
 
 How it came to this (11-13 … 11-16, test/1113_c, test/1116_a, test/1116_b; five objects, the user's verdicts on the
@@ -49,8 +48,6 @@ REM = {'MoGe-2': (3, 'moge2'), 'DA3': (1, 'da3'), 'MapAnything': (1, 'mapanythin
 ADD = {'MoGe-2': (3, 'moge2'), 'MapAnything': (2, 'mapanything'), 'DA3': (1, 'da3')}
 TRANSFORMS = {'moge2': ['pitch+2', 'zoom0.87'], 'vggt': ['zoom0.87'], 'da3': [], 'mapanything': ['blur1.5']}
 CHECKER = ('vggt', ['orig'] + TRANSFORMS['vggt'])
-# (11-25 user) the vote's adding by two views and the veto (11-24) a switch, off by default: off is the 11-16 rule
-ADD_TWO = os.environ.get('EV_VOTE_ADD2', '0') == '1'
 
 
 def runs():
@@ -239,49 +236,44 @@ def decide(views, wdir, occ, insil, fov, tol):
             if b is not None:
                 pa |= b[1] | b[2]
     remove &= ~pa
-    n_two = None
-    if ADD_TWO:
-        # (11-24 user) adding by removing's rule — two views and the veto — with each view's word read on its own picture,
-        # at the views' one scale: a view's 'present' cell takes its depth from that view's witnesses, and two views'
-        # witnesses seldom put a missing part in one 32³ cell (11-24: no cell added on four objects when the two words had
-        # to meet in 3D). So the cells a view calls present are projected on its picture, each as a cell's footprint; a
-        # cell counts a view when its place on that view's picture lies in that view's footprints. Added: two views or
-        # more, no view's word empty, no ballot of any view (the checker's too) empty, inside every picture's outline
-        pe = np.zeros((G,) * 3, bool)
-        for v in views:
-            for m, a in sorted({(m, a) for _, m, a in slate(REM) + slate(ADD)} | {(CHECKER[0], 'fused')}):
-                b = ballot(m, a, v)
-                if b is not None:
-                    pe |= b[0]
-        idx = np.argwhere(np.ones((G,) * 3, bool))
-        mid = np.array([[G // 2] * 3, [G // 2 + 1, G // 2, G // 2], [G // 2, G // 2 + 1, G // 2], [G // 2, G // 2, G // 2 + 1]])
-        shown = np.zeros(len(idx), int)
-        for k, v in enumerate(views):
-            c2w = views[v][0]
-            uv = np.round(I.project_cells(idx, c2w, fov)).astype(int)
-            o = I.project_cells(mid, c2w, fov)
-            h = max(1, int(round(np.sort(np.linalg.norm(o[1:] - o[0], axis=1))[-2:].mean() / 2)))   # (half a cell's step)
-            ok = (uv[:, 0] >= 0) & (uv[:, 0] < S) & (uv[:, 1] >= 0) & (uv[:, 1] < S)
-            mine = (A_[k] == 1).reshape(-1) & ok
-            foot = np.zeros((S, S), bool)
-            foot[uv[mine, 1], uv[mine, 0]] = True
-            foot = ndimage.binary_dilation(foot, structure=np.ones((2 * h + 1, 2 * h + 1), bool))
-            on = np.zeros(len(idx), bool)
-            on[ok] = foot[uv[ok, 1], uv[ok, 0]]
-            shown += on
-        shown = shown.reshape((G,) * 3)
-        add = ~occ & (A_ == 1).any(0) & (shown >= 2) & ~(A_ == -1).any(0) & ~pe & insil
-        n_two = int((~occ & (A_ == 1).any(0) & (shown >= 2) & insil).sum())
-    else:
-        # (the 11-16 rule) a view says present, none says empty, inside every picture's outline
-        add = ~occ & (A_ == 1).any(0) & ~(A_ == -1).any(0) & insil
+    # (11-24 user) adding by removing's rule — two views and the veto — with each view's word read on its own picture,
+    # at the views' one scale: a view's 'present' cell takes its depth from that view's witnesses, and two views'
+    # witnesses seldom put a missing part in one 32³ cell (11-24: no cell added on four objects when the two words had
+    # to meet in 3D). So the cells a view calls present are projected on its picture, each as a cell's footprint; a
+    # cell counts a view when its place on that view's picture lies in that view's footprints. Added: two views or
+    # more, no view's word empty, no ballot of any view (the checker's too) empty, inside every picture's outline
+    pe = np.zeros((G,) * 3, bool)
+    for v in views:
+        for m, a in sorted({(m, a) for _, m, a in slate(REM) + slate(ADD)} | {(CHECKER[0], 'fused')}):
+            b = ballot(m, a, v)
+            if b is not None:
+                pe |= b[0]
+    idx = np.argwhere(np.ones((G,) * 3, bool))
+    mid = np.array([[G // 2] * 3, [G // 2 + 1, G // 2, G // 2], [G // 2, G // 2 + 1, G // 2], [G // 2, G // 2, G // 2 + 1]])
+    shown = np.zeros(len(idx), int)
+    for k, v in enumerate(views):
+        c2w = views[v][0]
+        uv = np.round(I.project_cells(idx, c2w, fov)).astype(int)
+        o = I.project_cells(mid, c2w, fov)
+        h = max(1, int(round(np.sort(np.linalg.norm(o[1:] - o[0], axis=1))[-2:].mean() / 2)))   # (half a cell's step)
+        ok = (uv[:, 0] >= 0) & (uv[:, 0] < S) & (uv[:, 1] >= 0) & (uv[:, 1] < S)
+        mine = (A_[k] == 1).reshape(-1) & ok
+        foot = np.zeros((S, S), bool)
+        foot[uv[mine, 1], uv[mine, 0]] = True
+        foot = ndimage.binary_dilation(foot, structure=np.ones((2 * h + 1, 2 * h + 1), bool))
+        on = np.zeros(len(idx), bool)
+        on[ok] = foot[uv[ok, 1], uv[ok, 0]]
+        shown += on
+    shown = shown.reshape((G,) * 3)
+    add = ~occ & (A_ == 1).any(0) & (shown >= 2) & ~(A_ == -1).any(0) & ~pe & insil
+    n_two = int((~occ & (A_ == 1).any(0) & (shown >= 2) & insil).sum())
     n_one = int((~occ & (A_ == 1).any(0) & insil).sum())
     # the touch: added cells touch the shape or come three or more together
     lab, n = ndimage.label(add, structure=np.ones((3, 3, 3)))
     near = ndimage.binary_dilation(occ, structure=np.ones((3, 3, 3)))
     add = np.isin(lab, [i for i in range(1, n + 1) if (lab == i).sum() >= 3 or (near & (lab == i)).any()])
     return remove, add, dict(ballots_used=sorted({f'{m}/{a}' for (m, a, v), b in cache.items() if b is not None}),
-                             add_candidates=n_one, add_two_views=n_two, add_rule='two views + veto' if ADD_TWO else 'one view (11-16)',
+                             add_candidates=n_one, add_two_views=n_two, add_rule='two views + veto',
                              unknown_cells=int(((R_ != 0).any(0) & ~remove & occ).sum() + ((A_ != 0).any(0) & ~add & ~occ).sum()))
 
 

@@ -25,7 +25,6 @@ import json
 import os
 
 import numpy as np
-from scipy import ndimage
 from PIL import Image
 
 from image_to_3d.camera import rig
@@ -41,24 +40,7 @@ FIT_TOL = float(os.environ.get('PITCH_FIT_TOL', '0.05'))  # the aspect matched w
 LAM_S = float(os.environ.get('PITCH_LAM_S', '0.2'))      # the outline: auxiliary
 LAM_G = float(os.environ.get('PITCH_LAM_G', '1.0'))
 LAM_R = float(os.environ.get('PITCH_LAM_R', '0.5'))      # the prior: a pitch costs (θ / 30°)² of a matched pixel's error
-BAND = float(os.environ.get('PITCH_BAND', '40'))
-# PITCH_CAL=1 (11-26 user, with CAM_FRONT_ABS — the web page's one switch 'front camera'): the estimate calibrated on
-# assets rendered with the front at 0° and 15° (test/1126_pitchcheck, 8 objects): the drawing's height read from its
-# aspect lies on a V-shaped curve of the pitch (looking down or up both make a long object taller; its bottom near
-# −3…−5°, the rig's perspective), so near level a few % of the views' proportions read as several degrees (a level rear
-# found at +7.5° or −9°). (1) a view whose height is within PITCH_CAL_EXCESS (18 %) of the curve's lowest is level —
-# the level views measured −7.9…+12.2 %, the 15° fronts +25…+52 %; (2) no front ↔ rear agreement rule — it threw away
-# fronts found right (14° of 15°) for a rear read wrong; (3) a view whose height does not follow the pitch stays
-# abstained as before (a crane: ±99° per 3 %). The sign is not told by the height: the range (PITCH_LO…PITCH_HI) takes
-# a view as seen from above
-PITCH_CAL = os.environ.get('PITCH_CAL', '0') == '1'
-# the sign (above or below), which the height does not tell: of the two pitches giving the drawing's height (the V's two
-# sides), the one whose rough body (the side's and the plan's outlines together) through the end camera fits the
-# drawing's outline better — below only when it fits by SIGN_MARGIN (0.02 IoU) more; else above (the range's way).
-# Assets rendered at +15° and −15° (test/1126_pitchcheck): 10 of 10 (the below ones by 0.061–0.093, two above ones
-# within 0.009)
-SIGN_MARGIN = float(os.environ.get('PITCH_SIGN_MARGIN', '0.02'))
-CAL_EXCESS = float(os.environ.get('PITCH_CAL_EXCESS', '0.18'))         # px of 1024: a match must land this near its prediction
+BAND = float(os.environ.get('PITCH_BAND', '40'))         # px of 1024: a match must land this near its prediction
 SIDE, ENDS, TOP = 'view01_azim090.png', ('view00_azim000.png', 'view02_azim180.png'), 'view04_top.png'
 
 
@@ -91,7 +73,7 @@ def plan_ratio(cams, top):
     return float(np.ptp(P[:, 0]) / max(np.ptp(P[:, 1]), 1e-6))
 
 
-def extent_fit(cams, A, e, ratio, Ps, lo=None, hi=None):
+def extent_fit(cams, A, e, ratio, Ps):
     """The pitch from the extents: at pitch θ the end view's picture height is the side outline projected through the
     end camera (a turn about the width axis — the width plays no part), its width the plan's width; the drawing's own
     height / width must match. → (θ, scale, shift, curve) or None. Extremes of the whole projected outline are taken,
@@ -105,7 +87,7 @@ def extent_fit(cams, A, e, ratio, Ps, lo=None, hi=None):
     Ls = sx.max() - sx.min() + 1                              # the side's length in px (its own camera: rig scale)
     W_px = ratio * Ls                                         # the object's width at rig scale
     curve = []
-    for th in np.arange(RANGE[0] if lo is None else lo, (RANGE[1] if hi is None else hi) + 1e-6, 0.5):
+    for th in np.arange(RANGE[0], RANGE[1] + 1e-6, 0.5):
         uv, _ = rig.project(camera_at(cams[e], th), Ps)
         h = uv[:, 1].max() - uv[:, 1].min()                   # picture height of the object at θ, rig scale
         curve.append((float(th), float(h), float((uv[:, 1].max() + uv[:, 1].min()) / 2)))
@@ -117,39 +99,9 @@ def extent_fit(cams, A, e, ratio, Ps, lo=None, hi=None):
     dh = abs(hs[min(k + 1, len(hs) - 1)] - hs[max(k - 1, 0)]) / (curve[min(k + 1, len(hs) - 1)][0] - curve[max(k - 1, 0)][0])
     sens = 0.03 * want / max(dh, 1e-6)
     s = h / Hf
-    k0 = int(np.argmin(hs))
     return dict(pitch=th, scale=round(float(s), 4), shift=round(float(mid - (S / 2 + s * (cf - S / 2))), 2),
-                height_min=round(float(hs[k0]), 1), pitch_at_min=float(curve[k0][0]),
-                excess=round(float((want - hs[k0]) / max(hs[k0], 1e-6)), 4),
                 want_px=round(float(want), 1), height_px=round(float(h), 1), height_at_rig=round(float(hs[np.argmin(np.abs(np.array([c[0] for c in curve])))]), 1),
                 sensitivity_deg=round(float(min(sens, 99.0)), 2), misfit=round(float(abs(h - want) / want), 4), aspect=round(float(Hf / Wf), 4), plan_ratio=round(ratio, 4))
-
-
-SPECK = 0.002                                         # pieces under this share of the biggest are specks
-
-
-def rough_body(cams, A):
-    """(PITCH_CAL) world points inside both the side's and the plan's outlines through their cameras (the visual hull
-    of those two views, cameras.Hull on the CPU)"""
-    import torch
-    from image_to_3d.camera.cameras import Hull
-    fs = (SIDE, TOP)
-    H = Hull([dict(alpha=torch.from_numpy(rig.own_mask(A[f], SPECK)), fov=cams[f][1]) for f in fs], device='cpu')
-    occ = H.occupancy({k: cams[f][0] for k, f in enumerate(fs)}, range(len(fs)))
-    return H.W[torch.from_numpy(occ.ravel())].numpy().astype(np.float64)
-
-
-def outline_iou(Pw, cam, m):
-    """(PITCH_CAL) the rough body through cam, fitted to the picture's box (its framing free), against the picture's
-    outline: IoU"""
-    uv, _ = rig.project(cam, Pw)
-    ys, xs = np.nonzero(m)
-    u = (uv[:, 0] - uv[:, 0].min()) / max(np.ptp(uv[:, 0]), 1e-6) * (xs.max() - xs.min()) + xs.min()
-    v = (uv[:, 1] - uv[:, 1].min()) / max(np.ptp(uv[:, 1]), 1e-6) * (ys.max() - ys.min()) + ys.min()
-    pr = np.zeros(m.shape, bool)
-    pr[np.clip(np.round(v).astype(int), 0, S - 1), np.clip(np.round(u).astype(int), 0, S - 1)] = True
-    pr = ndimage.binary_fill_holes(ndimage.binary_closing(pr, iterations=3))
-    return float((pr & m).sum() / max((pr | m).sum(), 1))
 
 
 
@@ -173,10 +125,7 @@ def estimate(vdir, cams=None):
         r = extent_fit(cams, A, e, ratio, Ps)
         r['view'] = e
         why = None
-        if PITCH_CAL and r['excess'] < CAL_EXCESS:
-            why = (f'the drawing\'s height is within {CAL_EXCESS:.0%} of the level one ({r["excess"]:+.1%} over the curve\'s '
-                   f'lowest) — not measurably pitched (PITCH_CAL)')
-        elif r['misfit'] > FIT_TOL:
+        if r['misfit'] > FIT_TOL:
             why = (f'no pitch gives the drawing\'s aspect (nearest {r["misfit"]:.0%} off) — the views\' proportions disagree '
                    f'(the plan\'s width / length against the end view), not a camera angle')
         elif r['pitch'] in (RANGE[0], RANGE[1]):
@@ -190,31 +139,12 @@ def estimate(vdir, cams=None):
             alt = extent_fit(cams, A, e, 1.0 / max(ratio, 1e-6), Ps)
             if alt['misfit'] <= FIT_TOL:
                 r['note'] = f'the plan turned 90° would fit (pitch {alt["pitch"]}°) — its quarter turn may be wrong'
-        if PITCH_CAL and not why:
-            # (11-26 user) above or below: the two pitches' outlines against the drawing's (SIGN_MARGIN)
-            r2 = extent_fit(cams, A, e, ratio, Ps, lo=-35.0, hi=r['pitch_at_min'])
-            if r2['misfit'] <= FIT_TOL and S_LIM[0] <= r2['scale'] <= S_LIM[1] and r2['sensitivity_deg'] <= MAX_SD:
-                if 'body' not in out:
-                    out['body'] = rough_body(cams, A)
-                m_ = rig.own_mask(A[e], SPECK)
-                i_up = outline_iou(out['body'], camera_at(cams[e], r['pitch']), m_)
-                i_dn = outline_iou(out['body'], camera_at(cams[e], r2['pitch']), m_)
-                r['sign'] = dict(above=dict(pitch=r['pitch'], iou=round(i_up, 3)), below=dict(pitch=r2['pitch'], iou=round(i_dn, 3)))
-                if i_dn - i_up > SIGN_MARGIN:
-                    r2['sign'] = dict(r['sign'], read='below')
-                    r = r2
-                else:
-                    r['sign']['read'] = 'above'
-            else:
-                r['sign'] = dict(read='above (no pitch below fits)')
-        r['view'] = e
         r['abstained'] = why
         if why:
             r.update(found=dict(pitch=r['pitch'], scale=r['scale'], shift=r['shift']), pitch=0.0)
             r.pop('scale'), r.pop('shift')
         out[e] = r
-    out.pop('body', None)
-    if len(ends) == 2 and not PITCH_CAL and not any(out[e]['abstained'] for e in ends):
+    if len(ends) == 2 and not any(out[e]['abstained'] for e in ends):
         out['agreement_deg'] = round(abs(out[ends[0]]['pitch'] - out[ends[1]]['pitch']), 1)
         # (10-28 user) the front and the rear are seen from above by one sheet's eye: where their pitches part by more
         # than the two estimates' own uncertainty, the difference is the object pitched about its width — which the

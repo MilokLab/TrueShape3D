@@ -427,9 +427,6 @@ def main():
     rec['quality'] = a.quality
     # (11-23 user) the functions this run had on — read back from the logs before, now written down
     rec['switches'] = dict(fix=int(a.fix), facecut=int(a.facecut), align=int(a.align), lines=int(a.lines),
-                           # (11-25 user) the four test switches, from the environment (the web page's boxes)
-                           vote_add_two=int(os.environ.get('EV_VOTE_ADD2', '0') == '1'),
-                           front_camera=int(os.environ.get('PITCH_CAL', '0') == '1' and os.environ.get('CAM_FRONT_ABS', '0') == '1'),
                            **({'ref': a.ref} if getattr(a, 'ref', None) else {}))
     if a.imported:
         todo = [s_ for s_ in todo if s_ in IMPORT_STEPS]
