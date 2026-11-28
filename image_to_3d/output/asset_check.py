@@ -241,7 +241,7 @@ def file_report(path, crossing=None):
         r['A'].update(meshes=0)
         return r
     allV, allF, off = [], [], 0
-    texs, prim_c = [], []
+    prim_c = []
     for g, T in tris:
         V = trimesh.transform_points(np.asarray(g.vertices, np.float64), T)
         allV.append(V)

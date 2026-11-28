@@ -168,7 +168,7 @@ def main():
         im.save(os.path.join(out, base + '_src.png'))
         rgb = np.asarray(im.convert('RGB')).copy()
         msk = np.asarray(im)[..., 3] > 127
-        rgb, msk2, added = T.thicken(rgb, msk, tw / f) if tw > 0 else (rgb, msk, np.zeros_like(msk))
+        rgb, _, added = T.thicken(rgb, msk, tw / f) if tw > 0 else (rgb, msk, np.zeros_like(msk))
         al = np.where(added, 255, np.asarray(im)[..., 3]).astype(np.uint8)
         im2 = Image.fromarray(np.dstack([rgb, al]), 'RGBA')
         w, h = max(1, round(im.width * f)), max(1, round(im.height * f))

@@ -641,8 +641,8 @@ def dual_contour(inside, dist, lo, h, th, bvh, lv=None):
     dims = np.array(inside.shape)
     cells = dims - 1
     cid = lambda i, j, k: (i * cells[1] + j) * cells[2] + k
-    P, N, C = [], [], []                        # crossings, normals, their four cells; and the quads
-    quads, flip, FREE = [], [], []
+    P, C = [], []                               # crossings, their four cells
+    flip, FREE = [], []
     # (11-12 test; 11-16 default, SOLID_DC_FREE=σ voxels 1.5; 0 = off) an edge both of whose ends lie farther than SOLID_DC_FREE_AT voxels
     # from the generator's surface crosses a boundary the filling made (the escape fill's: a pickup's wheel arches),
     # with no generator plane near it — its nearest one is some other surface, its normal points anywhere, the QEF's

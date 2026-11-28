@@ -3,6 +3,7 @@ the dense surface's own smoothing and the planar merge taken out). No learned co
 
 usage: post_mesh.py <dense.ply> <out dir> <voxel>
        post_mesh.py --guard <lod.ply> <out.ply> <voxel>   a LOD's reduction checked (guard(); make_asset's bake and lod)
+       post_mesh.py --untangle <mesh.ply> <voxel> <record.json>   the delivered mesh's crossings undone in place (make_asset's lines step, last)
   → <out>/smooth.ply (step 2: the normal map's source), <out>/hull.ply (step 4: the mesh Blender finishes),
     <out>/post_mesh.json
 
@@ -44,7 +45,22 @@ from image_to_3d.mesh import surface_denoise as SD
 EDGE = float(os.environ.get('POST_EDGE', '2.8'))
 SIGMA = float(os.environ.get('POST_SIGMA', '2.5'))
 PMP = os.environ.get('PMP_REMESH', os.path.join(paths.HOME, 'bin', 'pmp_remesh'))
-PMP_TIMEOUT = float(os.environ.get('PMP_TIMEOUT', '300'))   # (s; a finished run takes 1–2 min)
+# (11-28) the remesher's time limit, in its own CPU seconds (it runs on one core): a finished run takes about PMP_RATE
+# (400) CPU s per million faces squared at most (28 test runs: 0.17 M 7–10 s … 0.5 M 60–83 s; the rate 190–390), so a
+# run past PMP_SLACK (3) times that is taken as stuck — within PMP_MIN (60) … PMP_CPU_MAX (600) s. Wall time is no
+# measure of it: with a game running beside it the same input took 39 s alone and 122 s with four others, at the same
+# CPU time; PMP_TIMEOUT (1800 s of wall time) is the last guard. (The fixed 300 s of wall time before: the one run of
+# 28 that hit it, a crane, finished in 131 s when its input was made again — no input that stops it was found in 7.)
+PMP_TIMEOUT = float(os.environ.get('PMP_TIMEOUT', '1800'))
+PMP_CPU_MAX = float(os.environ.get('PMP_CPU_MAX', '600'))
+PMP_MIN = float(os.environ.get('PMP_MIN', '60'))
+PMP_RATE = float(os.environ.get('PMP_RATE', '400'))
+PMP_SLACK = float(os.environ.get('PMP_SLACK', '3'))
+
+
+def pmp_limit(n_faces):
+    """The remesher's CPU-time limit (s) for an input of n_faces."""
+    return float(np.clip(PMP_SLACK * PMP_RATE * (n_faces / 1e6) ** 2, PMP_MIN, PMP_CPU_MAX))
 
 
 def remesh(V, F, voxel, out_dir):
@@ -58,15 +74,27 @@ def remesh(V, F, voxel, out_dir):
     # windscreen, roof and rear window ran into one smooth shell — those creases fold a few degrees, no fold line keeps
     # them; at 0.1 the remesher keeps triangles there: the car 254 k → 534 k faces)
     # (11-10) a time limit: on some inputs the program never ends (11-09 a container ship, 609,490 faces, still running
-    # after 65 min where the same ship's other seed took 2 min) — the caller then keeps the even mesh it gave
-    try:
-        r = subprocess.run([PMP, a, b, str(0.5 * voxel), str(23 * voxel), str(0.1 * voxel), '30', '5'],
-                           capture_output=True, text=True, timeout=PMP_TIMEOUT)
-    except subprocess.TimeoutExpired:
+    # after 65 min where the same ship's other seed took 2 min) — the caller then keeps the even mesh it gave (11-28:
+    # untangled and its holes closed as the remesher's would be)
+    import resource
+    import signal
+    limit = int(np.ceil(pmp_limit(len(F))))
+
+    def cpu_cap():                                   # (in the child: SIGXCPU past `limit` CPU seconds, SIGKILL 5 s on)
+        resource.setrlimit(resource.RLIMIT_CPU, (limit, limit + 5))
+
+    def gone(why):
         for f in (a, b):
             if os.path.exists(f):
                 os.remove(f)
-        raise TimeoutError(f'pmp_remesh did not finish in {PMP_TIMEOUT:.0f} s')
+        raise TimeoutError(f'pmp_remesh {why} ({len(F):,} faces)')
+    try:
+        r = subprocess.run([PMP, a, b, str(0.5 * voxel), str(23 * voxel), str(0.1 * voxel), '30', '5'],
+                           capture_output=True, text=True, timeout=PMP_TIMEOUT, preexec_fn=cpu_cap)
+    except subprocess.TimeoutExpired:
+        gone(f'did not finish in {PMP_TIMEOUT:.0f} s of wall time')
+    if r.returncode in (-signal.SIGXCPU, -signal.SIGKILL):
+        gone(f'did not finish in {limit} s of its own CPU time')
     print(r.stderr.strip(), flush=True)
     if r.returncode or not os.path.exists(b):
         raise RuntimeError(f'pmp_remesh failed ({r.returncode})')
@@ -206,6 +234,77 @@ def drop_fins(F):
     return F, dropped
 
 
+def close_holes(V, F):
+    """Every hole left closed (11-28: the closing's surface is closed; after the reduction's non-manifold repair 1 to 5
+    small loops of 3–8 edges stayed open on 8 of 28 test runs — shape.glb then not watertight). A loop of three edges
+    takes one face, a longer one a fan from a new vertex at its mean, the faces turned against the loop's own faces; a
+    loop that is one face's own three edges (a face touching the rest at its corners only) takes that face out. A loop
+    that passes a vertex twice is left as it is. → (V, F, loops closed, loops left)"""
+    V, F = np.asarray(V, np.float64), np.asarray(F)
+    he = np.concatenate([F[:, [0, 1]], F[:, [1, 2]], F[:, [2, 0]]])
+    key = np.sort(he, 1)
+    _, inv, cnt = np.unique(key, axis=0, return_inverse=True, return_counts=True)
+    open_he = he[cnt[inv.ravel()] == 1]
+    if not len(open_he):
+        return V, F, 0, 0
+    nxt = {}
+    pinched = set()
+    for a, b in open_he.tolist():
+        if a in nxt:
+            pinched.add(a)
+        nxt[a] = b
+    tri_at = {tuple(sorted(f)): i for i, f in enumerate(F.tolist())}
+    newV, newF, done, left, seen, drop = [], [], 0, 0, set(), []
+    for s in list(nxt):
+        if s in seen:
+            continue
+        loop, x, ok = [], s, True
+        while x not in seen:
+            seen.add(x)
+            loop.append(x)
+            if x in pinched or x not in nxt:
+                ok = False
+                break
+            x = nxt[x]
+        if not ok or x != s or len(loop) < 3:
+            left += 1
+            continue
+        # the loop's half-edges run a→b inside existing faces; the new faces run b→a
+        if len(loop) == 3 and tuple(sorted(loop)) in tri_at:
+            drop.append(tri_at[tuple(sorted(loop))])        # (a face alone on its three edges: taken out, not doubled)
+        elif len(loop) == 3:
+            newF.append([loop[0], loop[2], loop[1]])
+        else:
+            c = len(V) + len(newV)
+            newV.append(V[loop].mean(0))
+            for k in range(len(loop)):
+                newF.append([c, loop[(k + 1) % len(loop)], loop[k]])
+        done += 1
+    if drop:
+        F = np.delete(F, drop, axis=0)
+    if newV:
+        V = np.concatenate([V, np.array(newV)])
+    if newF:
+        F = np.concatenate([F, np.array(newF, F.dtype)])
+    return V, F, done, left
+
+
+def final_untangle(path, voxel, rec_path):
+    """The delivered mesh's crossings undone in place (11-28: hull.ply is untangled here, but stage 6's moves and the
+    lines step's pulls crossed faces again — the crane 14 → 56, the biplane 0 → 125 — and the 3D-print check failed on
+    23 of 28 runs; untangled after them: 56 → 4, 125 → 0). Its other data (vertex colours) kept. → record at rec_path"""
+    m = trimesh.load(path, process=False, force='mesh')
+    t = time.time()
+    V, moved, left = untangled(np.asarray(m.vertices, np.float64), np.asarray(m.faces), voxel)
+    if moved:
+        m.vertices = V
+        m.export(path)
+    rec = dict(untangled=moved, still_crossing=left, seconds=round(time.time() - t, 1))
+    json.dump(rec, open(rec_path, 'w'), indent=1)
+    print(f'[post_mesh] the delivered mesh untangled: {json.dumps(rec)}', flush=True)
+    return rec
+
+
 def guard(src, out, voxel):
     """A LOD's reduction kept as the master is (11-01 user: the master made right whatever its face count, the LODs cut
     it down): one vertex per place, degenerate faces, fins (drop_fins) and flat shells out, crossings untangled within
@@ -217,6 +316,7 @@ def guard(src, out, voxel):
     V, F = np.asarray(m.vertices, np.float64), np.asarray(m.faces, np.int64)
     F, fins = drop_fins(F)
     V, F, flat = drop_flat_shells(V, F, voxel)
+    V, F, holes, holes_left = close_holes(V, F)
     V, moved, left = untangled(V, F, voxel)
     V, apart = apart_coincident(V, F)
     trimesh.Trimesh(V, F, process=False).export(out)
@@ -226,7 +326,7 @@ def guard(src, out, voxel):
     it = integrity(V, F)
     rec = dict(faces=int(len(F)), open_edges=it['open_edges'], non_manifold_edges=it['non_manifold_edges'],
                watertight=it['watertight'], crossing_faces=left, untangled=moved, fins_dropped=fins,
-               flat_shells_dropped=flat, coincident_moved_apart=apart)
+               flat_shells_dropped=flat, coincident_moved_apart=apart, holes_closed=holes, holes_left=holes_left)
     json.dump(rec, open(out + '.json', 'w'), indent=1)
     print(f'[post_mesh] guard {os.path.basename(out)}: {json.dumps(rec)}', flush=True)
     return rec
@@ -234,9 +334,11 @@ def guard(src, out, voxel):
 
 def main():
     import cumesh
-    from image_to_3d.mesh.bvh import BVH
     if sys.argv[1] == '--guard':
         guard(sys.argv[2], sys.argv[3], float(sys.argv[4]))
+        return
+    if sys.argv[1] == '--untangle':
+        final_untangle(sys.argv[2], float(sys.argv[3]), sys.argv[4])
         return
     src, out, voxel = sys.argv[1], sys.argv[2], float(sys.argv[3])
     os.makedirs(out, exist_ok=True)
@@ -293,17 +395,20 @@ def main():
             print(f'[post_mesh] {e} — the adaptive remeshing skipped, the even mesh kept', flush=True)
     if done is not None:
         Vr, Fr = done
-        Vr, Fr, flat = drop_flat_shells(Vr, Fr, voxel)
-        Vr, n_moved, left = untangled(Vr, Fr, voxel)
-        rec['adapt'] = dict(faces=int(len(Fr)), flat_shells_dropped=flat, untangled=n_moved, still_crossing=left,
-                            seconds=round(time.time() - t, 1))
+        rec['adapt'] = dict(faces=int(len(Fr)))
     elif 'adapt' not in rec:
         rec['adapt'] = dict(skipped=f'no {PMP} (setup/install.sh builds it)')
+    # (11-28) on every path — the remesher's mesh or, when it was skipped, the even one (its crossings were left as
+    # they were: the crane's 631 faces): flat shells out, crossings untangled, the holes left closed
+    Vr, Fr, flat = drop_flat_shells(Vr, Fr, voxel)
+    Vr, Fr, holes, holes_left = close_holes(Vr, Fr)
+    Vr, n_moved, left = untangled(Vr, Fr, voxel)
+    rec['adapt'].update(flat_shells_dropped=flat, untangled=n_moved, still_crossing=left, seconds=round(time.time() - t, 1))
     Vr, apart = apart_coincident(Vr, Fr)
     from image_to_3d.output.asset_check import integrity
     it = integrity(Vr, Fr)
-    rec['hull'] = dict(faces=int(len(Fr)), coincident_moved_apart=apart, open_edges=it['open_edges'],
-                       non_manifold_edges=it['non_manifold_edges'], watertight=it['watertight'])
+    rec['hull'] = dict(faces=int(len(Fr)), coincident_moved_apart=apart, holes_closed=holes, holes_left=holes_left,
+                       open_edges=it['open_edges'], non_manifold_edges=it['non_manifold_edges'], watertight=it['watertight'])
     trimesh.Trimesh(Vr, Fr, process=False).export(os.path.join(out, 'hull.ply'))
     json.dump(rec, open(os.path.join(out, 'post_mesh.json'), 'w'), indent=1)
     print(f'[post_mesh] {json.dumps(rec)}', flush=True)

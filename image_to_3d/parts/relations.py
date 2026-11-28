@@ -395,7 +395,6 @@ def main():
     tick('relations start-up (interpreter, imports)')
     s2, views_dir, wdir, cache, out = sys.argv[1:6]
     os.makedirs(out, exist_ok=True)
-    tag = os.path.basename(os.path.normpath(out))
     t0 = time.time()
     rec = dict(stage2=s2, views=views_dir, witnesses_dir=wdir)
     r = torch.load(os.path.join(s2, 'raw.pt'), weights_only=False)
@@ -619,7 +618,7 @@ def main():
                 vis.append(row)
                 continue
             for e, pm in zip(vw, pm_all):
-                tri_alone, _, dep_alone = ras.view_faces(e['c2w'], fov, fp)
+                tri_alone, _, _ = ras.view_faces(e['c2w'], fov, fp)
                 alone = tri_alone >= 0
                 if alone.sum() < 10:
                     row['views'][e['file']] = dict(seen=0.0, alone_px=int(alone.sum()))

@@ -31,9 +31,6 @@ R = PS.R
 ZC_RES = int(os.environ.get('ZC_RES', '2048'))
 ZC_TOL = float(os.environ.get('ZC_TOL', '10'))            # px at ZC_RES (≈ 2.5 at 512: the cameras' fit)
 ZC_CREASE = float(os.environ.get('ZC_CREASE', '35'))
-ZC_MIN_PX = int(os.environ.get('ZC_MIN_PX', '150'))
-ZC_REL = float(os.environ.get('ZC_REL', '0.6'))
-ZC_OBS_T = float(os.environ.get('ZC_OBS_T', '0.6'))
 
 
 def render(V, F, c2w, fov, S):

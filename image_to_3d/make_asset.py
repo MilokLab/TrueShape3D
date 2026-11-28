@@ -195,6 +195,63 @@ def start_server(log):
     atexit.register(stop)
 
 
+_MODEL_SRV = {}
+SAM3_SERVER_GB = float(os.environ.get('SAM3_SERVER_GB', '20'))
+
+
+def start_sam3_server(log):
+    """(11-28 optimisation) SAM 3 read onto the CPU by a model server of its own while the generator's steps keep the
+    GPU busy (serve.py --models sam3): the part step, forked from it, finds it there — no import, no reading the weights
+    (the part step's model load: 21 s a run). Only with SAM3_SERVER_GB (20) GB of RAM or more: it holds ~2.5 GB until
+    the part step is done (on a 16 GB machine the generator's steps take 6–8 GB). SAM3_SERVER_GB=0 and STEP_SERVER=0: off."""
+    import psutil
+    if _MODEL_SRV or os.environ.get('STEP_SERVER', '1') != '1' or SAM3_SERVER_GB <= 0 \
+            or psutil.virtual_memory().total < SAM3_SERVER_GB * 2 ** 30 * 0.97:
+        return
+    import atexit
+    import tempfile
+    sock = os.path.join(tempfile.gettempdir(), f'i23d_sam3_{os.getpid()}.sock')
+    e = paths.ld_path(step_env(dict(os.environ)))
+    with open(log, 'a') as f:
+        f.write('\n[make_asset] SAM 3 read onto the CPU beside the generator (a model server)\n')
+        p = subprocess.Popen(['nice', '-n', '10', PY, '-m', 'image_to_3d.serve', sock, '--models', 'sam3'],
+                             stdout=f, stderr=subprocess.STDOUT, env=e)
+    _MODEL_SRV.update(sock=sock, proc=p)
+    atexit.register(stop_sam3_server)
+
+
+def stop_sam3_server():
+    """The SAM 3 server ended (after the part step, and at exit): its RAM back."""
+    if not _MODEL_SRV:
+        return
+    p = _MODEL_SRV.pop('proc')
+    sock = _MODEL_SRV.pop('sock')
+    if p.poll() is None:
+        try:
+            import socket
+            with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as c:
+                c.settimeout(5)
+                c.connect(sock)
+                c.sendall(b'{"quit": true}\n')
+                c.recv(64)
+        except OSError:
+            pass
+        try:
+            p.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            p.kill()
+
+
+def sam3_socket(wait=120.0):
+    """The SAM 3 server's socket once it is ready (waiting up to `wait` s for it to finish reading), else None."""
+    if not _MODEL_SRV:
+        return None
+    t = time.time()
+    while not os.path.exists(_MODEL_SRV['sock']) and _MODEL_SRV['proc'].poll() is None and time.time() - t < wait:
+        time.sleep(0.2)
+    return _MODEL_SRV['sock'] if os.path.exists(_MODEL_SRV['sock']) and _MODEL_SRV['proc'].poll() is None else None
+
+
 def server_send(req):
     import socket
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as c:
@@ -209,16 +266,24 @@ def server_send(req):
     return json.loads(buf or b'{"code": 1}')
 
 
-def run(cmd, log, env=None, nice=True):
+def run(cmd, log, env=None, nice=True, via=None):
+    """via: a model server's socket (serve.py) to fork this step from instead of the step server (11-28: SAM 3)"""
     e = paths.ld_path(step_env(dict(os.environ, **(env or {}))))
     full = (['nice', '-n', '10'] if nice else []) + cmd
     e['RUN_T0'] = repr(time.time())
     t_ = time.time()
-    served = bool(_SERVER) and cmd[0] == PY and len(cmd) > 2 and cmd[1] == '-m' and _SERVER['proc'].poll() is None
+    is_mod = cmd[0] == PY and len(cmd) > 2 and cmd[1] == '-m'
+    served = bool(_SERVER) and is_mod and _SERVER['proc'].poll() is None
     with open(log, 'a') as f:
-        f.write('\n$ ' + ('(served) ' if served else '') + ' '.join(full) + '\n')
+        f.write('\n$ ' + ('(served, SAM 3 held) ' if via and is_mod else '(served) ' if served else '') + ' '.join(full) + '\n')
         f.flush()
-        if served:
+        code = None
+        if via and is_mod:
+            from image_to_3d import serve
+            code = serve.call(via, cmd[2], cmd[3:], e, log, cwd=os.getcwd(), nice=10 if nice else 0, timeout=3600)
+        if code is not None:
+            r = subprocess.CompletedProcess(full, code)
+        elif served:
             # (the step's own process, forked from the step server: same environment, arguments and log)
             code = server_send(dict(module=cmd[2], args=[str(x) for x in cmd[3:]], env=e, cwd=os.getcwd(), log=log,
                                     nice=10 if nice else 0))['code']
@@ -700,8 +765,11 @@ def main():
         if not parts_needed():
             return                                       # (11-17: none of stage 5 / 6's functions on — nothing reads them)
         d = P(rec.get('regen_used', 's1'))
-        run([PY, *M('part_split'), os.path.join(d, 'raw.pt'), os.path.join(d, 'feat.npz'), VD(), d, P('sam3_parts.npz')],
-            log, env={'HF_HUB_OFFLINE': '1'})
+        try:
+            run([PY, *M('part_split'), os.path.join(d, 'raw.pt'), os.path.join(d, 'feat.npz'), VD(), d, P('sam3_parts.npz')],
+                log, env={'HF_HUB_OFFLINE': '1'}, via=sam3_socket())
+        finally:
+            stop_sam3_server()                           # (its RAM back for the steps after)
 
     def witness(w=None):
         """Stage 3's depth witnesses on the drawn views (CPU for VGGT — one view at a time; the others on the GPU,
@@ -1113,9 +1181,11 @@ def main():
                 os.remove(P(f))
         if os.path.exists(P('final_gen.ply')):
             shutil.copy2(P('final_gen.ply'), P('final.ply'))     # a restart: from the mesh before the lines step
-        if not a.lines:
-            return
-        run([PY, *M('lines'), o], log)
+        if a.lines:
+            run([PY, *M('lines'), o], log)
+        # (11-28) the delivered mesh's crossings undone after the last step that moves it (stage 6, the lines' pulls)
+        run([PY, *M('post_mesh'), '--untangle', P('final.ply'), str(1.0 / solid_grid()), P('untangle.json')], log)
+        rec['final_untangle'] = json.load(open(P('untangle.json')))
 
     def lines_env():
         return dict({'LINES': P('final_lines.ply')} if os.path.exists(P('final_lines.ply')) else {},
@@ -1293,6 +1363,8 @@ def main():
             # (a rerun from before 'project': those steps read the views as drawn)
             rec['views_dir'] = rec.get('views_drawn', 'views_fit')
             rec.pop('witness_dir', None)
+        if name == 'generate' and name in todo and 'parts' in todo and parts_needed() and not a.imported:
+            start_sam3_server(log)                       # (11-28: read while the generator's steps run)
         step(name, locals()[name])
         if a.until and name == a.until:
             json.dump(rec, open(rec_path, 'w'), indent=1, ensure_ascii=False)

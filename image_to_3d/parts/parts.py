@@ -4,7 +4,6 @@ faster). The earlier stage 2 that lived here (a fixed query list judged on the v
 part_split.py and taken out 10-18 (git history before that commit).
 """
 import os
-import time
 
 import numpy as np
 import torch
@@ -21,7 +20,10 @@ class Sam3Parts:
         self.proc = Sam3Processor.from_pretrained(paths.model('facebook/sam3'))
         # (11-02) fp32 parameters whatever the stored dtype (its fp16 copy, paths.model): transformers otherwise keeps the
         # stored fp16 and computes in it — one view's query found 17 lights in place of 16
-        self.model = paths.built(lambda: Sam3Model.from_pretrained(paths.model('facebook/sam3'), dtype=torch.float32)).to('cuda').eval()   # (11-18: 10.5 → 1.3 s, same weights)
+        # (11-28) the copy a model server holds on the CPU (make_asset's, serve.py 'sam3': fp16 as stored) when this step
+        # was forked from it — made fp32 on the GPU, the same values
+        from image_to_3d import held
+        self.model = held('sam3', lambda: paths.built(lambda: Sam3Model.from_pretrained(paths.model('facebook/sam3'), dtype=torch.float32))).to('cuda').float().eval()   # (11-18: 10.5 → 1.3 s, same weights)
         self.text = {}
 
     @torch.no_grad()

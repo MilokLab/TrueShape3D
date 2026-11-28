@@ -7,7 +7,8 @@ CUDA context), so it holds no GPU memory: each step makes its own context as bef
 usage: python -m image_to_3d.serve <socket path> [--models a,b] [--idle <s>]   (make_asset.py starts and stops it;
        STEP_SERVER=0: off)
   --models  also load these models' weights on the CPU first (MODEL_LOADERS; image_to_3d.MODELS): the web page's
-            sheet reading (10-20 user) — BiRefNet and DINOv3 in the main environment, MoGe-2 in the mono one. A forked
+            sheet reading (10-20 user) — BiRefNet and DINOv3 in the main environment, MoGe-2 in the mono one; the part
+            step's SAM 3 (make_asset, 11-28). A forked
             step moves them to its own GPU context and frees it when it ends, so the server still holds no GPU memory
   --idle    end after this many seconds without a request (the web page starts it again when it needs it)
 A request (one JSON line): {"module": "image_to_3d.x.y", "args": [...], "env": {...}, "cwd": "...", "log": "...",
@@ -49,7 +50,30 @@ def _moge2():
     return paths.built(lambda: MoGeModel.from_pretrained(paths.model('Ruicheng/moge-2-vitl-normal', 'model.pt'))).eval()
 
 
-MODEL_LOADERS = {'birefnet': _birefnet, 'dinov3': _dinov3, 'moge2': _moge2}
+def _sam3():
+    # (11-28) the part step's SAM 3 held as stored: its copy is fp16 but for a few tensors kept fp32 (15) — read as fp16
+    # and those put back from the file as they are (read as fp16 alone, two of them changed). The forked step makes it
+    # fp32 on the GPU: the same values to the bit as its own fp32 read. No arithmetic here — a server that ran torch's
+    # threaded ops before forking crashed its child (SIGSEGV: the OpenMP pool does not survive a fork)
+    import glob
+    import torch
+    from safetensors import safe_open
+    from transformers import Sam3Model
+    from image_to_3d import paths
+    d = paths.model('facebook/sam3')
+    m = paths.built(lambda: Sam3Model.from_pretrained(d, dtype=torch.float16)).eval()
+    own = dict(m.named_parameters())
+    own.update(dict(m.named_buffers()))
+    for f in glob.glob(os.path.join(d, '*.safetensors')):
+        with safe_open(f, 'pt') as h:
+            for k in h.keys():
+                name = k[len('detector_model.'):] if k.startswith('detector_model.') else k
+                if name in own and h.get_slice(k).get_dtype() != 'F16':
+                    own[name].data = h.get_tensor(k)
+    return m
+
+
+MODEL_LOADERS = {'birefnet': _birefnet, 'dinov3': _dinov3, 'moge2': _moge2, 'sam3': _sam3}
 
 
 def call(path, module, args, env, log, cwd=None, nice=0, timeout=900):

@@ -572,8 +572,6 @@ def member_core(cen, fs, cmp, rest_bg):
             alone = mine & rest_bg[k]
             if alone.sum() < 12 or alone.sum() < 0.5 * max(int(mine.sum()), 1):
                 continue
-            Lg = v['L'] & alone
-            sup = float((Lg & v['sup']).sum() / Lg.sum()) if Lg.sum() >= 6 else None
             off = float((alone & v['off']).sum() / alone.sum())
             if view_verdict(off) == 'present':
                 held = True
@@ -658,7 +656,7 @@ def main():
         if res is None:
             rec['ops'].append(dict(group=g, skipped='no face-on or no edge-on view'))
             continue
-        plate_idx, rods, plate, r_ = res
+        plate_idx, _, plate, r_ = res
         keepV[plate_idx] = False
         new_parts.append(plate)
         rec['ops'].append(r_)

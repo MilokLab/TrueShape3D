@@ -70,6 +70,8 @@ Hugging Face의 DINOv3는 Meta가 직접 승인합니다. 승인이 오지 않�
 | `I3D_KEEP_ORIGINALS` | 없음 | 1이면 fp16 사본을 만든 뒤에도 원본을 지우지 않음 |
 | `I3D_JOBS` | `<저장소>/jobs` | 웹 화면의 작업 폴더 |
 | `I3D_RESIDENT`, `I3D_MODEL_IDLE` | 1, 900 | 웹 화면이 켜져 있는 동안 시트 판별 모델(BiRefNet·DINOv3·MoGe-2)을 CPU 메모리에 올려 둠(약 3 GB). 업로드가 이 초만큼 없으면 내려놓음. 0이면 업로드마다 새로 읽음 |
+| `SAM3_SERVER_GB` | 20 | 이 GB 이상의 RAM이면 부품 단계의 SAM 3를 생성 단계 동안 CPU에 미리 올려 둠(전용 모델 서버, 부품 단계 뒤 끔). 0이면 끔 |
+| `PMP_CPU_MAX`, `PMP_MIN`, `PMP_TIMEOUT` | 600, 60, 1800 | 적응형 리메싱의 시간 제한: 리메셔가 쓴 CPU 시간 기준으로 입력 면 수에 맞춰 60~600초(게임 등 다른 부하로 늘어나는 경과 시간과 무관), 경과 시간 1800초는 마지막 안전장치. 넘으면 리메싱 없이 진행 |
 | `BLENDER` | 자동 | Blender 실행 파일. 없으면 `PATH`의 `blender`, WSL에서는 Windows의 `C:\Program Files\Blender Foundation\Blender *` 중 가장 새 버전 |
 | `I3D_FONT` | 자동 | 검토 그림 글꼴. 맑은 고딕(Windows) → Noto Sans CJK → DejaVu 순 |
 | `HF_HOME`, `HF_TOKEN` | Hugging Face 기본 | 캐시 위치, 토큰 |

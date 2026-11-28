@@ -3,23 +3,16 @@ docs/PLAN_1025.md §2). The drawn front / rear of a sheet is often seen from abo
 tail then stands higher than the wing in the front, the wheels hide under the body. Read at pitch 0 these became
 contradictions with the side.
 
-Observations come from the pictures only — not from the structure stage (its matches assume one height in all views):
-  outline  the side's outline (top and bottom per length column) with the width from the plan (or the end view's own
-           width, which a pitch about the width axis does not change) → a 3D envelope; its top and bottom rows per end
-           view column at each pitch against the end view's outline. A contour, so it is a weak term (λ_s)
-  match    DINOv3 patches of the end view against the side's: the 3D point a side patch stands for (its length and
-           height; the width from the end patch) projected into the end view at the hypothesis pitch must land on the
-           end patch — mutual nearest neighbours within a band AROUND THAT PREDICTION (no fixed height band), and kept
-           only when the plan sees the same patch at that width and length (cycle end → side → plan → end)
-  ground   the lowest points of the side (ground contacts at different lengths) must land on the end view's bottom
+Read from the extents (extent_fit): at a pitch θ the end view's picture height is the side's outline projected
+through the end camera, its width the plan's width; the drawing's own height / width must match. Its framing (scale,
+vertical shift — prepare_views equalised the heights) follows from the match. The side is the gauge (its camera fixed);
+the plan is taken as seen from straight above. The shape is not a variable.
 
-Free per hypothesis: scale s and vertical shift t of the end view (prepare_views equalised the heights — a pitched view's
-drawn height is not the object's), solved in closed form on the matches and the ground, bounded (S_LIM). The side is the
-gauge (its camera and framing fixed); the plan is taken as seen from straight above. The shape is not a variable.
-
-Abstains (rig kept) when: too few matches (PITCH_MIN_MATCH), their spread along the length too small (PITCH_MIN_SPREAD
-of the length), the best pitch at the range's end, the cost curve flat (no clear minimum), or the bootstrap spread of
-the pitch over PITCH_MAX_SD degrees. Everything is recorded per source (outline, match, ground) in pitch_fit.json.
+Abstains (rig kept) when no pitch gives the drawing's aspect within PITCH_FIT_TOL (the views' proportions disagree),
+the pitch it asks for lies at the range's end, a 3 % error in the aspect moves it more than PITCH_MAX_SD degrees, or the
+framing it needs lies outside S_LIM; the front and the rear both abstain when they part by more than their summed
+uncertainty. Everything is recorded per view in pitch_fit.json. (The DINOv3 patch matches of 10-25 did not pick a pitch
+on their own — a diagnostic only, PITCH_MATCH=1.)
 """
 import json
 import os
@@ -31,16 +24,9 @@ from image_to_3d.camera import rig
 
 S = rig.S
 RANGE = (float(os.environ.get('PITCH_LO', '-10')), float(os.environ.get('PITCH_HI', '35')))
-STEP = 1.0
 S_LIM = (0.8, 1.25)
-MIN_MATCH = int(os.environ.get('PITCH_MIN_MATCH', '12'))
-MIN_SPREAD = float(os.environ.get('PITCH_MIN_SPREAD', '0.3'))
 MAX_SD = float(os.environ.get('PITCH_MAX_SD', '4'))
 FIT_TOL = float(os.environ.get('PITCH_FIT_TOL', '0.05'))  # the aspect matched within this share, else the views disagree
-LAM_S = float(os.environ.get('PITCH_LAM_S', '0.2'))      # the outline: auxiliary
-LAM_G = float(os.environ.get('PITCH_LAM_G', '1.0'))
-LAM_R = float(os.environ.get('PITCH_LAM_R', '0.5'))      # the prior: a pitch costs (θ / 30°)² of a matched pixel's error
-BAND = float(os.environ.get('PITCH_BAND', '40'))         # px of 1024: a match must land this near its prediction
 SIDE, ENDS, TOP = 'view01_azim090.png', ('view00_azim000.png', 'view02_azim180.png'), 'view04_top.png'
 
 

@@ -16,7 +16,6 @@ object_mask(image) → (mask, info):
              SAM 2.1 / SAM 3 / u2net judges before it were taken out in the 10-18 optimisation (never used again);
              they are in git history before that commit.
 """
-import os
 
 import numpy as np
 from PIL import Image

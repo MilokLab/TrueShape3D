@@ -80,7 +80,8 @@ def rdp(p, eps):
     a, b = p[0], p[-1]
     ab = b - a
     L = np.linalg.norm(ab) + 1e-12
-    d = np.abs(np.cross(ab, p - a)) / L
+    q = p - a
+    d = np.abs(ab[0] * q[:, 1] - ab[1] * q[:, 0]) / L          # (the 2D cross product; np.cross on 2D vectors is deprecated)
     i = int(np.argmax(d))
     if d[i] > eps:
         return np.vstack([rdp(p[:i + 1], eps)[:-1], rdp(p[i:], eps)])
@@ -136,7 +137,7 @@ def path_of(P, bvh=None):
         par = (par - start) % (2 * np.pi)
     nb = 30
     edges = np.linspace(par.min(), par.max(), nb + 1)
-    top, s_ = [], []
+    top = []
     for i in range(nb):
         sel = (par >= edges[i]) & (par <= edges[i + 1])
         if sel.sum() < 3:

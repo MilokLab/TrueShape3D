@@ -7,7 +7,6 @@ relative error ≤ 2^-11). A tensor fp16 cannot hold — values past its range, 
 usage: PYTHONPATH=. runtime/envs/main/bin/python tools/native_hf.py [--remove] [repo ...]
   --remove   the cache's original weight file (its blob) removed once its copy is written and read back
 """
-import json
 import os
 import shutil
 import sys

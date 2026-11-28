@@ -690,7 +690,6 @@ def main():
             used_r.add(best[1])
             c, kr = rb[best[1]], best[2]
             el = side_els[kf] if kf is not None else (side_els[kr] if kr is not None else None)
-            yb = float((b['y'] + c['y']) / 2)
             sr = None if el else side_row((end_true('front', b['y'], z_nose)[0] + end_true('rear', c['y'], z_tail)[0]) / 2, 'both')
             z0, z1 = (el['z0'], el['z1']) if el else (sr or (z_nose, z_tail))
             meas = {'front': b['y'], 'rear': c['y']}
@@ -743,7 +742,7 @@ def main():
                 s_['z0'] = s_['z1'] + 0.25 * L_
             s_['depth_from'] += ' (clipped to its end quarter)'
     # ground contacts: front groups (centre / mirrored pairs) ↔ side contacts by the witnesses' depth order
-    def groups(view, wheels, cx_px):
+    def groups(view, wheels):
         pts = []
         for w in wheels:
             if w['h_bottom'] > 0.1:                         # a low piece that stops short of the ground is no contact
@@ -760,8 +759,8 @@ def main():
         return gr
     Hf = E['H_px'] / K
     # (contacts are read from the front with the rear as a check; no front drawn: none placed)
-    fg = groups('front', fr['wheels'], fr['px']['cx']) if fr is not None else []
-    rg = groups('rear', rr['wheels'], rr['px']['cx']) if rr is not None else []
+    fg = groups('front', fr['wheels']) if fr is not None else []
+    rg = groups('rear', rr['wheels']) if rr is not None else []
     if fr is None:
         rec['notes'].append('no front view: ground contacts not placed')
     # pixel sets of each front group (for the witnesses): the low pieces nearest each member

@@ -32,9 +32,6 @@ from PIL import Image
 
 from image_to_3d import raster as dr
 from image_to_3d import paths
-from image_to_3d.paths import label_font
-
-D0 = 3.1192049980163574
 
 
 def load_mesh(path):
@@ -215,13 +212,7 @@ class Hull:
         return float(np.mean(res)), res
 
 
-# How far each kind of view may turn from the drawn layout, and what a degree of turning costs in coherence
-# (2026-10-05: unbounded, at 0.0002 / degree, two fits of the same sheet with slightly different masks scored alike
-# (0.756 / 0.757) with cameras 30–60° apart — a plan view tipped 36–62°, a straight side view turned 33° — and the
-# generated shapes changed with them. Straight-drawn front / rear / plan views stay near their place; a side view is
-# often drawn obliquely (a paraglider's ≈ 45°) and keeps more room.) (yaw, pitch, roll) bounds in degrees, cost / degree.
-CAM_LIMITS = {'rear': ((20.0, 15.0, 10.0), 0.0015), 'top': ((15.0, 15.0, 15.0), 0.0015), 'side': ((50.0, 30.0, 12.0), 0.0005),
-              'front': ((20.0, 15.0, 10.0), 0.0015)}
+# (11-28) the small-turn fit's bounds and costs (CAM_LIMITS, CAM_NREF) taken out with the fit itself (CAM_FIT, 10-27)
 # (10-14 cleanup) removed tests: CAM_FREE_FRONT (the front's small turns freed — the shape turned +12.7°, IoU .41–.52)
 # and CAM_GAUGE (the cameras' shared turn removed — dropped: each drawing's own tilt is what matters, CAM_PRELEVEL).
 # CAM_PRELEVEL=1 (user, 10-14): each drawing's own tilt set right BEFORE the 1:3 judgement, against the shared 3D axes —
@@ -232,19 +223,8 @@ CAM_LIMITS = {'rear': ((20.0, 15.0, 10.0), 0.0015), 'top': ((15.0, 15.0, 15.0), 
 # left–right mirror cannot tell) left to the fit; the side (no mirror) keeps the whole small-turn fit from its roll.
 # Anchored on the symmetric views, the object cannot turn as a whole (fixed front: +15°, freed front: +12.7°).
 CAM_PRELEVEL = os.environ.get('CAM_PRELEVEL', '1') == '1'   # confirmed default (user, 10-14)
-# the small-turn fit's penalty tied to the evidence (fit_coherent, 10-18): the evidence for a view's small turns is the
-# other views that constrain it — those standing 30–150° from it (a rear on the front's axis does not). CAM_LIMITS'
-# costs were set on four-view sheets (front, side, rear, plan: the front and rear constrained by 2, the side and plan by
-# 3 — CAM_NREF); a view with fewer pays the cost × CAM_NREF / n, one with fewer than 2 is not fitted at all (one picture
-# against one: turning the side toward the front only makes two outlines agree — 10-18 owl front + side: +40° under a
-# best-coherence rule, the side's whole bound; the fixed cost per degree for every view before it was taken out 10-18)
-CAM_NREF = {'front': 2, 'rear': 2, 'side': 3, 'top': 3}
 
 
-def constraining(c2w, i, ids):
-    """How many of the other views stand 30–150° from view i (their viewing directions) — the ones that pin its turns."""
-    d = lambda k: c2w[k][:3, 2] / np.linalg.norm(c2w[k][:3, 2])
-    return sum(1 for k in ids if k != i and abs(float(d(k) @ d(i))) < np.cos(np.radians(30)))
 PL_SYM = float(os.environ.get('PL_SYM', '0.8'))
 
 
@@ -497,7 +477,7 @@ def _pair(Fi, Wi, ni, Fj, Wj, nj):
 def joint_turns(vdir, views, ids, c2w0, H, base=None, feats=None, rolls=(0.0, 90.0, 180.0, 270.0), vary=None):
     """Every combination of the views' quarter turns (the front fixed) scored by the six pairs on the shared 3D bins;
     base: small turns (yaw, pitch, roll about the quarter turn) per view, as fitted (the check after the fit).
-    → combinations best first [(turns, joint, weight, coherence, pairs)], the features, what the picture needs"""
+    → combinations best first [(turns, joint, weight, coherence, pairs)], the features"""
     nb = int(os.environ.get('PLAN_BINS', '10'))
     aux = float(os.environ.get('PLAN_AUX_W', '0.5'))
     if feats is None:
@@ -558,7 +538,7 @@ def joint_turns(vdir, views, ids, c2w0, H, base=None, feats=None, rolls=(0.0, 90
         rows.append(dict(turns={_role(views, i): t[i] for i in ids}, turn_ids=t, joint=round(float(num / den), 4) if den else None,
                          weight=round(float(den), 4), coherence=round(coh, 4), pairs=pairs))
     rows.sort(key=lambda r: -(r['joint'] if r['joint'] is not None else -9))
-    return rows, feats, dict(cam=cam, bins_a=A_, occ=occ, nb=nb, aux=aux)
+    return rows, feats
 
 
 # ---- structure evidence: how what is in each place spreads across the three planes -------------------------------
@@ -633,7 +613,6 @@ def _plane_agree(Mi, Ci, Mj, Cj, sigma=0.7):
     parts = []
     for X, Y, Xc, Yc in ((Bi, Bj, Ci, Cj), (Bi.T, Bj.T, Ci.T, Cj.T)):
         ri, rj = X.sum(1), Y.sum(1)
-        ci = np.where(Xc.sum(1) > 1e-9, X.sum(1) / np.maximum(Xc.sum(1), 1e-9), 0.0) if Xc is Ci else None
         rows = (ri > 1e-6 * si) & (rj > 1e-6 * sj)
         if rows.sum() == 0:
             return 0.0, 0.0
@@ -745,7 +724,7 @@ def one_vs_three(vdir, views, ids, c2w0, H, base=None, rolls=(0.0, 90.0, 180.0, 
     for combo in itertools.product(*(cand[i] for i in ids)):
         t = dict(zip(ids, combo))
         res[combo] = {v: judge_view(v, t[v], tuple((h, t[h]) for h in ids if h != v)) for v in ids}
-    return res, dict(cam=cam, A=A_, structure=structure, G=G, cand=cand)
+    return res
 
 
 def choose_1v3(rows, ids, table, judged=None):
@@ -785,127 +764,9 @@ def choose_1v3(rows, ids, table, judged=None):
                        margin=min(mins) if mins else None, coherence_drop=drop, tie=tie)
 
 
-def picture_1v3(path, vdir, views, ids, rows, chosen, info, draw):
-    """For each judged view: the structure the other three make, seen in that view's plane (prediction), beside the
-    view itself — under the chosen turns and the runner-up; the scores under it."""
-    from PIL import ImageDraw
-    font = lambda n=14: label_font(n)
-    T, G = 140, draw['G']
-    orient = {(0, 1): lambda M: M.T, (1, 2): lambda M: M.T[::-1], (0, 2): lambda M: M.T[::-1]}
-
-    def tile(M, col):
-        img = np.zeros((G, G, 3))
-        if M.sum() > 0:
-            v = np.clip(M / max(np.percentile(M[M > 0], 95), 1e-9), 0, 1)
-            img = v[..., None] * np.array(col)[None, None]
-        return Image.fromarray((img * 255).astype(np.uint8)).resize((T, T), Image.NEAREST)
-
-    second = next((r for r in rows if r is not chosen), None)
-    blocks = [('선택', chosen)] + ([('2위', second)] if second else [])
-    judged = ids[1:]
-    W = 16 + len(judged) * (3 * T + 28)
-    lines = []
-    for k, r in enumerate(rows[:8]):
-        tt = ', '.join(f'{v} {a:.0f}°' for v, a in r['turns'].items() if v != '정면')
-        lines.append(f'{k + 1}. {tt} — 1:3 평균 {r["score"]} ' + ' '.join(f'{_role(views, v)} {r["per_view"][v]}' for v in judged)
-                     + f' · {"성립" if r["stands"] else "불성립"} · DINO {r["joint"]} · 실루엣 {r["coherence"]}' + ('  ← 선택' if r is chosen else ''))
-    lines.append('선택 조합 시점별 여유(자기 방향 − 다른 돌림 최고): ' + ', '.join(f'{_role(views, v)} {m}' for v, m in chosen['margins'].items()))
-    lines.append('선택 조합 시점별 평면 점수: ' + ' | '.join(f'{_role(views, v)} {chosen["parts"][v]}' for v in judged))
-    lines.append(f'성립 조합 {info["standing"]}/{info["kept"]} (실루엣 제외 {info["of"] - info["kept"]}/{info["of"]})'
-                 + ('; 여유가 작아 DINO로 가름(불확실)' if info['unsure'] else ''))
-    if info.get('after_fit'):
-        lines.append('보정 후 재확인: ' + info['after_fit'])
-    H_ = 40 + len(blocks) * (26 + T + 30) + 19 * len(lines) + 10
-    img = Image.new('RGB', (max(W, 1200), H_), (22, 22, 24))
-    d = ImageDraw.Draw(img)
-    d.text((8, 8), '시점 방향 — 1:3: 나머지 세 시점이 함께 만든 구조(예측, 주황) 대 그 시점(파랑) — 톱뷰 머리 위 · 측면 머리 왼쪽 · 후면 위가 위',
-           font=font(15), fill='white')
-    y = 40
-    for lab, r in blocks:
-        t = r['turn_ids']
-        d.text((8, y), f'{lab}: ' + ', '.join(f'{_role(views, i)} {t[i]:.0f}°' for i in ids), font=font(14), fill='yellow')
-        y += 26
-        for k, v in enumerate(judged):
-            own, _, _ = draw['A'][v, t[v]]
-            pl = next(iter(own), None)
-            if pl is None:
-                continue
-            occ, pred = draw['structure'](tuple((h, t[h]) for h in ids if h != v))
-            full = {(0, 1): occ.any(1)[:, ::-1], (1, 2): occ.any(0).T[::-1], (0, 2): occ.any(2)}[pl].astype(float)
-            x0 = 8 + k * (3 * T + 28)
-            img.paste(tile(orient[pl](full), (1.0, 0.75, 0.35)), (x0, y + 18))
-            img.paste(tile(orient[pl](pred[pl][0]), (1.0, 0.6, 0.2)), (x0 + T + 4, y + 18))
-            img.paste(tile(orient[pl](own[pl][0]), (0.4, 0.6, 1.0)), (x0 + 2 * T + 8, y + 18))
-            d.text((x0, y), f'{_role(views, v)} ({PLANE_NAME[pl]}): 예측 헐{occ.shape[0]} | 예측 {G}구간 | 실제  {r["per_view"][v]}',
-                   font=font(12), fill=(230, 230, 230))
-        y += T + 30
-    for t_ in lines:
-        d.text((8, y), t_, font=font(12), fill=(220, 220, 220))
-        y += 19
-    img.save(path)
-
-
 def _role(views, i):
     f = views[i]['frame']['file_path']
     return '톱뷰' if 'top' in f else '후면' if 'azim180' in f else '측면' if ('azim090' in f or 'azim270' in f) else '정면'
-
-
-def plan_turn_picture(path, vdir, views, ids, rows, chosen, info, feats, aux_):
-    """Each view tinted by where its patches fall along the length (nose −y red → tail +y blue; faint: unsure) under
-    the chosen turns and under the runner-up; the best combinations' scores under it."""
-    from PIL import ImageDraw
-    font = lambda n=15: label_font(n)
-    T, P = 260, 16
-    fd, pc, S = feats
-    nb, aux = aux_['nb'], aux_['aux']
-
-    def tint(i, combo):
-        t = combo['turn_ids']
-        fe, m = fd[i]
-        c2w = aux_['cam'](i, t[i])
-        _, _, dA, y = aux_['bins_a'][i, t[i]]
-        sure = np.ones(int(m.sum()))
-        if y is None:
-            hull = tuple((h, t[h]) for h in ids if h != i)
-            _, _, y, sure = _bins_b(fe[m], pc[m], S, c2w, views[i]['fov'], aux_['occ'](hull), 1, nb, aux)
-        a = Image.open(os.path.join(vdir, views[i]['frame']['file_path'])).convert('RGBA').resize((S, S))
-        im = Image.new('RGBA', (S, S), (40, 40, 44, 255))
-        im.alpha_composite(a)
-        ov = Image.new('RGBA', (S, S), (0, 0, 0, 0))
-        d = ImageDraw.Draw(ov)
-        for (x, y_), yy, s in zip(pc[m], y, sure):
-            if np.isfinite(yy) and s > 0:
-                u = float(np.clip(yy + 0.5, 0, 1))
-                col = (int(230 * (1 - u) + 50 * u), int(60 * (1 - u) + 110 * u), int(60 * (1 - u) + 235 * u))
-                d.rectangle([x - P / 2, y_ - P / 2, x + P / 2 - 1, y_ + P / 2 - 1], fill=col + (int(40 + 150 * min(1.0, s * 3)),))
-        im.alpha_composite(ov)
-        return im.convert('RGB').resize((T, T))
-
-    second = next((r for r in rows if r is not chosen), None)
-    show = [('선택', chosen)] + ([('2위', second)] if second else [])
-    lines = []
-    for k, r in enumerate(rows[:8]):
-        tt = ', '.join(f'{v} {a:.0f}°' for v, a in r['turns'].items() if v != '정면')
-        lines.append(f'{k + 1}. {tt} — 공동 {r["joint"]} · 실루엣 {r["coherence"]}' + ('  ← 선택' if r is chosen else ''))
-    lines.append('선택 조합 짝별: ' + ' | '.join(f'{p} {v["score"]}(w {v["weight"]})' for p, v in chosen['pairs'].items()))
-    lines.append(f'1·2위 차이 {info["margin"]}' + ('  — 차이가 작아 실루엣으로 가름(불확실)' if info['unsure'] else '')
-                 + f'; 실루엣이 최고보다 {info["coherence_drop"]} 넘게 낮은 조합 제외: {info["of"] - info["kept"]}/{info["of"]}')
-    if info.get('after_fit'):
-        lines.append('보정 후 재확인: ' + info['after_fit'])
-    W = len(ids) * (T + 8) + 16
-    img = Image.new('RGB', (W, 44 + len(show) * (T + 40) + 21 * len(lines) + 10), (22, 22, 24))
-    d = ImageDraw.Draw(img)
-    d.text((8, 8), '시점 방향 — 4뷰 공동 판정(길이 y: 머리 빨강 → 꼬리 파랑, 흐릴수록 깊이 범위가 넓어 불확실)', font=font(17), fill='white')
-    y = 44
-    for lab, r in show:
-        for k, i in enumerate(ids):
-            img.paste(tint(i, r), (8 + k * (T + 8), y + 22))
-            d.text((8 + k * (T + 8), y), f'{lab}: {_role(views, i)} {r["turn_ids"][i]:.0f}°', font=font(14), fill='yellow')
-        y += T + 40
-    for t_ in lines:
-        d.text((8, y), t_, font=font(13), fill=(220, 220, 220))
-        y += 21
-    img.save(path)
 
 
 def view_kind(f):
@@ -925,16 +786,16 @@ def fit_coherent(vdir, odir, ids=None):
     base, base_v = H.coherence(cams, ids)
     # the views' quarter turns, each view against the structure the other three make together (one_vs_three; the
     # main), the features (joint_turns) and silhouette coherence assisting (choose_1v3) — then the small turns fitted
-    plan_turn, plan_draw = None, None
+    plan_turn = None
     turn = {i: 0.0 for i in ids}
 
     timing = []
 
     def judge(base=None, feats=None, vary=None):
         t0 = time.time()
-        rows, feats, draw = joint_turns(vdir, views, ids, c2w0, H, base=base, feats=feats, vary=vary)
+        rows, feats = joint_turns(vdir, views, ids, c2w0, H, base=base, feats=feats, vary=vary)
         t1 = time.time()
-        table, odraw = one_vs_three(vdir, views, ids, c2w0, H, base=base, vary=vary)
+        table = one_vs_three(vdir, views, ids, c2w0, H, base=base, vary=vary)
         timing.append(dict(features=round(t1 - t0, 1), one_vs_three=round(time.time() - t1, 1)))
         print(f'[cameras] timing: features {t1 - t0:.1f} s, 1:3 {time.time() - t1:.1f} s', flush=True)
         for r in rows:
@@ -944,7 +805,7 @@ def fit_coherent(vdir, odir, ids=None):
             vals = [got[v][0] for v in ids[1:] if got[v][0] is not None]
             r['score'] = round(float(np.mean(vals)), 4) if vals else None
         rows.sort(key=lambda r: -(r['score'] if r['score'] is not None else -9))
-        return rows, feats, draw, odraw, table
+        return rows, feats, table
 
     pre, prelevel_rec, symv = {i: 0.0 for i in ids}, None, set()
     if CAM_PRELEVEL:
@@ -982,7 +843,7 @@ def fit_coherent(vdir, odir, ids=None):
         # judgment, a fraction of its time. (A plan turn read from the side's height against the plan's width was
         # tried the same day and taken out: a crawler crane's raised boom and wide body sit at different lengths, and
         # it chose the wrong end as sure.) Its margin under PLAN_MARGIN asks the person (make_asset --ask-plan)
-        rows, feats, plan_draw, one_draw, table = judge(base={i: (0.0, 0.0, pre[i]) for i in ids} if CAM_PRELEVEL else None,
+        rows, feats, table = judge(base={i: (0.0, 0.0, pre[i]) for i in ids} if CAM_PRELEVEL else None,
                                                         vary=set(top_))
         chosen, info = choose_1v3(rows, ids, table, judged=top_)
         turn.update(chosen['turn_ids'])
@@ -1129,8 +990,8 @@ if __name__ == '__main__':
         for f in vj_s['real']:
             if f in width_views:
                 a_s = np.asarray(Image.open(os.path.join(sys.argv[2], f)).convert('RGBA'))[..., 3] > 127
-                _, iou = drawing_tilt(a_s, width_views[f])
-                sym[f] = dict(mirror_iou=round(float(iou), 3), says=bool(iou >= float(os.environ.get('ST_SYM', '0.8'))))
+                _, m_iou = drawing_tilt(a_s, width_views[f])
+                sym[f] = dict(mirror_iou=round(float(m_iou), 3), says=bool(m_iou >= float(os.environ.get('ST_SYM', '0.8'))))
         for f in sym:
             others = [sym[g]['says'] for g in sym if g != f]
             sym[f]['others_agree'] = (sum(o == sym[f]['says'] for o in others) >= len(others) / 2) if others else None

@@ -243,27 +243,14 @@ def project(P, c2w, fov):
 
 # ---------------------------------------------------------------- 4 merge / split, 5 labels
 
-class UF:
-    def __init__(self, n):
-        self.p = list(range(n))
-
-    def find(self, a):
-        while self.p[a] != a:
-            self.p[a] = self.p[self.p[a]]
-            a = self.p[a]
-        return a
-
-    def union(self, a, b):
-        self.p[self.find(a)] = self.find(b)
 
 
 def main():
-    from image_to_3d import tick, acc, acc_report
+    from image_to_3d import tick, acc_report
     tick('part_split start-up (interpreter, imports)')
     raw_pt, feat_npz, views_dir, out = sys.argv[1:5]
     cache = sys.argv[5] if len(sys.argv) > 5 else None
     os.makedirs(out, exist_ok=True)
-    tag = os.path.basename(os.path.normpath(out))
     t0 = time.time()
     r = torch.load(raw_pt, weights_only=False)
     V, F = r['vertices'].float().numpy().astype(np.float64), r['faces'].numpy()
@@ -284,7 +271,6 @@ def main():
         vc[vc < 0] = cKDTree((cells + 0.5) / 32 - 0.5).query(V[vc < 0])[1]
     vcand = cand[vc]
     tcand = vcand[F[:, 0]]
-    vcand0 = vcand.copy()                               # (for the picture: before any split)
 
     # 2 adjacency
     adj, mu = adjacency(cells, cand, f)
@@ -463,7 +449,6 @@ def main():
     _, part_of = np.unique(root, return_inverse=True)
     parts = part_of[cand]
     npart = int(parts.max() + 1)
-    vpart = part_of[vcand]
     pnames = [None] * npart
     rec['merge_split'] = dict(splits=splits, candidates_after_split=n, parts=npart,
                               group_merges=merged, absorbed_unspoken=absorbed)

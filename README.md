@@ -18,7 +18,7 @@
 |---|---|
 | OS | Linux x86_64, 또는 Windows 10/11의 WSL2 (검증: WSL2 Ubuntu 22.04) |
 | GPU | NVIDIA RTX 30 시리즈 이상, VRAM 8 GB 이상 (검증: RTX 3060 Ti 8 GB). FlashAttention 2 때문에 20 시리즈 이하는 안 됩니다 |
-| RAM | 16 GB 이상 (32 GB 권장). 작업 중 최대 약 11 GB를 씁니다 |
+| RAM | 16 GB 이상 (32 GB 권장). 아래 실측의 최대는 약 14~16 GB입니다(RAM 23~24 GB 기기, 깊이 증인 단계에서 VGGT를 CPU로 함께 돌릴 때). RAM이 22 GB 미만이면 그 병행을 하지 않아 덜 씁니다 |
 | 디스크 | 설치 후 약 34 GB(실행 환경 약 10.5 GB + 가중치 약 23 GB — 받은 모델은 fp16 사본으로 바꾸고 원본은 지움, 부분별 실측의 합산 추정), 설치 중 그보다 몇 GB 더, 작업 하나에 1 GB 안팎(끝나면 중간 파일을 지움) |
 | 프로그램 | git, gcc/g++ 11~13, Python 3.10(venv 포함), [Blender](https://www.blender.org/download/) (5.0에서 검증) |
 | 계정 | Hugging Face 계정. 승인이 필요한 모델 세 개를 받는 데 씁니다(아래 2번) |
@@ -85,9 +85,12 @@ runtime/envs/main/bin/python -m image_to_3d.make_asset samples/biplane_4v_v2.png
 카드에 맞춘 값)을 넘으면 128씩 낮춥니다. 가늘고 긴 물체(선박 등)는 1536까지 올라가고, 크고 꽉 찬 물체는 1024 이하로
 내려갑니다. 뒤따르는 닫힌 면 만들기와 면 수 감축도 그 해상도를 따라갑니다.
 
-**실측 (RTX 3060 Ti 8 GB, WSL2, 복엽기 4시점 시트, `low`, 텍스처·LOD 포함, 2026-11-18):** 처음부터 끝까지 약 16분,
-VRAM 최대 약 5.6 GB(이 프로그램 몫), RAM 최대 약 16 GB(RAM 24 GB 기기에서 증인 단계의 CPU 병행 포함 — 16 GB 기기는 차례로
-돌려 더 적게 씀). 이전 측정(2026-10-27, 자동차, 약 33분) 뒤 면 줄이기 교체, 3DGS 단계 삭제, 모델 읽기·굽기 최적화가 들어갔습니다.
+**실측 (RTX 3060 Ti 8 GB, WSL2):**
+- 형상만(`low`, 텍스처·LOD 제외), 시트 7종 × 28회, 2026-11-28: 평균 약 11분(7~17분), VRAM 최대 약 5.5 GB(이 프로그램 몫),
+  RAM 최대 약 14 GB(RAM 23 GB 기기, 증인 단계의 VGGT CPU 병행 포함).
+- 처음부터 끝까지(복엽기 4시점, `low`, 텍스처·LOD 포함), 2026-11-18: 약 16분, RAM 최대 약 16 GB(RAM 24 GB 기기).
+
+RAM 16 GB 기기(WSL 12 GB)에서는 실측하지 않았습니다. 그 경우 VGGT CPU 병행과 SAM 3 미리 올려 두기는 꺼지고 차례로 돕니다.
 
 ## 구성
 
@@ -146,9 +149,10 @@ HF_TOKEN=hf_... setup/install.sh        # 1–2 h, everything into runtime/
 ./asset_maker.sh                        # http://localhost:8765 (Windows/WSL: double-click asset_maker.cmd)
 ```
 
-Measured on an RTX 3060 Ti 8 GB (WSL2, a biplane's four-view sheet, `low`, texture and LODs included, 2026-11-18): about
-16 min end to end, about 5.6 GB VRAM, about 16 GB RAM (on a 24 GB machine, the witnesses' CPU run alongside; a 16 GB
-machine runs them one after another).
+Measured on an RTX 3060 Ti 8 GB (WSL2): the shape only (`low`, no texture or LODs), 7 sheets × 28 runs, 2026-11-28 — about
+11 min on average (7–17 min), about 5.5 GB VRAM, about 14 GB RAM (a 23 GB machine, VGGT run on the CPU alongside the
+witnesses); end to end with texture and LODs (a biplane's four-view sheet), 2026-11-18 — about 16 min, about 16 GB RAM.
+A 16 GB machine was not measured; there the CPU run alongside and the SAM 3 preload are off.
 **Built with DINOv3** — Meta's DINOv3 conditions the generator and gives the part features ([DINOv3 License](https://ai.meta.com/resources/models-and-libraries/dinov3-license)).
 **License:** source-available, free for noncommercial use — [PolyForm Noncommercial 1.0.0](LICENSE). Using the
 generator for a commercial purpose (for example to make assets for a paid game, products for sale or client work, or

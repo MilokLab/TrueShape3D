@@ -110,6 +110,33 @@ class View:
         return res
 
 
+
+
+def cross2(u, v):
+    """the z of two 2D vectors' cross product (NumPy 2 deprecates np.cross on 2D vectors)"""
+    return u[..., 0] * v[..., 1] - u[..., 1] * v[..., 0]
+
+def tube(p0, p1, r, sections=8):
+    """A closed tube (both ends capped) from p0 to p1 of radius r: two rings and two centres, its faces outward.
+    (11-28: trimesh's cylinder drops its caps below a radius of about 2e-4 — the thinnest lines came out open, and
+    shape.glb with them: 48 open edges on the biplane)"""
+    p0, p1 = np.asarray(p0, np.float64), np.asarray(p1, np.float64)
+    d = p1 - p0
+    d /= np.linalg.norm(d)
+    a = np.array([1.0, 0.0, 0.0]) if abs(d[0]) < 0.9 else np.array([0.0, 1.0, 0.0])
+    u = np.cross(d, a)
+    u /= np.linalg.norm(u)
+    w = np.cross(d, u)
+    t = 2 * np.pi * np.arange(sections) / sections
+    ring = r * (np.cos(t)[:, None] * u + np.sin(t)[:, None] * w)
+    V = np.concatenate([p0 + ring, p1 + ring, [p0, p1]])
+    n, c0, c1 = sections, 2 * sections, 2 * sections + 1
+    F = []
+    for k in range(n):
+        k1 = (k + 1) % n
+        F += [[k, k1, n + k1], [k, n + k1, n + k], [c0, k1, k], [c1, n + k, n + k1]]
+    return trimesh.Trimesh(V, np.array(F), process=False)
+
 def pieces(view):
     """The straight line pieces of a view's picture: (x0, y0, x1, y1, width px, rgb) in source pixels — the thin
     ones (under LINE_W), and the wider ones (under MISS_W) where the generated shape does not cover the picture: a
@@ -152,9 +179,9 @@ def pieces(view):
         for k in kept:
             p, q = np.array(k[:2]), np.array(k[2:4])
             u = (q - p) / max(np.linalg.norm(q - p), 1e-6)
-            if abs(np.cross(u, (b - a) / max(np.linalg.norm(b - a), 1e-6))) > np.sin(np.radians(3)):
+            if abs(cross2(u, (b - a) / max(np.linalg.norm(b - a), 1e-6))) > np.sin(np.radians(3)):
                 continue
-            d = lambda x: abs(np.cross(u, x - p))
+            d = lambda x: abs(cross2(u, x - p))
             t = lambda x: np.dot(x - p, u)
             if d(a) < 2.5 and d(b) < 2.5 and t(a) > -4 and t(b) > -4 and t(a) < np.linalg.norm(q - p) + 4 and t(b) < np.linalg.norm(q - p) + 4:
                 dup = True
@@ -201,7 +228,7 @@ def join_broken(pcs, gap_max):
                 b0, b1 = np.array(P[j][:2]), np.array(P[j][2:4])
                 lb = float(np.linalg.norm(b1 - b0))
                 v_ = (b1 - b0) / max(lb, 1e-6)
-                if abs(np.cross(u, v_)) > sin4 or abs(np.cross(u, b0 - a0)) > 2.5 or abs(np.cross(u, b1 - a0)) > 2.5:
+                if abs(cross2(u, v_)) > sin4 or abs(cross2(u, b0 - a0)) > 2.5 or abs(cross2(u, b1 - a0)) > 2.5:
                     continue
                 wa, wb = P[i][4], P[j][4]
                 if max(wa, wb) > 2.5 * max(min(wa, wb), 1e-6):
@@ -711,7 +738,7 @@ def main():
         p0, p1 = np.array(L['p0']), np.array(L['p1'])
         if np.linalg.norm(p1 - p0) < 1e-4:
             continue
-        c = trimesh.creation.cylinder(radius=L['r'], segment=np.stack([p0, p1]), sections=8)
+        c = tube(p0, p1, L['r'])
         c.visual.vertex_colors = np.tile(np.r_[np.clip(L['rgb'], 0, 255), 255].astype(np.uint8), (len(c.vertices), 1))
         parts.append(c)
     out = os.path.join(run, 'final_lines.ply')
