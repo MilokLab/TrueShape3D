@@ -69,9 +69,10 @@ glb는 입력 칸 아래의 [glb 불러오기] 버튼으로도 넣을 수 있습
 **셸에서**
 
 ```bash
-runtime/envs/main/bin/python -m image_to_3d.make_asset samples/shuttle_4v.png out/shuttle --length 37
-runtime/envs/main/bin/python -m image_to_3d.make_asset samples/biplane_4v_v2.png out/biplane --length 15 \
-    --boxes samples/biplane_4v_v2_boxes.json
+runtime/envs/main/bin/python -m image_to_3d.make_asset samples/spaceshuttle.png out/spaceshuttle --length 34 \
+    --boxes samples/spaceshuttle_boxes.json
+runtime/envs/main/bin/python -m image_to_3d.make_asset samples/owl.png out/owl --length 1 --boxes samples/owl_boxes.json
+runtime/envs/main/bin/python -m image_to_3d.make_asset "samples/pickup truck.png" out/pickup --length 5.9
 ```
 
 `--length`는 물체의 실제 길이(m)입니다. 옵션 전체는 `image_to_3d/make_asset.py` 머리말에 있습니다.
@@ -110,7 +111,7 @@ RAM 16 GB 기기(WSL 12 GB)에서는 실측하지 않았습니다. 그 경우 VG
 | `image_to_3d/mesh/`, `blender/`, `output/` | 메시 마감(면 줄이기, Blender 마무리), 텍스처 굽기·검토 그림·형상 분석 |
 | `docs/` | `OVERVIEW.md` 단계 설명, `STEPS.md` 단계별 모듈, `SETUP.md` 설치 상세 |
 | `tools/` | 가중치 변환(DINOv3·Pixal3D, 받은 모델의 fp16 사본 `native_hf.py`) |
-| `samples/` | 입력 시트 예시 두 장 |
+| `samples/` | 입력 시트 예시 다섯 장(복엽기·요트·픽업트럭·스페이스셔틀·부엉이), 웹에서 확정한 시점 상자(`*_boxes.json`) |
 
 ## 라이선스
 
