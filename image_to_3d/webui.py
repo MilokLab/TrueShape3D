@@ -1543,8 +1543,12 @@ def main():
         threading.Thread(target=worker, daemon=True).start()
     for name in MODEL_SERVERS:                              # (loading while the page opens: the first upload is fast too)
         threading.Thread(target=model_server, args=(name,), daemon=True).start()
-    print(f'[webui] http://localhost:{port}', flush=True)
-    ThreadingHTTPServer(('0.0.0.0', port), H).serve_forever()
+    # (12-02, before the release) this machine only by default: the page has no login and runs jobs, hands out their
+    # files and writes to the save folder it is given. I3D_HOST=0.0.0.0 opens it to the network. (WSL2 forwards
+    # Windows' localhost to it either way — tried: a server on 127.0.0.1 inside WSL answered Windows' curl)
+    host = os.environ.get('I3D_HOST', '127.0.0.1')
+    print(f'[webui] http://localhost:{port}' + (f' (listening on {host})' if host != '127.0.0.1' else ''), flush=True)
+    ThreadingHTTPServer((host, port), H).serve_forever()
 
 
 if __name__ == '__main__':

@@ -3,6 +3,14 @@
 `setup/install.sh` 하나로 설치합니다. 이 문서는 그 스크립트가 무엇을 하는지, 무엇을 바꿀 수 있는지, 막혔을 때 어디를
 보면 되는지를 적습니다.
 
+저장소를 받는 단계까지 한 줄로 하려면 `setup/bootstrap.sh`를 씁니다. `~/TrueShape3D`(`I3D_DIR`로 바꿈)에 저장소를
+받고(이미 있으면 `git pull`), Hugging Face 토큰을 물은 뒤(`HF_TOKEN`이 있으면 묻지 않음) 같은 `install.sh`를 실행합니다.
+`--no-install`이면 받기만 하고, 그 밖의 인자는 `install.sh`로 넘깁니다.
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/MilokLab/TrueShape3D/main/setup/bootstrap.sh | bash
+```
+
 ## 설치 스크립트가 하는 일
 
 | 순서 | 내용 | 시간·용량(대략) |
@@ -69,6 +77,7 @@ Hugging Face의 DINOv3는 Meta가 직접 승인합니다. 승인이 오지 않�
 | `I3D_NATIVE` | `runtime/weights/native` | 받은 모델의 fp16 사본 폴더(없는 모델은 Hugging Face 캐시에서 읽음) |
 | `I3D_KEEP_ORIGINALS` | 없음 | 1이면 fp16 사본을 만든 뒤에도 원본을 지우지 않음 |
 | `I3D_JOBS` | `<저장소>/jobs` | 웹 화면의 작업 폴더 |
+| `I3D_HOST` | `127.0.0.1` | 웹 화면이 접속을 받는 주소. 기본은 이 컴퓨터만(로그인이 없는 페이지라서). 같은 네트워크의 다른 기기에서 쓰려면 `0.0.0.0` |
 | `I3D_RESIDENT`, `I3D_MODEL_IDLE` | 1, 900 | 웹 화면이 켜져 있는 동안 시트 판별 모델(BiRefNet·DINOv3·MoGe-2)을 CPU 메모리에 올려 둠(약 3 GB). 업로드가 이 초만큼 없으면 내려놓음. 0이면 업로드마다 새로 읽음 |
 | `SAM3_SERVER_GB` | 20 | 이 GB 이상의 RAM이면 부품 단계의 SAM 3를 생성 단계 동안 CPU에 미리 올려 둠(전용 모델 서버, 부품 단계 뒤 끔). 0이면 끔 |
 | `PMP_CPU_MAX`, `PMP_MIN`, `PMP_TIMEOUT` | 600, 60, 1800 | 적응형 리메싱의 시간 제한: 리메셔가 쓴 CPU 시간 기준으로 입력 면 수에 맞춰 60~600초(게임 등 다른 부하로 늘어나는 경과 시간과 무관), 경과 시간 1800초는 마지막 안전장치. 넘으면 리메싱 없이 진행 |
