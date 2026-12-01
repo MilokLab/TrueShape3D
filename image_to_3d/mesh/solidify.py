@@ -57,6 +57,9 @@ def see_through_patches(V, F, views_dir, depth_dir):
     stair-like pieces on the ship, the pickup, the crane's tracks, the biplane — each a patch held by one of its sides):
     a piece stands only when our surface encloses it — SOLID_PATCH_RIM (0.9) of its outline's pixels meeting our
     surface in 3D (0: one pixel meeting is enough, as before).
+    A pit counts as such a hole (12-02, SOLID_PATCH_PIT, default on): a basin of our depth the witnesses' depth does
+    not share — the skin open there and walled behind by the closing. Its patch lies at our rim's level, and the
+    closing fills what it then encloses.
     → (vertices, faces) to append, record"""
     from image_to_3d.evidence import integrate as I
     from image_to_3d.repair import zoom_check as ZC
@@ -70,6 +73,7 @@ def see_through_patches(V, F, views_dir, depth_dir):
     min_px = int(os.environ.get('SOLID_PATCH_MIN', '20'))
     step = float(os.environ.get('SOLID_PATCH_STEP', '3'))
     rim_min = float(os.environ.get('SOLID_PATCH_RIM', '0.9'))
+    pit_on = os.environ.get('SOLID_PATCH_PIT', '1') == '1'     # (12-02) pits too, below; 0: see-through holes only
     # (11-22 user, the biplane: every patch of every view dropped — its head wing a hole in the plan off its rim's
     # depths, its tail fin's cloth cut by the depth jumps of the two fins overlapping in the side) the rules above
     # judge one view alone. A hole pixel they dropped is patched still when another view sees the same point as a gap
@@ -106,7 +110,36 @@ def see_through_patches(V, F, views_dir, depth_dir):
             continue
         by, bx = np.nonzero(both)
         p, _ = I.fit_plane(dep[both] - zg[both], np.stack([bx / S - 0.5, by / S - 0.5], 1), tol, rng)
+        yy, xx = np.mgrid[:S, :S]
+        za = zg + p[0] + p[1] * (xx / S - 0.5) + p[2] * (yy / S - 0.5)
         hole = ndimage.binary_erosion(pm, iterations=3) & ~mv & valid
+        pit = np.zeros((S, S), bool)
+        if pit_on:
+            # (12-02 user: the owl's chest — pits a skin's thickness wide and deep where the drawing is flat; the
+            # generator's skin open there, the closing walled the opening's sides and the view looking in kept it from
+            # the hollows' filling) a pit is a basin of our depth — further than the rim all round it — that the
+            # witnesses do not share: our basin deeper than theirs at that pixel by more than the tolerance (each
+            # against its own surroundings, not one depth against the other — the consensus stands off our surface by
+            # up to the tolerance, 12-02 first try: patches at its depth met none of our rims and all went). Patched at
+            # our rim's level (the basin filled to where it spills) under the same rules below (its rim's depths, a
+            # skin all round it, the other views not empty); the closing then fills what the patch encloses
+            from skimage.morphology import reconstruction
+
+            def basin(d, m):
+                """how far each pixel lies beyond the level its surroundings hold it to (0 off a basin), and that level"""
+                far = float(np.nanmax(np.where(m, d, -np.inf))) + 1.0
+                im = np.where(m, -d, -far)
+                seed = im.copy()
+                seed[1:-1, 1:-1] = im.max()
+                lvl = -reconstruction(seed, im, method='erosion')
+                return np.where(m, d - lvl, 0.0), lvl
+            ours, lid = basin(dep, mv)
+            theirs, _ = basin(za, valid & pm)
+            pit = mv & valid & ndimage.binary_erosion(pm, iterations=3) & (ours - theirs > tol)
+            hole |= pit
+            # (the patch grows 2 px past a hole to meet our surface: our level there too — on the rim, off any basin,
+            # that level is our own depth)
+            za = np.where(ndimage.binary_dilation(pit, structure=np.ones((3, 3), bool), iterations=3) & mv, lid, za)
         lab, n = ndimage.label(hole)
         sz = np.bincount(lab.ravel())
         hole &= sz[lab] >= min_px
@@ -114,8 +147,6 @@ def see_through_patches(V, F, views_dir, depth_dir):
         if not hole.any():
             continue
         lab = np.where(hole, lab, 0)
-        yy, xx = np.mgrid[:S, :S]
-        za = zg + p[0] + p[1] * (xx / S - 0.5) + p[2] * (yy / S - 0.5)
         # (10-29 user: a crane's boom, wheels and lattice let the 3DGS's background and floaters through — patches hung
         # as walls along the view's rays, a third of the object long, and the closing made them solid)
         # a hole in a skin is bridged at the skin's depth: a hole's pixels kept only within its rim's depths (our
@@ -131,7 +162,11 @@ def see_through_patches(V, F, views_dir, depth_dir):
         within = (za >= lo[near]) & (za <= hi[near])
         kept = hole & within
         # the patch a pixel wider than the hole, to meet the shape's own surface
-        grow = ndimage.binary_dilation(kept, iterations=2) & valid & within
+        grow = ndimage.binary_dilation(kept, iterations=2)
+        # (12-02, a pit: grown by the square — the cross leaves a band one pixel wide along a staircase rim, its 2×2
+        # blocks broken off the patch, whose outline then lies on the pit itself: not enclosed, dropped)
+        grow |= ndimage.binary_dilation(kept & pit, structure=np.ones((3, 3), bool), iterations=2)
+        grow &= valid & within
         gy_, gx_ = np.nonzero(grow)
         Pg = I.backproject(gx_.astype(float), gy_.astype(float), za[gy_, gx_], c2w, fov)
         ok = np.ones(len(gy_), bool)
@@ -261,7 +296,7 @@ def see_through_patches(V, F, views_dir, depth_dir):
                         base += len(u2)
                         agreed = int(len(u2))
         pieces = np.unique(comp[np.unique(np.concatenate([a[k], b[k], c[k], d[k]]))]) if k.any() else np.zeros(0, int)
-        rec[f] = dict(holes=int(n), pixels=int(kept.sum()), off_rim=int((hole & ~within).sum()),
+        rec[f] = dict(holes=int(n), pixels=int(kept.sum()), pit_pixels=int((kept & mv).sum()), off_rim=int((hole & ~within).sum()),
                       cut_blocks=int((q & ~smooth).sum()), pieces=int(len(pieces)),
                       floating_dropped=int((~meets[pieces] & ~open_rim[pieces]).sum()),
                       open_rim_dropped=int(open_rim[pieces].sum()), other_views_empty=int((~ok).sum()),
