@@ -210,10 +210,14 @@ def rendering(V, F, uv, tex_wh, R=1024):
     cnt, tri = raster_uv(uv, F, R)
     cov = cnt > 0
     # islands closer than 2 px (at R²): a 5 × 5 window holding two islands
-    I = np.where(cov, fisl[np.maximum(tri, 0)], -1)
+    # (12-02, the known-shape check: six islands 34 px apart read 2.6 % close — the empty texels' mark, the int64
+    # maximum, wrapped to −1 in the int32 island ids and again through ndimage's filter, so every island's rim next to
+    # empty texels counted as near another island: a false warning on every textured asset) the mark one past the ids
+    I = np.where(cov, fisl[np.maximum(tri, 0)], -1).astype(np.int64)
+    empty = int(fisl.max()) + 1
     hi = ndimage.maximum_filter(I, 5)
-    lo = ndimage.minimum_filter(np.where(cov, I, np.iinfo(np.int64).max), 5)
-    close = cov & (hi != lo) & (lo != np.iinfo(np.int64).max)
+    lo = ndimage.minimum_filter(np.where(cov, I, empty), 5)
+    close = cov & (hi != lo) & (lo != empty)
     wt = a3[ok] / a3[ok].sum()
     return dict(uv_islands=int(islands), uv_outside_01=round(out01, 4),
                 uv_overlap=round(float((cnt >= 2).sum() / max(cov.sum(), 1)), 4),

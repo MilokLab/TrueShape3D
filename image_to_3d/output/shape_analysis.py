@@ -237,8 +237,19 @@ def main():
     idx = np.stack(np.meshgrid(*[np.arange(k) for k in n], indexing='ij'), -1).reshape(-1, 3)
     P = g0 + (idx + 0.5) * h
     inside = np.zeros(len(P), bool)
+    # (12-02, the known-shape check: a box open on top — the whole exact after closing its holes, 1 m³, its parts'
+    # voxels empty through the hole, 0.004 kg) an open mesh's voxel solid from the mesh its holes closed, as the exact
+    # mass reads it, when that closes it
+    bvh_in = bvh
+    if not res['topology']['watertight']:
+        mc = trimesh.Trimesh(V, F, process=True)
+        trimesh.repair.fill_holes(mc)
+        if mc.is_watertight:
+            bvh_in = BVH(torch.tensor(np.asarray(mc.vertices), dtype=torch.float32, device='cuda'),
+                         torch.tensor(np.asarray(mc.faces), dtype=torch.int32, device='cuda'))
+            res['voxel_solid_from'] = 'the mesh with its holes closed'
     for s in range(0, len(P), 2_000_000):
-        sd = bvh.signed_distance(torch.tensor(P[s:s + 2_000_000], dtype=torch.float32, device='cuda'), mode='raystab')[0]
+        sd = bvh_in.signed_distance(torch.tensor(P[s:s + 2_000_000], dtype=torch.float32, device='cuda'), mode='raystab')[0]
         inside[s:s + 2_000_000] = (sd < 0).cpu().numpy()
     Pin = P[inside]
     _, near = cKDTree(V).query(Pin, workers=-1)
@@ -349,6 +360,9 @@ def main():
         for x, y in zip(A[m], B[m]):
             key = (int(min(x, y)), int(max(x, y)))
             pairs[key] = pairs.get(key, 0) + 1
+    # (12-02, the known-shape check: a 0.5 m cube on a 1 m cube read 2.3 m², finely meshed 14.5 m², for 0.25 m²) the
+    # interface the nearest-vertex labels draw through the solid, counted in voxel faces — not the touching area
+    res['contacts_note'] = 'approximate: voxel faces between parts labelled by the nearest surface vertex'
     res['contacts'] = [dict(parts=[int(ids[a_]), int(ids[b_])], area_m2=float(c_ * vox_m ** 2)) for (a_, b_), c_ in
                        sorted(pairs.items(), key=lambda t: -t[1])]
 

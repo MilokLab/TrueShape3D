@@ -1066,7 +1066,8 @@ en:{
  'a.note_diff':'mesh colour: red = the mesh sticks out of the collision boundary · blue = the boundary lies outside the mesh · white = equal (colour ends ±{r})',
  'a.mesh_out_area':'Mesh area outside the boundary','a.how_far_out':'How far out','a.bound_how_far':'How far the boundary is outside',
  'a.note_parts':'parts from: {f} · a colour per part','a.size_m':'Size (m)','a.area':'Area m²','a.seen_share':'Seen share',
- 'a.contacts':'contacts: {c}','a.none':'none',
+ 'a.contacts':'contacts (approximate — the voxel boundary between parts, not the touching area): {c}','a.none':'none',
+ 'a.part_approx':'per-part values are approximate: the voxel solid, each cell given to the part of its nearest surface vertex — parts that touch can take from each other',
  'a.mesh_state':'mesh: open edges {o} · non-manifold {n} · self-intersecting faces {s} · symmetry (x=0) {y}',
  'a.note_convex':'convex pieces for a physics engine\'s collisions — a colour per piece. convex.glb goes into an engine as it is',
  'a.pieces':'Pieces','a.vertices':'Vertices','a.input':'Input','a.time':'Time',
@@ -1169,7 +1170,8 @@ ko:{
  'a.note_diff':'메시 표면 색: 빨강 = 메시가 충돌 경계 밖으로 나옴 · 파랑 = 경계가 메시보다 바깥 · 흰색 = 일치 (색 끝 ±{r})',
  'a.mesh_out_area':'메시가 경계 밖인 면적','a.how_far_out':'나온 정도','a.bound_how_far':'경계가 바깥인 정도',
  'a.note_parts':'부품 기준: {f} · 부품마다 다른 색','a.size_m':'크기 (m)','a.area':'표면적 m²','a.seen_share':'그림이 본 비율',
- 'a.contacts':'접촉: {c}','a.none':'없음',
+ 'a.contacts':'접촉 (근사값 — 부품 사이 복셀 경계이며, 맞닿은 면적이 아님): {c}','a.none':'없음',
+ 'a.part_approx':'부품별 값은 근사값: 복셀 솔리드의 각 칸을 가장 가까운 표면 꼭짓점의 부품에 배정 — 맞닿은 부품끼리 서로 몫이 섞일 수 있음',
  'a.mesh_state':'메시 상태: 열린 모서리 {o} · 비다양체 {n} · 자기 교차 면 {s} · 대칭(x=0) {y}',
  'a.note_convex':'물리 엔진 충돌용 볼록 조각 — 조각마다 다른 색. convex.glb를 그대로 엔진에 넣을 수 있음',
  'a.pieces':'조각 수','a.vertices':'꼭짓점','a.input':'입력','a.time':'계산 시간',
@@ -1420,12 +1422,12 @@ async function analysis(j){const box=$('#ana');
  const note=x=>`<div class="st" style="margin:6px 0">${x}</div>`;
  const D={
   volume:()=>note(t('a.note_volume'))+tbl([t('a.whole'),t('a.value')],[[t('a.method'),how],[t('a.volume'),sci(w.volume_m3)+' m³'],[t('a.size'),f3(w.box_size)+' m']].concat(ve?[[t('a.vox_vs_exact'),t('a.vox_vs_exact_v',{v:(100*ve.volume_share).toFixed(2),c:mm(ve.centre_of_mass_shift_m)})]]:[[t('a.info'),t('a.not_closed',{o:tp.open_edges,n:tp.non_manifold_edges,s:tp.self_intersecting_faces,c:mm(w.voxel_m)})]]))
-   +tbl([t('a.part'),t('a.volume_m3'),t('a.share')],P.map(p=>[p.part,sci(p.volume_m3),pct(p.volume_m3/tv)])),
+   +tbl([t('a.part'),t('a.volume_m3'),t('a.share')],P.map(p=>[p.part,sci(p.volume_m3),pct(p.volume_m3/tv)]))+note(t('a.part_approx')),
   mass:()=>note(t('a.note_mass',{d:a.density_kg_m3}))+tbl([t('a.whole'),t('a.value')],[[t('a.mass'),sci(w.mass_kg)+' kg'],[t('a.method'),how]])
-   +tbl([t('a.part'),t('a.mass_kg'),t('a.share')],P.map(p=>[p.part,sci(p.mass_kg),pct(p.mass_kg/tm)])),
+   +tbl([t('a.part'),t('a.mass_kg'),t('a.share')],P.map(p=>[p.part,sci(p.mass_kg),pct(p.mass_kg/tm)]))+note(t('a.part_approx')),
   com:()=>note(t('a.note_com'))+tbl([t('a.whole'),t('a.value')],[[t('a.com'),f3(w.centre_of_mass)],
    [t('a.inertia'),w.inertia_kg_m2?[0,1,2].map(i=>sci(w.inertia_kg_m2[i][i])).join(' / '):'-'],[t('a.method'),how]])
-   +tbl([t('a.part'),t('a.com'),t('a.inertia_p')],P.map(p=>[p.part,f3(p.centre_of_mass),p.inertia_kg_m2?[0,1,2].map(i=>sci(p.inertia_kg_m2[i][i])).join(' / '):'-'])),
+   +tbl([t('a.part'),t('a.com'),t('a.inertia_p')],P.map(p=>[p.part,f3(p.centre_of_mass),p.inertia_kg_m2?[0,1,2].map(i=>sci(p.inertia_kg_m2[i][i])).join(' / '):'-']))+note(t('a.part_approx')),
   boundary:()=>note(t('a.note_boundary',{n:B.pieces}))
    +tbl([t('a.item'),t('a.value')],[[t('a.mesh_out'),pct(B.mesh_outside_share)+' ('+t('a.top5',{v:mm(B.mesh_sticks_out_m.p95)})+', '+t('a.max',{v:mm(B.mesh_sticks_out_m.max)})+')'],
     [t('a.bound_out'),t('a.top5',{v:mm(B.boundary_beyond_mesh_m.p95)})+', '+t('a.max',{v:mm(B.boundary_beyond_mesh_m.max)})],
