@@ -1,0 +1,21 @@
+name: Commercial license inquiry
+description: Ask about using TrueShape3D for a commercial purpose (see COMMERCIAL.md).
+title: "Commercial license inquiry"
+labels: [license]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        This issue is public. Keep it short and leave out anything confidential — the details can follow privately.
+  - type: textarea
+    id: use
+    attributes:
+      label: What would you use it for?
+      description: Roughly where, at what scale and for how long (e.g. assets for a paid game, client work, a service).
+    validations:
+      required: true
+  - type: input
+    id: contact
+    attributes:
+      label: How should we reach you privately? (optional)
+      description: Anything written here is public. Leave it empty to be contacted through this issue.

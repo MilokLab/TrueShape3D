@@ -1,0 +1,56 @@
+name: Bug or bad result
+description: Something failed, or a shape / texture came out wrong.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting. Before you attach logs or pictures, remove anything personal from them
+        (user names in paths, private file names). Security problems go to the Security tab instead (see SECURITY.md).
+  - type: dropdown
+    id: where
+    attributes:
+      label: Where did it happen?
+      options:
+        - Install (setup/install.sh or bootstrap.sh)
+        - Starting the web page
+        - Finding the views on the sheet
+        - Shape generation
+        - Texture / LODs
+        - Shape analysis or Checks
+        - Importing a .glb
+        - Other
+    validations:
+      required: true
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened, and what did you expect?
+      description: For a bad result, say what looks wrong and where (a picture helps most).
+    validations:
+      required: true
+  - type: textarea
+    id: input
+    attributes:
+      label: Input and settings
+      description: |
+        Attach the sheet if you can share it, and the job's summary.png (jobs/<job>/summary.png).
+        The real length you gave, the resolution (Low / High), the seed, and any switches you changed.
+  - type: textarea
+    id: log
+    attributes:
+      label: Log
+      description: The last lines of jobs/<job>/make_asset.log (or of the install's output), with personal paths removed.
+      render: text
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: "`git rev-parse --short HEAD` in the repository folder, or the release you downloaded."
+  - type: input
+    id: system
+    attributes:
+      label: System
+      placeholder: "Windows 11 + WSL2 Ubuntu 22.04, RTX 3060 Ti 8 GB, 32 GB RAM"
+    validations:
+      required: true

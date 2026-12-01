@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Install help and troubleshooting
+    url: https://github.com/MilokLab/TrueShape3D/blob/main/docs/SETUP.md
+    about: The installer's steps, environment variables and common problems (Korean).
+  - name: Security problem
+    url: https://github.com/MilokLab/TrueShape3D/security/advisories/new
+    about: Report a vulnerability privately — please not as a public issue.

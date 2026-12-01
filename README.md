@@ -257,3 +257,4 @@ Model weights and outside code are downloaded at install time from their own sou
 ([DINOv3 License](https://ai.meta.com/resources/models-and-libraries/dinov3-license)).
 
 Issues are welcome; pull requests are not accepted for now ([CONTRIBUTING.md](CONTRIBUTING.md)).
+Security problems: please report them privately ([SECURITY.md](SECURITY.md)).
