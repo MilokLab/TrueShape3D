@@ -4,7 +4,7 @@
 
 [한국어](README.ko.md)
 
-<p align="center"><img src="docs/images/owl_turntable.gif" alt="An owl generated from a four-view turnaround sheet, turning in the web page's viewer" width="640"></p>
+<p align="center"><img src="docs/images/hero_owl.gif" alt="The web page with an owl generated from a four-view turnaround sheet, turning in its 3D viewer" width="960"></p>
 
 TrueShape3D takes a turnaround sheet (front, side, rear and top views on one image) or as few as one picture, and makes a
 textured, closed 3D mesh at real size in metres, with LODs. It does not stop at the mesh: it also computes the metadata a
@@ -58,7 +58,7 @@ shadows and gradients can stay behind as a base plate.
 
 ## 2. Result: shape, texture, LODs
 
-<p align="center"><img src="docs/images/ui_result_owl.png" alt="The Result tab: the textured owl in the 3D viewer, with the files to download and the review picture" width="900"></p>
+<p align="center"><img src="docs/images/ui_result_spaceshuttle_settings.png" alt="The Result tab: the textured space shuttle in the 3D viewer, the files to download and the review picture, with the Settings sidebar on the right" width="900"></p>
 
 Look at the shape first, then press **Generate texture**. A job's folder (`jobs/<job>/`) holds, and the save folder
 you set gets a copy of the main files:
@@ -72,6 +72,10 @@ you set gets a copy of the main files:
 | `asset_check.json` | the checks per use |
 
 You can also import a `.glb` made elsewhere: the page analyses and checks it, and can close, remesh and re-bake it.
+
+The sidebar's **Settings** hold the GPU to run on, two optional switches (the face-on cut, thin-line restoration),
+material roughness and metallic strength, and the LOD levels (e.g. `100000,30000,5000` for a game, `20000,5000,1500`
+for mobile).
 
 ## 3. Shape analysis and metadata
 
@@ -110,15 +114,6 @@ voxel split of the solid and are approximate — the page says so.
 Each use reads the file it would take — `shape.glb` for printing, LOD0 for PC / WebGL, the lowest LOD for mobile — and
 its items come with a verdict and a weight (required, recommended, optional). Items that need a human eye, such as
 seams in the texture bake, are marked as such rather than guessed.
-
-<details>
-<summary>Settings</summary>
-
-<p align="center"><img src="docs/images/ui_settings_analysis.png" alt="The Settings tab: GPU choice, switches, material and LOD face counts" width="900"></p>
-
-The GPU to run on, two optional switches (the face-on cut, thin-line restoration), material roughness and metallic
-strength, and the LOD levels (e.g. `100000,30000,5000` for a game, `20000,5000,1500` for mobile).
-</details>
 
 ## Why this exists
 
