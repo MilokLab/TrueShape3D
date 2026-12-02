@@ -182,7 +182,7 @@ Download the ZIP from the green **Code** button (or a release), and unpack it **
 folder, `\\wsl.localhost\Ubuntu-22.04\home\<you>` in Explorer; a Windows drive (`/mnt/c`) is much slower. Then:
 
 ```bash
-cd TrueShape3D-main
+cd TrueShape3D-main          # a release's ZIP unpacks as TrueShape3D-<version>, e.g. TrueShape3D-0.1.0
 HF_TOKEN=hf_... bash setup/install.sh
 ```
 
