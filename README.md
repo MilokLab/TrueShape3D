@@ -258,3 +258,6 @@ Model weights and outside code are downloaded at install time from their own sou
 
 Issues are welcome; pull requests are not accepted for now ([CONTRIBUTING.md](CONTRIBUTING.md)).
 Security problems: please report them privately ([SECURITY.md](SECURITY.md)).
+
+If TrueShape3D is useful to you, you can support its development through
+[GitHub Sponsors](https://github.com/sponsors/MilokLab).
