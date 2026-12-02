@@ -1,36 +1,104 @@
 # TrueShape3D
 
-**Turn drawings into 3D assets whose shape holds up — locally, on a home GPU.**
+**A personal project for turning drawings into 3D assets — on a home PC.**
 
 [한국어](README.ko.md)
 
 <p align="center"><img src="docs/images/hero_owl.gif" alt="The web page with an owl generated from a four-view turnaround sheet, turning in its 3D viewer" width="960"></p>
 
-TrueShape3D takes a turnaround sheet (front, side, rear and top views on one image) or as few as one picture, and makes a
-textured, closed 3D mesh at real size in metres, with LODs. It does not stop at the mesh: it also computes the metadata a
-physics engine or a 3D printer needs — mass properties, a convex collision boundary, wall thickness — and checks the
-asset against what each use asks of it.
+I built TrueShape3D to see how far image-to-3D could go on an ordinary gaming GPU (mine is an RTX 3060 Ti with 8 GB).
+Give it a turnaround sheet — front, side, rear and top views of one object — or even a single picture, and it gives
+back a textured 3D model at real size. Along the way it also works out what a physics engine or a 3D printer cares
+about: how heavy the object is, where its centre of mass sits, a simple collision shape, and whether the mesh is
+printable.
 
-> **Status:** first public version. The project is under active development; expect rough edges, and changes between
-> versions.
+It isn't a single AI model but a pipeline I put together from several open models plus a fair amount of my own
+geometry processing. This is the first version I'm sharing; it still has rough edges, and I'm still working on it. If
+you try it, I'd love to hear how it went — bug reports and odd results are welcome in
+[Issues](https://github.com/MilokLab/TrueShape3D/issues).
 
-## Highlights
+## What it does
 
-- **Runs on your own machine.** No cloud, no account beyond Hugging Face for the model downloads. Tested on an
-  RTX 3060 Ti with 8 GB of VRAM.
-- **One to four views.** A turnaround sheet or separate pictures, any combination of front, side, rear and top. The
-  views are found, boxed and given their roles automatically; you can correct any of them.
-- **Background removal is automatic** (BiRefNet). Plain, green or transparent backgrounds work best.
-- **More than a shape.** Volume, mass, centre of mass and inertia; convex pieces for collisions; how far that boundary
-  stands from the visible mesh; thickness; symmetry; which surfaces the drawings saw and which the generator guessed.
-- **Checked for its use.** 3D printing, PC / WebGL, mobile and physics: watertightness, manifold edges,
-  self-intersections, UV overlap and stretch, triangle and texture budgets, collision and mass data — pass, warn or fail.
-- **A pipeline of models, not a single one.** A multi-view generator (Pixal3D, conditioned with DINOv3) with readers
-  around it — BiRefNet for backgrounds, four depth models (VGGT, MapAnything, Depth Anything 3, MoGe-2) as evidence,
-  SAM 3 for parts — and geometry after it: closing into one solid, remeshing, alignment against the drawings.
-- **Free for noncommercial use** — see [License](#license).
+- **Runs on your own PC** — no cloud. An NVIDIA RTX 30-series (or newer) card with 8 GB is enough.
+- **Works from one to four pictures.** It finds the views on a sheet and removes the background for you.
+- **Gives you a ready-to-use model** — closed, in metres, textured, with lighter LOD versions.
+- **Tells you about the object, not just its looks** — volume, mass, centre of mass, a collision shape, wall thickness.
+- **Checks it for what you want to do with it** — 3D printing, PC or web games, mobile, physics.
+- **Free for personal and noncommercial use** — see [License](#license).
 
-## How it works
+## Using it, step by step
+
+### 1. Give it a sheet
+
+<p align="center"><img src="docs/images/ui_views_spaceshuttle.png" alt="The Views tab: a space shuttle sheet with its four views boxed, each with its role and an on/off toggle" width="900"></p>
+
+Drop a sheet onto the page. Each view gets a box, a role (front, side, rear, top) and an on/off switch — not every
+sheet has every view, and you can change the role of any box it got wrong or switch it off. If it can't tell which way the side view faces, it asks.
+Type the object's real length in metres and press **Generate shape**.
+
+It works best when the views sit side by side at the same height and scale, on a plain, green or transparent
+background. Shadows and gradients can end up as a stray base plate.
+
+### 2. Get the model
+
+<p align="center"><img src="docs/images/ui_result_spaceshuttle_settings.png" alt="The Result tab: the textured space shuttle in the 3D viewer, the files to download and the review picture, with the Settings sidebar on the right" width="900"></p>
+
+Have a look at the shape first, then press **Generate texture**. Each job keeps its files in `jobs/<job>/`, and the
+main ones are copied to the save folder if you set one:
+
+| File | What it is |
+|---|---|
+| `shape.glb` | the closed shape without texture (metres, Y up) |
+| `lod0.glb`, `lod1.glb`, … | textured versions, from full detail to lighter |
+| `summary.png` | your views next to every stage of the run — handy when something looks off |
+| `analysis.json`, `convex.glb` | the shape analysis and the collision pieces |
+| `asset_check.json` | the checks below |
+
+You can also drop in a `.glb` made with another tool: the page analyses and checks it, and can tidy it up and re-bake
+its texture. The **Settings** in the sidebar let you pick the GPU, turn two optional steps on or off, set material
+roughness and metalness, and choose the LOD sizes (e.g. `100000,30000,5000` for a game, `20000,5000,1500` for mobile).
+
+### 3. See what's inside the shape
+
+<p align="center"><img src="docs/images/ui_analysis_centre_of_mass.png" alt="The Shape analysis tab: the owl translucent, its centre of mass and each part's, with the inertia table" width="900"></p>
+
+What a physics engine calculates with isn't always what you see, so the page shows both, side by side:
+
+- **Mass properties** — volume, mass, centre of mass and inertia. Computed exactly from the closed surface, or from a
+  voxel version when the mesh is open or crosses itself.
+- **Collision shape** — the model split into convex pieces (CoACD), and how far the visible mesh sticks out of them or
+  floats inside them.
+- **Thickness, symmetry, mesh health**, and which surfaces your drawings actually showed versus what the generator had
+  to guess.
+
+**I checked these numbers on simple shapes.** I built a box, a sphere and a cylinder to a known size, ran them through
+the same path as an imported glb, and compared the results with the textbook values and with
+[PyMeshLab](https://github.com/cnr-isti-vclab/PyMeshLab):
+
+| Shape | Quantity | Textbook | PyMeshLab | TrueShape3D |
+|---|---|---|---|---|
+| Box 1 × 2 × 3 m | volume / mass (1000 kg/m³) | 6 m³ / 6000 kg | 6 / 6000 | 6 / 6000 |
+| | inertia Ixx / Iyy / Izz (kg·m²) | 6500 / 2500 / 5000 | 6500 / 2500 / 5000 | 6500 / 2500 / 5000 |
+| Sphere R 1 m | volume | 4.18879 m³ | 4.18652 | 4.18652 |
+| | inertia (each axis) | 1675.52 | 1674.01 | 1674.01 |
+| Cylinder r 1 m, h 2 m | volume | 6.28319 m³ | 6.28255 | 6.28255 |
+| | inertia Ixx / Iyy | 3665.19 / 3141.59 | 3664.67 / 3140.96 | 3664.67 / 3140.96 |
+
+TrueShape3D agrees with PyMeshLab to the last digit; the small gap to the textbook (≤ 0.09 %) is just a polygon mesh
+approximating a round shape. Surface area, centre of mass, bounding box, thickness and mesh errors were checked the same
+way. Values per part (each part's mass, contacts between parts) come from a voxel split and are approximate — the page
+says so.
+
+### 4. Check it for your use
+
+<p align="center"><img src="docs/images/ui_checks_spaceshuttle.png" alt="The Checks tab: 3D printing, PC / WebGL and mobile tables with pass, warn and info verdicts" width="900"></p>
+
+The Checks tab goes through each use — 3D printing, a PC or web game, mobile, physics — with the usual
+requirements: is it closed, are there holes or crossed faces, are the UVs clean, is it within a sensible triangle and
+texture budget, does it have collision and mass data. Each item gets pass, warn or fail (or just a value to look at).
+Things only a human eye can judge, like seams in the texture, are left for you to look at rather than guessed.
+
+## Under the hood
 
 ```
 sheet ─► find the views and their roles ─► remove backgrounds ─► fit cameras
@@ -40,85 +108,21 @@ sheet ─► find the views and their roles ─► remove backgrounds ─► fit
       ─► texture and LODs ─► shape analysis and checks
 ```
 
-Hand-drawn or AI-drawn sheets are not exact projections: scale and height drift from view to view, shadows and
-backgrounds creep in. Most of the work is reading the drawings before generation and comparing the result with them
-afterwards. Each module only gives evidence; decisions are taken in one place, and a view that did not see a spot never
-says it is empty. Stage by stage: [docs/OVERVIEW.md](docs/OVERVIEW.md) (Korean).
+The generator is Pixal3D (multi-view, conditioned with DINOv3). Around it: BiRefNet removes backgrounds, four depth
+models (VGGT, MapAnything, Depth Anything 3, MoGe-2) act as witnesses, and SAM 3 helps find parts. After it comes my
+own geometry work: repairing details against the drawings, closing the shape into one solid, remeshing, and lining up
+paired parts.
 
-## 1. Input: the sheet and its views
+The hard part turned out to be the drawings themselves. Hand-drawn or AI-drawn sheets aren't exact projections — scale
+and height drift from view to view, shadows and backgrounds creep in — so most of the code reads the drawings before
+generation and compares the result with them afterwards. Each module only offers evidence; decisions are made in one
+place, and a view that didn't see a spot never gets to say it's empty. Stage by stage, in Korean:
+[docs/OVERVIEW.md](docs/OVERVIEW.md).
 
-<p align="center"><img src="docs/images/ui_views_spaceshuttle.png" alt="The Views tab: a space shuttle sheet with its four views boxed, each with its role and an on/off toggle" width="900"></p>
+## Why I made this
 
-Drop a sheet onto the page. Each view gets a box, a role (front, side, rear, top) and an on/off toggle — not every sheet
-has every view. If the side view's direction is unsure, the page asks. Give the object's real length in metres, then
-press **Generate shape**.
-
-Works best with: the views at the same height and scale, side by side; a plain, green or transparent background —
-shadows and gradients can stay behind as a base plate.
-
-## 2. Result: shape, texture, LODs
-
-<p align="center"><img src="docs/images/ui_result_spaceshuttle_settings.png" alt="The Result tab: the textured space shuttle in the 3D viewer, the files to download and the review picture, with the Settings sidebar on the right" width="900"></p>
-
-Look at the shape first, then press **Generate texture**. A job's folder (`jobs/<job>/`) holds, and the save folder
-you set gets a copy of the main files:
-
-| File | What it is |
-|---|---|
-| `shape.glb` | the closed, untextured shape (metres, Y up) |
-| `lod0.glb`, `lod1.glb`, … | textured LODs, each baked from the full-detail mesh |
-| `summary.png` | the input views and every stage under the same cameras, for review |
-| `analysis.json`, `convex.glb` | the shape analysis and the convex collision pieces |
-| `asset_check.json` | the checks per use |
-
-You can also import a `.glb` made elsewhere: the page analyses and checks it, and can close, remesh and re-bake it.
-
-The sidebar's **Settings** hold the GPU to run on, two optional switches (the face-on cut, thin-line restoration),
-material roughness and metallic strength, and the LOD levels (e.g. `100000,30000,5000` for a game, `20000,5000,1500`
-for mobile).
-
-## 3. Shape analysis and metadata
-
-<p align="center"><img src="docs/images/ui_analysis_centre_of_mass.png" alt="The Shape analysis tab: the owl translucent, its centre of mass and each part's, with the inertia table" width="900"></p>
-
-What a simulation computes with is not always what you see. The analysis builds both from the final mesh and shows
-where they differ:
-
-- **Mass properties** — volume, mass, centre of mass, inertia tensor: exact from the closed surface (divergence
-  theorem), or from a voxel solid when the mesh is open or crosses itself.
-- **Collision boundary** — convex decomposition (CoACD), with how far the visible mesh sticks out of it or floats
-  inside it, wall by wall.
-- **Thickness, symmetry, topology**, and which surfaces the drawings saw versus what the generator guessed.
-
-**Validated against known shapes.** Simple solids built to a known design, run through the same path as an imported
-glb, and compared with the design values and with [PyMeshLab](https://github.com/cnr-isti-vclab/PyMeshLab):
-
-| Shape | Quantity | Design | PyMeshLab | TrueShape3D |
-|---|---|---|---|---|
-| Box 1 × 2 × 3 m | volume / mass (1000 kg/m³) | 6 m³ / 6000 kg | 6 / 6000 | 6 / 6000 |
-| | inertia Ixx / Iyy / Izz (kg·m²) | 6500 / 2500 / 5000 | 6500 / 2500 / 5000 | 6500 / 2500 / 5000 |
-| Sphere R 1 m | volume | 4.18879 m³ | 4.18652 | 4.18652 |
-| | inertia (each axis) | 1675.52 | 1674.01 | 1674.01 |
-| Cylinder r 1 m, h 2 m | volume | 6.28319 m³ | 6.28255 | 6.28255 |
-| | inertia Ixx / Iyy | 3665.19 / 3141.59 | 3664.67 / 3140.96 | 3664.67 / 3140.96 |
-
-TrueShape3D matches PyMeshLab to the last digit; the gap to the design (≤ 0.09 %) is the polygon mesh's own
-approximation of a round shape. Surface area, centre of mass, bounding box, thickness, open and non-manifold edges and
-self-intersections were checked the same way. Per-part values (each part's mass, contacts between parts) come from a
-voxel split of the solid and are approximate — the page says so.
-
-## 4. Checks per use
-
-<p align="center"><img src="docs/images/ui_checks_spaceshuttle.png" alt="The Checks tab: 3D printing, PC / WebGL and mobile tables with pass, warn and info verdicts" width="900"></p>
-
-Each use reads the file it would take — `shape.glb` for printing, LOD0 for PC / WebGL, the lowest LOD for mobile — and
-its items come with a verdict and a weight (required, recommended, optional). Items that need a human eye, such as
-seams in the texture bake, are marked as such rather than guessed.
-
-## Why this exists
-
-TrueShape3D started as the asset pipeline for a set of physics sandbox labs — small simulations that need objects whose
-shape and mass properties hold up, not just their looks. Six exist so far, with many more planned:
+I've been building a set of small physics sandbox labs, and they need objects whose shape and mass hold up, not just
+their looks. TrueShape3D started as the asset pipeline for them. Six labs exist so far, with many more planned:
 
 | Lab | Physics in play |
 |---|---|
@@ -129,9 +133,9 @@ shape and mass properties hold up, not just their looks. Six exist so far, with 
 | Water Rocket | pressure, outflow, thrust, a parachute's drag |
 | Glider | lift, drag, angle of attack, stall |
 
-Beyond the labs there is a larger goal: capture a real object once — from a webcam or a vision sensor instead of a
-drawing — and from then on track and simulate it in real time from its geometry alone. Turning pictures into faithful,
-measured geometry is the first step of that.
+Further out, I'd like to capture a real object once — from a webcam or a vision sensor instead of a drawing — and then
+track and simulate it in real time from its geometry alone. Turning pictures into faithful, measured geometry is the
+first step toward that.
 
 ## Requirements
 
@@ -144,9 +148,9 @@ measured geometry is the first step of that.
 | Software | git, gcc/g++ 11–13, Python 3.10 with venv, [Blender](https://www.blender.org/download/) (5.0 tested) |
 | Account | a Hugging Face account with access to three gated models (below) |
 
-**Measured on an RTX 3060 Ti 8 GB (WSL2):** the shape alone (`low`, no texture), 7 sheets × 28 runs — about 11 min on
-average (7–17 min), about 5.5 GB VRAM, about 14 GB RAM. With texture and LODs, a four-view sheet takes about 13–16 min.
-A 16 GB machine has not been measured.
+**How long it takes on my RTX 3060 Ti 8 GB (WSL2):** the shape alone (`low`, no texture), 7 sheets × 28 runs — about
+11 min on average (7–17 min), about 5.5 GB VRAM, about 14 GB RAM. With texture and LODs, a four-view sheet takes about
+13–16 min. I haven't been able to try a 16 GB machine yet.
 
 ## Install
 
@@ -229,6 +233,8 @@ truck, a space shuttle and an owl.
 
 ## Limitations
 
+Things to know before you try it:
+
 - Surfaces no drawing shows (underside, inside, behind other parts) are the generator's guess and can come out broken,
   hollow or with stray thick pieces.
 - Results vary with the random seed; a run that looks odd is often fixed by running it again.
@@ -260,4 +266,4 @@ Issues are welcome; pull requests are not accepted for now ([CONTRIBUTING.md](CO
 Security problems: please report them privately ([SECURITY.md](SECURITY.md)).
 
 If TrueShape3D is useful to you, you can support its development through
-[GitHub Sponsors](https://github.com/sponsors/MilokLab).
+[GitHub Sponsors](https://github.com/sponsors/MilokLab). Thanks for taking a look!
