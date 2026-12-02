@@ -19,7 +19,7 @@ you try it, I'd love to hear how it went — bug reports and odd results are wel
 
 ## What it does
 
-- **Runs on your own PC** — no cloud. An NVIDIA RTX 30-series (or newer) card with 8 GB is enough.
+- **Runs on your own PC** — no cloud. An NVIDIA RTX 30 series (or newer) card with 8 GB is enough.
 - **Works from one to four pictures.** It finds the views on a sheet and removes the background for you.
 - **Gives you a ready-to-use model** — closed, in metres, textured, with lighter LOD versions.
 - **Tells you about the object, not just its looks** — volume, mass, centre of mass, a collision shape, wall thickness.
@@ -56,7 +56,7 @@ main ones are copied to the save folder if you set one:
 
 You can also drop in a `.glb` made with another tool: the page analyses and checks it, and can tidy it up and re-bake
 its texture. The **Settings** in the sidebar let you pick the GPU, turn two optional steps on or off, set material
-roughness and metalness, and choose the LOD sizes (e.g. `100000,30000,5000` for a game, `20000,5000,1500` for mobile).
+roughness and metallic strength, and choose the LOD sizes (e.g. `100000,30000,5000` for a game, `20000,5000,1500` for mobile).
 
 ### 3. See what's inside the shape
 
@@ -104,7 +104,7 @@ Things only a human eye can judge, like seams in the texture, are left for you t
 sheet ─► find the views and their roles ─► remove backgrounds ─► fit cameras
       ─► depth evidence from four depth models (present / absent / unknown)
       ─► generate the shape on a voted skeleton, regenerate where the evidence disagrees
-      ─► repair details against the drawings ─► close into one solid, remesh ─► align parts
+      ─► repair details against the drawings ─► close into one solid, remesh ─► line up paired parts
       ─► texture and LODs ─► shape analysis and checks
 ```
 
@@ -238,8 +238,8 @@ Things to know before you try it:
 - Surfaces no drawing shows (underside, inside, behind other parts) are the generator's guess and can come out broken,
   hollow or with stray thick pieces.
 - Results vary with the random seed; a run that looks odd is often fixed by running it again.
-- The drawings are read as the generator's 20° perspective rig; their own projection (orthographic or not) cannot be
-  told from the pictures.
+- The drawings are read as if seen through the generator's own cameras (a 20° perspective); whether a drawing is
+  orthographic or not can't be told from the picture.
 - Texture colours are painted by the generator from the drawings, so fine patterns and emblems can differ, and glass can
   keep the colour of the background behind it.
 - Roughness and metalness are estimated from colour by rules, not by a model.
