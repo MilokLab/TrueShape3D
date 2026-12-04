@@ -11,8 +11,8 @@ argcomplete==3.7.2
 asttokens==3.0.2
 attrs==26.1.0
 blinker==1.9.0
-brotli==1.2.0
-certifi==2026.7.22
+brotli==1.2.1
+certifi==2026.10.18
 cfgv==3.5.0
 charset-normalizer==3.5.2
 click==8.5.0
@@ -95,7 +95,7 @@ nvidia-nvtx-cu12==12.4.127
 omegaconf==2.3.1
 opencv-python==4.11.0.86
 opencv-python-headless==5.0.0.93
-opentelemetry-api==1.45.0
+opentelemetry-api==1.45.2
 opt-einsum-fx==0.1.4
 opt_einsum==3.4.0
 orjson==3.12.0
@@ -156,7 +156,7 @@ tzdata==2026.5
 urllib3==2.8.0
 utils3d_moge @ git+https://github.com/EasternJournalist/utils3d-moge.git@62f09d58509485564e24d5d9f6aac9ee9ebc0c37
 uvicorn==0.54.0
-virtualenv==21.14.5
+virtualenv==21.14.9
 wcwidth==0.9.1
 Werkzeug==3.1.9
 widgetsnbextension==4.0.16

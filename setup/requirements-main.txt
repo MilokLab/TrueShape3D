@@ -3,7 +3,7 @@
 annotated-doc==0.0.5
 anyio==4.15.1
 attrs==26.1.0
-certifi==2026.7.22
+certifi==2026.10.18
 charset-normalizer==3.5.2
 click==8.5.0
 cloudpickle==3.1.2
@@ -44,7 +44,7 @@ mpmath==1.3.0
 natten @ https://github.com/SHI-Labs/NATTEN/releases/download/v0.17.5/natten-0.17.5%2Btorch260cu124-cp310-cp310-linux_x86_64.whl#sha256=daa43925c3c084ab9e739202af6c310594ab54271d230484c28d3af698d73927
 networkx==3.4.2
 ninja==1.13.2
-nltk==3.10.3
+nltk==3.10.4
 numba==0.67.0
 numpy==2.2.6
 nvidia-cublas-cu12==12.4.5.8
