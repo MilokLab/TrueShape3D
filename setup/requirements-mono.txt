@@ -156,7 +156,7 @@ tzdata==2026.5
 urllib3==2.8.0
 utils3d_moge @ git+https://github.com/EasternJournalist/utils3d-moge.git@62f09d58509485564e24d5d9f6aac9ee9ebc0c37
 uvicorn==0.54.0
-virtualenv==21.14.9
+virtualenv==21.14.13
 wcwidth==0.9.1
 Werkzeug==3.1.9
 widgetsnbextension==4.0.16
