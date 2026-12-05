@@ -141,11 +141,11 @@ first step toward that.
 
 | | |
 |---|---|
-| OS | Linux x86_64, or Windows 10/11 with WSL2 (tested: WSL2 Ubuntu 22.04) |
+| OS | Linux x86_64, or Windows 10/11 with WSL2 (tested: WSL2 Ubuntu 26.04; v0.1.0 was tested on 22.04) |
 | GPU | NVIDIA RTX 30 series or newer, 8 GB VRAM or more (tested: RTX 3060 Ti 8 GB). FlashAttention 2 rules out the 20 series and older |
 | RAM | 16 GB or more, 32 GB recommended |
 | Disk | about 34 GB after the install (environments ~10.5 GB, model weights ~23 GB), a few GB more during it |
-| Software | git, gcc/g++ 11–13, Python 3.10 with venv, [Blender](https://www.blender.org/download/) (5.0 tested) |
+| Software | git, gcc/g++ 11–13 (where the default is newer, as Ubuntu 26.04's 15, `gcc-13`/`g++-13` beside it), Python 3.12 with venv, [Blender](https://www.blender.org/download/) (5.0 tested) |
 | Account | a Hugging Face account with access to three gated models (below) |
 
 **How long it takes on my RTX 3060 Ti 8 GB (WSL2):** the shape alone (`low`, no texture), 7 sheets × 28 runs — about
@@ -162,11 +162,14 @@ first step toward that.
    [facebook/VGGT-1B-Commercial](https://huggingface.co/facebook/VGGT-1B-Commercial) ·
    [facebook/dinov3-vitl16-pretrain-lvd1689m](https://huggingface.co/facebook/dinov3-vitl16-pretrain-lvd1689m)
    (DINOv3 can also come from Meta's site — [docs/SETUP.md](docs/SETUP.md)).
-2. **Windows only — WSL2.** In PowerShell: `wsl --install -d Ubuntu-22.04`, then restart. Keep the NVIDIA driver on
+2. **Windows only — WSL2.** In PowerShell: `wsl --install -d Ubuntu-26.04`, then restart. Keep the NVIDIA driver on
    Windows up to date (WSL uses it; no driver inside Ubuntu). WSL takes half of Windows' RAM by default — on a 16 GB PC
    put `[wsl2]` and `memory=12GB` in `%UserProfile%\.wslconfig` and run `wsl --shutdown`. Install Blender on Windows in
    its default place; it is found from inside WSL.
-3. **In Ubuntu (WSL or Linux):** `sudo apt install git build-essential python3.10-venv`
+3. **In Ubuntu (WSL or Linux):** `sudo apt install git build-essential gcc-13 g++-13`, and a Python 3.12 with venv.
+   Ubuntu 26.04 ships no Python 3.12 package: get one with conda (`conda create -n py312 python=3.12` — what I used)
+   or uv (`uv python install 3.12`), and hand it to the installer as `I3D_BASE_PY=<that python>`. Where `python3.12`
+   is on the PATH, it is found by itself.
 
 Then pick one of the three ways below. All of them end in the same `setup/install.sh`, which puts three Python
 environments, the outside sources, the CUDA extensions built for your GPU and the model weights under `runtime/` — 1–2
@@ -183,10 +186,10 @@ HF_TOKEN=hf_... bash setup/install.sh
 ### B. Download the ZIP
 
 Download the ZIP from the green **Code** button (or a release), and unpack it **inside WSL** — e.g. into your Ubuntu home
-folder, `\\wsl.localhost\Ubuntu-22.04\home\<you>` in Explorer; a Windows drive (`/mnt/c`) is much slower. Then:
+folder, `\\wsl.localhost\Ubuntu-26.04\home\<you>` in Explorer; a Windows drive (`/mnt/c`) is much slower. Then:
 
 ```bash
-cd TrueShape3D-main          # a release's ZIP unpacks as TrueShape3D-<version>, e.g. TrueShape3D-0.1.0
+cd TrueShape3D-main          # a release's ZIP unpacks as TrueShape3D-<version>, e.g. TrueShape3D-0.2.0
 HF_TOKEN=hf_... bash setup/install.sh
 ```
 
@@ -210,7 +213,7 @@ More options, the folders, environment variables and troubleshooting: [docs/SETU
 ## Run
 
 **Windows:** double-click `asset_maker.cmd` in the repository folder (in Explorer:
-`\\wsl.localhost\Ubuntu-22.04\home\<you>\TrueShape3D`). A console window starts the page inside WSL and your browser
+`\\wsl.localhost\Ubuntu-26.04\home\<you>\TrueShape3D`). A console window starts the page inside WSL and your browser
 opens <http://localhost:8765>; close the window to stop it. A desktop shortcut to `asset_maker.cmd` works too.
 
 **Linux:** `./asset_maker.sh`

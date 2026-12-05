@@ -16,17 +16,21 @@
 
 | 항목 | 내용 |
 |---|---|
-| OS | Linux x86_64, 또는 Windows 10/11의 WSL2 (검증: WSL2 Ubuntu 22.04) |
+| OS | Linux x86_64, 또는 Windows 10/11의 WSL2 (검증: WSL2 Ubuntu 26.04. v0.1.0은 22.04에서 검증) |
 | GPU | NVIDIA RTX 30 시리즈 이상, VRAM 8 GB 이상 (검증: RTX 3060 Ti 8 GB). FlashAttention 2 때문에 20 시리즈 이하는 안 됩니다 |
 | RAM | 16 GB 이상 (32 GB 권장). 아래 실측의 최대는 약 14~16 GB입니다(RAM 23~24 GB 기기, 깊이 증인 단계에서 VGGT를 CPU로 함께 돌릴 때). RAM이 22 GB 미만이면 그 병행을 하지 않아 덜 씁니다 |
 | 디스크 | 설치 후 약 34 GB(실행 환경 약 10.5 GB + 가중치 약 23 GB — 받은 모델은 fp16 사본으로 바꾸고 원본은 지움, 부분별 실측의 합산 추정), 설치 중 그보다 몇 GB 더, 작업 하나에 1 GB 안팎(끝나면 중간 파일을 지움) |
-| 프로그램 | git, gcc/g++ 11~13, Python 3.10(venv 포함), [Blender](https://www.blender.org/download/) (5.0에서 검증) |
+| 프로그램 | git, gcc/g++ 11~13(기본 컴파일러가 더 새것이면 — Ubuntu 26.04는 15 — `gcc-13`/`g++-13`을 함께 설치), Python 3.12(venv 포함), [Blender](https://www.blender.org/download/) (5.0에서 검증) |
 | 계정 | Hugging Face 계정. 승인이 필요한 모델 세 개를 받는 데 씁니다(아래 2번) |
 
 WSL은 기본으로 Windows RAM의 절반만 씁니다. 16 GB PC라면 `%UserProfile%\.wslconfig`에 `[wsl2]`와 `memory=12GB`를 적고
 `wsl --shutdown` 뒤 다시 켜 주세요. Blender는 Windows에 기본 위치로 설치하면 WSL 안에서 저절로 찾습니다.
 
 ## 설치
+
+**0. 준비** — Ubuntu에서 `sudo apt install git build-essential gcc-13 g++-13`. Python 3.12도 필요합니다. Ubuntu 26.04에는
+3.12 패키지가 없으니 conda(`conda create -n py312 python=3.12`, 제가 쓴 방법)나 uv(`uv python install 3.12`)로 받고, 설치할 때
+`I3D_BASE_PY=<그 python 경로>`로 넘깁니다. `PATH`에 `python3.12`가 있으면 저절로 찾습니다.
 
 **1. 저장소 받기** (WSL을 쓰면 WSL 안에서. Windows 드라이브(`/mnt/c`)보다 WSL 안이 훨씬 빠릅니다)
 
@@ -59,7 +63,7 @@ HF_TOKEN=hf_... setup/install.sh
 ## 실행
 
 **웹 화면** — Windows에서는 저장소 폴더의 `asset_maker.cmd`를 더블클릭합니다(탐색기 주소창에
-`\\wsl.localhost\Ubuntu-22.04\home\<사용자>\TrueShape3D`처럼 들어가면 보입니다). 리눅스에서는 `./asset_maker.sh`를
+`\\wsl.localhost\Ubuntu-26.04\home\<사용자>\TrueShape3D`처럼 들어가면 보입니다). 리눅스에서는 `./asset_maker.sh`를
 실행합니다. 브라우저에서 <http://localhost:8765>가 열립니다.
 
 시트를 끌어다 놓으면 시점 그림을 찾아 상자로 보여 줍니다. 역할(정면·측면·후면·평면)을 확인하고 형상 생성을 누르고,
@@ -141,7 +145,7 @@ decides in one place only (a view that did not see a spot never says it is absen
 against the drawing. The web page is in Korean.
 
 **Requirements:** Linux x86_64 or WSL2, NVIDIA RTX 30 series or newer with 8 GB+ VRAM, 16 GB+ RAM, about 34 GB of disk (a few GB more during the install),
-git, gcc/g++ 11–13, Python 3.10 with venv, Blender (tested with 5.0), and a Hugging Face account with access to
+git, gcc/g++ 11–13 (`gcc-13` beside a newer default), Python 3.12 with venv (`I3D_BASE_PY`), Blender (tested with 5.0), and a Hugging Face account with access to
 `facebook/sam3`, `facebook/VGGT-1B-Commercial` and `facebook/dinov3-vitl16-pretrain-lvd1689m`.
 
 ```bash

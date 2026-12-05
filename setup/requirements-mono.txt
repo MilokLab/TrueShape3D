@@ -31,7 +31,7 @@ exceptiongroup==1.3.1
 executing==2.2.1
 fastapi==0.142.2
 fastjsonschema==2.22.2
-filelock==3.32.3
+filelock==4.3.3
 Flask==3.1.3
 flex_gemm @ git+https://github.com/JeffreyXiang/FlexGEMM.git@b2fadb29d41846c7981ade6801ffc689fae119cf
 fonttools==4.65.0
@@ -102,7 +102,7 @@ orjson==3.12.0
 packaging==26.3
 parso==0.8.7
 pexpect==4.9.0
-pillow==12.3.0
+pillow==13.0.0
 pillow_heif==1.8.0
 pipeline @ git+https://github.com/EasternJournalist/pipeline.git@1c511390d90226c00c101f34b84df26a0f8789b4
 platformdirs==4.12.3

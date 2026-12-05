@@ -7,9 +7,10 @@
 #                                    ~/.cache; 1–2 h depending on the network)
 #   setup/install.sh --no-weights    environments only (setup/download_weights.py later)
 #
-# Needs: Linux x86_64 or WSL2, an NVIDIA GPU of the RTX 30 series or newer (8 GB), git, gcc/g++ (11–13), Python 3.10
-# with venv (Ubuntu 22.04: sudo apt install python3.10-venv; or set I3D_BASE_PY to a conda Python 3.10), and a Hugging
-# Face login with access to the gated models (README). Run again after a failure: finished steps are skipped.
+# Needs: Linux x86_64 or WSL2, an NVIDIA GPU of the RTX 30 series or newer (8 GB), git, gcc/g++ 11–13 (CUDA 12.4's
+# nvcc takes no newer host compiler — where the default is newer, gcc-13/g++-13 are used: sudo apt install g++-13),
+# Python 3.12 with venv (python3.12 on PATH, or I3D_BASE_PY=<a Python 3.12>: uv python install 3.12, or conda), and a
+# Hugging Face login with access to the gated models (README). Run again after a failure: finished steps are skipped.
 set -euo pipefail
 
 ROOT=$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)
@@ -38,10 +39,19 @@ echo "GPU: $GPU (compute $CAP)"
 awk -v c="$CAP" 'BEGIN { exit !(c >= 8.0) }' || die "compute capability $CAP: FlashAttention 2 needs 8.0+ (RTX 30 series or newer)"
 command -v git >/dev/null || die "git missing (sudo apt install git)"
 command -v g++ >/dev/null || die "g++ missing (sudo apt install build-essential)"
-BASE_PY=${I3D_BASE_PY:-$(command -v python3.10 || true)}
-[ -n "$BASE_PY" ] || die "Python 3.10 missing (sudo apt install python3.10 python3.10-venv, or I3D_BASE_PY=<conda python 3.10>)"
-"$BASE_PY" -c 'import sys, ensurepip; assert sys.version_info[:2] == (3, 10)' 2>/dev/null \
-  || die "$BASE_PY is not a Python 3.10 with venv (sudo apt install python3.10-venv)"
+# (12-05) the host compiler for the CUDA 12.4 builds: g++ 11–13 as it is; newer (Ubuntu 26.04: 15) → gcc-13/g++-13
+if [ "$(g++ -dumpversion | cut -d. -f1)" -gt 13 ]; then
+  command -v g++-13 >/dev/null && command -v gcc-13 >/dev/null \
+    || die "g++ $(g++ -dumpversion) is newer than CUDA 12.4 takes (11–13): sudo apt install gcc-13 g++-13"
+  export CC=gcc-13 CXX=g++-13 CUDAHOSTCXX=g++-13 NVCC_CCBIN=g++-13
+fi
+echo "compiler: $(${CXX:-g++} --version | head -1)"
+# (12-05) 3.12: the newest Python every pinned wheel has — NATTEN 0.17.5 (NAF's neighbourhood attention, the one build
+# for PyTorch 2.6) stops at 3.12, and a newer NATTEN takes another kernel path in NAF
+BASE_PY=${I3D_BASE_PY:-$(command -v python3.12 || true)}
+[ -n "$BASE_PY" ] || die "Python 3.12 missing (I3D_BASE_PY=<a Python 3.12>: uv python install 3.12, or a conda Python 3.12)"
+"$BASE_PY" -c 'import sys, ensurepip; assert sys.version_info[:2] == (3, 12)' 2>/dev/null \
+  || die "$BASE_PY is not a Python 3.12 with venv"
 FREE=$(df -BG --output=avail "$H" | tail -1 | tr -dc 0-9)
 echo "free space at $H: ${FREE} GB"
 [ "$FREE" -ge 40 ] || echo "!! less than 40 GB free — about 37 GB stays (environments ~10.5, weights ~26), and the install peaks a few GB above (the CUDA toolkit for the build, one fp32 original at a time)"
@@ -84,11 +94,47 @@ if [ -z "$CUDA" ]; then
     mv "$RUN.part" "$RUN"
   fi
   # (--nox11: without it the installer, run from a script, tries to open an xterm and stops)
-  sh "$RUN" --nox11 --silent --toolkit --toolkitpath="$H/cuda-12.4" --no-man-page --override --tmpdir="$H/tmp"
+  if ! sh "$RUN" --nox11 --silent --toolkit --toolkitpath="$H/cuda-12.4" --no-man-page --override --tmpdir="$H/tmp"; then
+    # (12-05) NVIDIA's installer program needs libxml2.so.2, which newer systems lack (Ubuntu 26.04: libxml2.so.16).
+    # The toolkit's parts are then taken from the runfile as they are — each one bin/, nvvm/, targets/x86_64-linux/ and
+    # the include, lib64 links into it, what the installer itself puts together — the tools with a GUI left out.
+    say "the CUDA installer did not run: the toolkit's parts taken from the runfile"
+    rm -rf "$H/cuda-12.4" "$H/tmp/cuda_x"
+    sh "$RUN" --noexec --target "$H/tmp/cuda_x" >/dev/null
+    mkdir -p "$H/cuda-12.4"
+    for p in "$H/tmp/cuda_x/builds"/*/; do
+      case $(basename "$p") in
+        bin|integration|nsight_*|cuda_nsight|cuda_nvvp|cuda_gdb|cuda_documentation|cuda_demo_suite|nvidia_fs) continue ;;
+      esac
+      tar -C "$p" -cf - . | tar -C "$H/cuda-12.4" -xf -
+    done
+    rm -rf "$H/tmp/cuda_x"
+    "$H/cuda-12.4/bin/nvcc" --version | grep -q "release 12.4" || die "the CUDA 12.4 toolkit could not be put together"
+  fi
   rm -f "$RUN"
   CUDA=$H/cuda-12.4
 fi
 echo "CUDA toolkit: $CUDA"
+# (12-05) glibc 2.41+ (Ubuntu 26.04: 2.43) declares sinpi, cospi, rsqrt and their float forms noexcept, and CUDA 12.4's
+# own declarations of them do not say so — every .cu stops at that clash. The toolkit installed here (for the build only)
+# gets the noexcept on those six, as later CUDA releases have it; a toolkit of the system's is left as it is.
+GLIBC=$(getconf GNU_LIBC_VERSION | awk '{print $2}')
+MF=$H/cuda-12.4/include/crt/math_functions.h
+if [ "$CUDA" = "$H/cuda-12.4" ] && awk -v v="$GLIBC" 'BEGIN { split(v, a, "."); exit !(a[1] > 2 || (a[1] == 2 && a[2] >= 41)) }' \
+   && ! grep -q I3D_GLIBC_NOEXCEPT "$MF"; then
+  python3 - "$MF" <<'PY'
+import re, sys
+p = sys.argv[1]; t = open(p).read()
+t, n = re.subn(r'^(extern __DEVICE_FUNCTIONS_DECL__ __device_builtin__ (?:double|float)\s+(?:sinpi|sinpif|cospi|cospif|rsqrt|rsqrtf)\((?:double|float) x\));',
+               r'\1 I3D_GLIBC_NOEXCEPT;', t, flags=re.M)
+assert n == 6, f'math_functions.h: {n} of the 6 declarations found'
+head = '#if defined(__cplusplus)\n#define I3D_GLIBC_NOEXCEPT noexcept (true)\n#else\n#define I3D_GLIBC_NOEXCEPT\n#endif\n'
+i = t.index('extern __DEVICE_FUNCTIONS_DECL__')
+t = t[:i] + head + t[i:]
+open(p, 'w').write(t)
+print('math_functions.h: noexcept on the 6 declarations (glibc 2.41+)')
+PY
+fi
 export CUDA_HOME=$CUDA PATH=$CUDA/bin:$PATH TORCH_CUDA_ARCH_LIST=$CAP MAX_JOBS=$JOBS
 
 # ------------------------------------------------------------------------------------------------------- environments

@@ -14,8 +14,8 @@ easydict==1.13
 einops==0.8.2
 exceptiongroup==1.3.1
 fast_simplification==0.2.0
-filelock==3.32.3
-flash-attn @ https://github.com/Dao-AILab/flash-attention/releases/download/v2.7.3/flash_attn-2.7.3+cu12torch2.6cxx11abiFALSE-cp310-cp310-linux_x86_64.whl#sha256=64ba4ed4a8c4c9b79d8a0959ebe3ffd6f7ea707ae222dbebe6a864237ac0e475
+filelock==4.3.3
+flash-attn @ https://github.com/Dao-AILab/flash-attention/releases/download/v2.7.3/flash_attn-2.7.3+cu12torch2.6cxx11abiFALSE-cp312-cp312-linux_x86_64.whl#sha256=944f5c6ba4ff1dd9261ddde56dac3299596b2d1e5110b2cff474fafe03cfd991
 flatbuffers==25.12.19
 fsspec==2026.7.0
 glcontext==3.0.0
@@ -41,7 +41,7 @@ MarkupSafe==3.0.3
 mdurl==0.1.2
 moderngl==5.12.0
 mpmath==1.3.0
-natten @ https://github.com/SHI-Labs/NATTEN/releases/download/v0.17.5/natten-0.17.5%2Btorch260cu124-cp310-cp310-linux_x86_64.whl#sha256=daa43925c3c084ab9e739202af6c310594ab54271d230484c28d3af698d73927
+natten @ https://github.com/SHI-Labs/NATTEN/releases/download/v0.17.5/natten-0.17.5%2Btorch260cu124-cp312-cp312-linux_x86_64.whl#sha256=5573e3f83cf096dc8a92d74f3fc64dc65f23ad50de3b455c4f4804e98efa3a78
 networkx==3.4.2
 ninja==1.13.2
 nltk==3.10.4
@@ -63,7 +63,7 @@ nvidia-nvtx-cu12==12.4.127
 onnxruntime-gpu==1.23.2
 opencv-python-headless==5.0.0.93
 packaging==26.3
-pillow==12.3.0
+pillow==13.0.0
 platformdirs==4.12.2
 pooch==1.9.0
 protobuf==7.36.2

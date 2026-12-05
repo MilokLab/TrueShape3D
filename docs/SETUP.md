@@ -15,9 +15,9 @@ curl -fsSL https://raw.githubusercontent.com/MilokLab/TrueShape3D/main/setup/boo
 
 | 순서 | 내용 | 시간·용량(대략) |
 |---|---|---|
-| 확인 | x86_64, NVIDIA 드라이버, GPU 연산 능력 8.0 이상, git, g++, Python 3.10(venv), 빈 공간 | — |
+| 확인 | x86_64, NVIDIA 드라이버, GPU 연산 능력 8.0 이상, git, g++(14 이상이면 `g++-13`을 씀), Python 3.12(venv), 빈 공간 | — |
 | 외부 소스 | Pixal3D, TRELLIS.2(o-voxel), CuMesh, FlexGEMM을 검증한 커밋 하나만(이력 없이, `--depth 1`) `runtime/src/`에 받기 | 수 분 |
-| CUDA 툴킷 | 시스템에 CUDA 12.4가 없으면 NVIDIA 툴킷을 root 없이 `runtime/cuda-12.4`에 설치(빌드 전용, 끝나면 지움) | 4.3 GB 다운로드 |
+| CUDA 툴킷 | 시스템에 CUDA 12.4가 없으면 NVIDIA 툴킷을 root 없이 `runtime/cuda-12.4`에 설치(빌드 전용, 끝나면 지움). NVIDIA 설치 프로그램이 돌지 않는 새 배포판(Ubuntu 26.04: `libxml2.so.2` 없음)에서는 설치 파일의 부품을 그대로 풀어 조립하고, glibc 2.41 이상이면 툴킷 `math_functions.h`의 sinpi·cospi·rsqrt 선언 6개에 `noexcept`를 붙임 | 4.3 GB 다운로드 |
 | `envs/main` | 생성기 본체 환경. 고정 목록(`setup/requirements-main.txt`)을 그대로 설치 | 8.7 GB |
 | CUDA 확장 | CuMesh, FlexGEMM, o-voxel을 이 GPU의 연산 능력에 맞춰 빌드 | 20~60분 |
 | `envs/geo` | VGGT-1B-Commercial, MapAnything | 5.9 GB |
@@ -26,7 +26,7 @@ curl -fsSL https://raw.githubusercontent.com/MilokLab/TrueShape3D/main/setup/boo
 | 가중치 | `setup/download_weights.py` — 아래 표 | 약 23 GB |
 
 환경을 세 개로 나눈 것은 각 모델이 요구하는 패키지 버전이 서로 부딪치기 때문입니다. 세 환경 모두 PyTorch 2.6.0 + CUDA
-12.4, Python 3.10입니다. 고정 목록은 검증한 환경을 `pip freeze`한 것이고, 설치는 의존성 해석 없이(`--no-deps`) 목록
+12.4, Python 3.12입니다(NAF가 쓰는 NATTEN 0.17.5가 PyTorch 2.6용으로 3.12까지 있어서). 고정 목록은 검증한 환경을 `pip freeze`한 것이고, 설치는 의존성 해석 없이(`--no-deps`) 목록
 그대로 합니다. 환경 크기는 세 환경이 함께 쓰는 `envs/shared`(약 5.2 GB, PyTorch·CUDA 라이브러리)를 각각에 더한 값이고, 실제로는 한 번만 설치됩니다.
 모델 저장소들의 데모·벤치마크용 패키지(open3d, gradio, rerun, pyarrow, pandas)는 넣지 않습니다(11-02: 빼고 돌린 증인 넷의 출력이 같았음).
 
@@ -85,7 +85,7 @@ Hugging Face의 DINOv3는 Meta가 직접 승인합니다. 승인이 오지 않�
 | `I3D_FONT` | 자동 | 검토 그림 글꼴. 맑은 고딕(Windows) → Noto Sans CJK → DejaVu 순 |
 | `HF_HOME`, `HF_TOKEN` | Hugging Face 기본 | 캐시 위치, 토큰 |
 | `MAX_JOBS` | 2 | 설치 때 CUDA 확장 병렬 컴파일 수(하나에 RAM 2~4 GB) |
-| `I3D_BASE_PY` | `python3.10` | 환경을 만들 Python 3.10 (conda도 가능) |
+| `I3D_BASE_PY` | `python3.12` | 환경을 만들 Python 3.12 (conda·uv도 가능) |
 | `I3D_KEEP_CUDA` | 없음 | 1이면 설치한 CUDA 툴킷을 지우지 않음 |
 
 생성 단계의 세부 스위치(토큰 상한 `TOKEN_CAP`, 시드 `SEED` 등)는 각 모듈 머리말과 `docs/STEPS.md`에 있습니다.
@@ -97,11 +97,17 @@ Hugging Face의 DINOv3는 Meta가 직접 승인합니다. 승인이 오지 않�
 생성 모델은 그 차이를 키웁니다. 그래서 같은 시트·같은 시드라도 **다른 GPU, 또는 처음 실행할 때는** 형상이 조금 다르게
 나옵니다(같은 물체의 다른 표본 수준). 같은 PC에서 같은 입력을 다시 돌리면 기록된 선택을 쓰므로 결과가 같습니다.
 검증 기록: 새로 설치한 환경에 원래 PC의 이 파일을 넣으면 생성 결과가 바이트 단위로 같았습니다.
+생성 뒤의 메쉬 후처리 첫 단계(CuMesh의 GPU 면 줄이기)는 스레드들이 동시에 변을 합치므로 같은 입력에도 실행마다 면 수가
+조금씩 다릅니다(같은 메쉬로 세 번: 301,920 / 302,194 / 303,998면). 그래서 최종 메쉬와 검증 항목의 값은 같은 시드여도 실행마다
+조금 다를 수 있습니다.
 
 ## 문제 해결
 
-**`python3.10 ... is not a Python 3.10 with venv`** — Ubuntu 22.04는 `sudo apt install python3.10-venv`. 다른
-배포판은 conda로 `conda create -n py310 python=3.10` 뒤 `I3D_BASE_PY=$(conda run -n py310 which python)`.
+**`Python 3.12 missing` / `... is not a Python 3.12 with venv`** — Ubuntu 26.04에는 3.12 패키지가 없습니다. conda로
+`conda create -n py312 python=3.12` 뒤 `I3D_BASE_PY=$(conda run -n py312 which python)`, 또는 uv로 `uv python install 3.12`.
+Ubuntu 24.04처럼 3.12가 기본인 배포판은 `sudo apt install python3.12-venv`.
+
+**`g++ … is newer than CUDA 12.4 takes`** — CUDA 12.4의 nvcc는 g++ 13까지만 받습니다. `sudo apt install gcc-13 g++-13`.
 
 **CUDA 확장 빌드 중 메모리 부족·멈춤** — `MAX_JOBS=1 setup/install.sh`. WSL이라면 `.wslconfig`의 `memory`도
 확인하세요.
