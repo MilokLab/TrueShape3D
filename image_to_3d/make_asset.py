@@ -987,17 +987,43 @@ def main():
         env_t = dict({'NUM_VIEWS': str(len(real)), 'POST': '0', 'SAVE_RAW': P('raw.pt'), 'TEX_FROM': P('raw.pt'),
                       'TEX_MESH': P('final.ply')},
                      **({'FUSE': a.fuse} if a.fuse != 'none' and len(real) > 2 else {}), **gen_env(), **fz)
+        # Still out of memory (12-09: four buildings of 10–12 k tokens, under TEX_TOKEN_CAP, ran out in the pieces'
+        # own full-size steps after conv1 — the same shape fails the same way every time): the resolution 128 lower
+        # each time, the decoders in pieces, down to 512 (generate_mv's floor) — texture_on_mesh's own rule for a
+        # shape over the cap, the texture a little coarser on the shapes that need it only
+        def oom():
+            return 'out of memory' in open(log, encoding='utf-8', errors='replace').read()[-4000:]
+
+        def res_run():
+            m_ = re.findall(r'\[texture\] the finished shape .* encoded at (\d+):', open(log, encoding='utf-8', errors='replace').read())
+            return int(m_[-1]) if m_ else int(env_t.get('TEX_RES', os.environ.get('TEX_RES', '1024')))
+
         try:
             run([PY, *M('generate_mv'), P('gen_tex'), VD()], log, env=env_t, nice=True)
         except SystemExit:
-            if 'out of memory' not in open(log, encoding='utf-8', errors='replace').read()[-4000:] or env_t.get('DEC_CHUNK') == '1':
+            if not oom() or env_t.get('DEC_CHUNK') == '1':
                 raise
             drop_caches(log)
             with open(log, 'a') as f:
                 f.write('\n[make_asset] texture out of GPU memory — again with the decoders in pieces (DEC_CHUNK=1)\n')
             print('[make_asset] texture out of GPU memory — again with the decoders in pieces', flush=True)
             rec['texture_dec_chunk'] = True
-            run([PY, *M('generate_mv'), P('gen_tex'), VD()], log, env=dict(env_t, DEC_CHUNK='1'), nice=True)
+            env_c = dict(env_t, DEC_CHUNK='1')
+            while True:
+                try:
+                    run([PY, *M('generate_mv'), P('gen_tex'), VD()], log, env=env_c, nice=True)
+                    break
+                except SystemExit:
+                    # (the run's own resolution, or the one asked if it failed before encoding: never the same again)
+                    lower = min(res_run(), int(env_c.get('TEX_RES', os.environ.get('TEX_RES', '1024')))) - 128
+                    if not oom() or lower < 512:
+                        raise
+                    drop_caches(log)
+                    with open(log, 'a') as f:
+                        f.write(f'\n[make_asset] texture out of GPU memory — again at {lower} (TEX_RES)\n')
+                    print(f'[make_asset] texture out of GPU memory — again at {lower}', flush=True)
+                    rec['texture_res'] = lower
+                    env_c = dict(env_c, TEX_RES=str(lower))
 
     def parts_needed():
         # the parts and their relations: read by stage 5's repairs and face-on cut and by stage 6's moves only

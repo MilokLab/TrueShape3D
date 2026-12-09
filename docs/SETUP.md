@@ -122,7 +122,9 @@ Ubuntu 24.04처럼 3.12가 기본인 배포판은 `sudo apt install python3.12-v
 로그인했는지 확인하고 `setup/download_weights.py`만 다시 실행합니다:
 `PYTHONPATH=. runtime/envs/main/bin/python setup/download_weights.py`
 
-**VRAM 부족(out of memory)** — 다른 GPU 프로그램(게임, 브라우저의 하드웨어 가속 등)을 끄세요. 그래도 부족하면
+**VRAM 부족(out of memory)** — 텍스처 단계는 메모리가 모자라면 스스로 다시 시도합니다(디코더를 나눠 계산, 그래도 모자라면
+텍스처 해상도를 1024에서 128씩 낮춰 512까지 — 넓은 벽·면이 많은 건물에서 일어남). 그래도 실패하면 같은 형상으로는 다시
+돌려도 같으니, 작업을 새로 넣어 형상을 새로 만드세요. 다른 GPU 프로그램(게임, 브라우저의 하드웨어 가속 등)을 끄세요. 그래도 부족하면
 `TOKEN_CAP`을 낮춥니다(기본 8,000. 낮을수록 형상 해상도가 내려갑니다). 웹 화면에서 GPU를 고르면 그 VRAM에 맞춰 형상·텍스처 토큰 상한(`TOKEN_CAP`, `TEX_TOKEN_CAP`)이 비례해 커지고, VRAM 16 GB·RAM 32 GB 이상이면 깊이 증인 모델 두 묶음을 동시에 돌립니다(`GPU_GB`, `WITNESS_PARALLEL_GB`; 11-18).
 
 **Windows에서 `asset_maker.cmd`가 바로 닫힘** — 설치가 끝나지 않은 경우입니다. 창에 남은 메시지를 확인하세요.

@@ -245,6 +245,9 @@ Things to know before you try it:
   orthographic or not can't be told from the picture.
 - Texture colours are painted by the generator from the drawings, so fine patterns and emblems can differ, and glass can
   keep the colour of the background behind it.
+- On an 8 GB card, large buildings with many broad walls can run out of GPU memory at the texture step. The run then
+  tries again with the texture at a lower resolution (1024 → 896 → … 512), so such a model's texture can be a little
+  coarser. If it still fails, add the job again: a new shape comes out, and the same shape fails the same way.
 - Roughness and metalness are estimated from colour by rules, not by a model.
 - Per-part masses and contact areas are approximate (see above).
 - Linux or WSL2 with an NVIDIA GPU only; no macOS or native Windows.

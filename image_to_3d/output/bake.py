@@ -200,7 +200,19 @@ def main():
     ok = (coords[:, -3] >= 0) & (coords[:, -3] < g)
     coords, attrs = coords[ok].cuda(), attrs[ok].cuda()
     n0 = len(coords)
-    coords, attrs = dilate(coords, attrs, g, int(__import__('os').environ.get('DILATE', 2)))
+    rounds = int(__import__('os').environ.get('DILATE', 2))
+    try:
+        coords, attrs = dilate(coords, attrs, g, rounds)
+    except RuntimeError as e:
+        # (12-09 high-rise tower: 4.7 M voxels with ~0.9 GB of the card taken by another program) the widening's
+        # candidates (six per voxel, with their keys and colours) did not fit beside the rest: computed on the CPU
+        # instead, the same formulas, and the widened volume back on the card for the texture bake
+        if 'out of memory' not in str(e):
+            raise
+        torch.cuda.empty_cache()
+        print(f'[bake] widening out of GPU memory — on the CPU ({n0:,} voxels)', flush=True)
+        coords, attrs = dilate(coords.cpu(), attrs.cpu(), g, rounds)
+        coords, attrs = coords.cuda(), attrs.cuda()
     print(f'[bake] colour volume {n0:,} → {len(coords):,} voxels (widened for a surface off the generated one)', flush=True)
     # HIGH (11-02 user): the dense master this mesh was cut from (make_asset's final.ply, the generator frame) — the
     # texels read their colour where they fall on it (high_low.py), not on this mesh's own surface
