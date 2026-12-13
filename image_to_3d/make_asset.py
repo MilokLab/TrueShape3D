@@ -1160,7 +1160,11 @@ def main():
         for f in ('hull6.ply', 'smooth6.ply'):            # (stage 6's of the mesh before: stale now)
             if os.path.exists(P(f)):
                 os.remove(P(f))
-        run([PY, *M('post_mesh'), P('dense_nr.ply'), o, str(1.0 / solid_grid())], log, env={'POST_VIEWS': VD()})
+        # (12-13) the drawings' detail weighting only where there are drawings: an imported glb's job has no views
+        # (post_mesh smooths the whole surface then, as before 11-16)
+        views = os.path.exists(os.path.join(VD(), 'transforms.json'))
+        run([PY, *M('post_mesh'), P('dense_nr.ply'), o, str(1.0 / solid_grid())], log,
+            env={'POST_VIEWS': VD()} if views else None)
         rec['qem'] = json.load(open(P('post_mesh.json')))
 
     def tubes():
