@@ -1,16 +1,16 @@
 # Third-party notices / 제3자 라이선스 고지
 
-The code in this repository is licensed under the PolyForm Noncommercial License 1.0.0 (`LICENSE`; commercial use:
-`COMMERCIAL.md`). **It contains no model weights**, and no third-party code except the MIT-licensed portions listed at
+The code in this repository is licensed under the Apache License 2.0 (`LICENSE`, `NOTICE`). **It contains no model
+weights**, and no third-party code except the MIT-licensed portions listed at
 the end.
 `setup/install.sh` and `setup/download_weights.py` fetch the components below from their own sources onto your machine,
 under their own licenses — read them and accept them yourself (the gated models ask you to on their pages).
-This list is a summary, not legal advice: check the original license texts before any commercial use.
+This list is a summary, not legal advice: check the original license texts before you rely on them, commercially or not.
 
-이 저장소의 코드는 PolyForm Noncommercial 1.0.0입니다(상업 이용은 `COMMERCIAL.md`). 모델 가중치는 들어 있지 않고,
+이 저장소의 코드는 Apache License 2.0입니다(`LICENSE`, `NOTICE`). 모델 가중치는 들어 있지 않고,
 제3자 코드는 맨 아래에 적은 MIT 코드 일부만 들어 있습니다. 설치 스크립트가 아래 구성 요소를
 각자의 원래 배포처에서 사용자 PC로 받아 오며, 각 구성 요소에는 그 자체의 라이선스가 적용됩니다. 아래 표는 요약이며 법률
-자문이 아닙니다. 상업적으로 쓰기 전에 원문을 직접 확인하십시오.
+자문이 아닙니다. 상업 이용이든 아니든, 기대기 전에 원문을 직접 확인하십시오.
 
 ## Model weights / 모델 가중치
 

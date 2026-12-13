@@ -26,6 +26,8 @@ import o_voxel
 from flex_gemm.ops.grid_sample import grid_sample_3d
 from PIL import Image
 
+from image_to_3d.output import glb_name
+
 ROT = np.array([[-1, 0, 0, 0], [0, 0, -1, 0], [0, -1, 0, 0], [0, 0, 0, 1]], dtype=np.float64)
 
 
@@ -409,6 +411,7 @@ def main():
     scene.export(out)
     if nmap_flat is not None:
         NB.tangent_attribute(out)
+    glb_name.stamp(out)                                  # (12-13 user: the header names TrueShape3D)
     print(f'[bake] {len(glb.faces):,} faces {counts}, texture {size}², ×{mpu} m, {time.time() - t:.0f} s → {out}', flush=True)
 
 

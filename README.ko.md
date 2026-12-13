@@ -1,76 +1,244 @@
 # TrueShape3D
 
-**그림에서 형상이 살아 있는 3D 에셋을 만드는 로컬 생성기**입니다. 한 물체를 여러 방향에서 그린 그림(턴어라운드 시트 — 정면·측면·
-후면·평면도)이나 정면 그림 한 장을 넣으면, 실제 크기(미터)에 맞춘 닫힌 솔리드에 가까운 메시와 텍스처, LOD를 만듭니다.
-게임 에셋은 물론 3D 프린팅이나 물리 시뮬레이션처럼 형상 자체가 중요한 곳을 목표로 합니다. 결과와 함께 단계별 검토 그림
-(`summary.png`)과, 물리 계산용 메타데이터(질량 특성·충돌 경계)가 보이는 형상과 얼마나 다른지 보여 주는 형상 분석이 나옵니다.
-그림 한 장만 넣으면 보이지 않는 면은 생성 모델이 추측합니다.
-
-생성 모델([Pixal3D](https://github.com/TencentARC/Pixal3D)) 앞뒤에 그림을 읽는 단계가 붙어 있습니다. 시트에서 시점별
-그림과 카메라를 찾고, 깊이 증인 네 모델의 시점별 깊이를 있음·없음·모름의 증거로 모아 한 곳에서만
-결정합니다(못 본 시점은 "없음"을 말하지 않음). 그 뒤 원래 그림과 대조해 디테일을 고치고 정렬합니다. 단계 설명은 [docs/OVERVIEW.md](docs/OVERVIEW.md)에 있습니다.
+**가진 시점 그림만으로, 치수가 맞는 3D 물체를 — 실제 크기·질량·충돌 형상·프린팅 점검까지, 내 GPU에서.**
 
 [English](README.md) · 이 문서는 한국어판입니다. 새 내용은 영문판이 먼저입니다.
 
+**[라이브 데모](https://trueshape3d-demo.pages.dev)** — 실제 화면에 완성된 모델 세 개(부엉이·오토바이·스페이스 셔틀)를 올려
+두었습니다. 설치 없이 돌려 보고, 분석·점검 결과까지 볼 수 있습니다.
+
+<p align="center"><img src="docs/images/hero_owl.gif" alt="네 시점 그림으로 만든 부엉이가 웹 화면의 3D 뷰어에서 돌아가는 모습" width="960"></p>
+
+대부분의 이미지→3D 도구는 *보기에* 맞는 결과를 줍니다. 크기는 정해져 있지 않고, 속이 비어 있기도 하며, 무게가 얼마인지는
+모릅니다. 그림으로 쓰기에는 충분하지만, 형상이 버텨야 하는 곳에서는 부족합니다. 물리 엔진 안에서 떨어지고 구르고 부딪히거나,
+내가 정한 크기로 프린터 베드 위에 올라가야 할 때가 그렇습니다.
+
+TrueShape3D는 그런 경우를 위해 만들었습니다. 물체를 똑바로 바라본 시점 그림 1~5장(한 장의 시트든, 따로 된 그림들이든)과
+실제 길이를 넣으면, **미터 단위의** 닫힌 텍스처 모델을 돌려줍니다. 물리 엔진이나 슬라이서가 필요로 하는 것도 함께 나옵니다.
+부피·질량·무게중심·관성, 볼록 충돌체 묶음, 벽 두께, 그리고 용도별 통과·경고·실패 점검입니다. 8 GB NVIDIA 카드에서 로컬로
+돌아가고, 코드는 [Apache-2.0](#라이선스)입니다. 유료 게임, 판매용 프린트, 외주 작업을 포함해 어디에든 쓸 수 있습니다.
+
+개인 프로젝트입니다. 공개 모델 여러 개를 엮은 파이프라인에, 직접 만든 형상 처리를 꽤 많이 더했습니다. 아직 거친 부분이
+있습니다. 써 보셨다면 어땠는지 알려 주세요. 버그나 이상한 결과는 [Issues](https://github.com/MilokLab/TrueShape3D/issues)에
+남겨 주시면 됩니다.
+
+## 이런 분께 맞습니다
+
+- **물리 기반 게임과 인터랙티브 시뮬레이션.** 강체에는 그럴듯한 질량, 무게중심에 놓인 기준점, 볼록 충돌체가 필요합니다. 속이 빈
+  삼각형 더미로는 안 됩니다. TrueShape3D는 닫힌 형상에서 이것들을 계산하고, 충돌체가 보이는 메시와 얼마나 떨어져 있는지도
+  보여 줍니다.
+- **내 디자인을 3D 프린팅하기.** 만들고 싶은 물건의 시점 그림을 그리거나 생성하고 크기를 적으면, 닫힌 솔리드가 나옵니다.
+  슬라이싱하기 전에 두께·구멍·자기교차를 점검합니다.
+- **치수가 맞는 형상이 필요한 시뮬레이션과 연구.** 질량 특성은 정확한 식으로 계산하며, 알려진 도형에서 PyMeshLab과
+  대조했습니다(아래). 모든 면에 *그림에서 본 곳*인지 *생성기가 추측한 곳*인지 표시가 붙어서, 형상의 어느 부분을 믿어도 되는지
+  알 수 있습니다.
+
+**다른 도구가 나은 경우:** 보기 좋은 모델이 빨리 필요할 뿐이라면 클라우드 생성기가 더 빠르고 대개 더 예쁩니다.
+TrueShape3D는 더 느리고(물체 하나에 약 15분), 그 시간을 형상이 맞는 데 씁니다.
+
+## 넣는 것: 시점 그림 1~5장
+
+| 시점 | 필요한가 | 더해 주는 정보 |
+|---|---|---|
+| **정면** | 필요 — 그림이 한 장이면 정면으로 씀 | 폭, 그리고 나란히 놓인 부품의 개수 |
+| **측면** | 선택 | 길이 방향의 위치와 높이 |
+| **후면** | 선택 | 뒷모습, 정면이 가리는 부품 |
+| **대칭 측면** (반대쪽 측면) | 선택 | 반대쪽이 이쪽과 다를 때 그 모습 |
+| **평면도** (위) | 선택 | 위에서 본 길이와 폭 |
+
+가진 것을 그대로 쓰면 됩니다. 정면 한 장, 정면+측면, 턴어라운드 시트 전체, 그 사이 어떤 조합이든 됩니다. 시점이 많을수록
+생성기의 추측에 맡기는 면이 줄어듭니다. 시점들은 한 이미지에 모여 있어도 되고 따로 된 그림이어도 됩니다. 화면이 시점마다
+상자를 치고 역할을 붙이며, 역할은 바꿀 수 있습니다. 시점은 물체를 똑바로 바라본 그림이어야 합니다. 3/4 각도 그림은 쓰지
+않습니다.
+
+## 쓰는 순서
+
+### 1. 시점 그림 넣기
+
+<p align="center"><img src="docs/images/ui_views_spaceshuttle.png" alt="시점 탭: 스페이스 셔틀 시트의 네 시점에 상자가 쳐지고, 각각 역할과 켜기·끄기 스위치가 붙은 모습" width="900"></p>
+
+시트를, 또는 여러 그림을 한꺼번에 화면에 끌어다 놓습니다. 시점마다 상자, 역할(정면·측면·후면·평면도), 켜기·끄기 스위치가
+붙습니다. 잘못 붙은 역할은 바꾸고, 쓰지 않을 상자는 끄면 됩니다. 측면 그림이 어느 쪽을 보는지 판단이 안 서면 물어봅니다.
+물체의 실제 길이를 미터로 적고 **형상 생성**을 누릅니다.
+
+배경이 단색·녹색·투명이고 시점들의 축척이 비슷할 때 가장 잘 됩니다. 그림자와 그라데이션은 엉뚱한 받침판으로 남을 수 있습니다.
+
+### 2. 모델 받기
+
+<p align="center"><img src="docs/images/ui_result_spaceshuttle_settings.png" alt="결과 탭: 3D 뷰어의 텍스처 입힌 스페이스 셔틀, 내려받을 파일과 검토 그림, 오른쪽의 설정 사이드바" width="900"></p>
+
+먼저 형상을 확인한 뒤 **텍스처 생성**을 누릅니다. 작업마다 파일은 `jobs/<작업>/`에 남고, 저장 폴더를 지정하면 주요 파일이
+거기로 복사됩니다.
+
+| 파일 | 내용 |
+|---|---|
+| `shape.glb` | 텍스처 없는 닫힌 형상(미터, Y 위) |
+| `lod0.glb`, `lod1.glb`, … | 텍스처를 입힌 판, 전체 디테일부터 가벼운 판까지 |
+| `summary.png` | 넣은 시점 그림과 각 단계의 결과를 나란히 — 뭔가 이상할 때 보기 좋음 |
+| `analysis.json`, `convex.glb` | 형상 분석과 충돌용 볼록 조각 |
+| `asset_check.json` | 아래의 점검 결과 |
+
+모든 glb는 표준 glTF 헤더 칸(`asset.generator`)에 만든 도구로 TrueShape3D를 적습니다. 이름과 저장소 주소뿐이고, 사용자나
+파일, 설정에 관한 정보는 들어가지 않습니다. 다른 도구에서 다시 내보내면 그 도구의 이름으로 바뀝니다.
+
+다른 도구로 만든 `.glb`도 넣을 수 있습니다. 화면이 분석·점검하고, 정리한 뒤 텍스처를 다시 구울 수도 있습니다. 사이드바의
+**설정**에서 GPU 선택, 선택 단계 두 개 켜기·끄기, 재질의 거칠기·금속성 세기, LOD 크기(게임은 `100000,30000,5000`, 모바일은
+`20000,5000,1500` 같은 식)를 정합니다.
+
+### 3. 형상 속 들여다보기
+
+<p align="center"><img src="docs/images/ui_analysis_centre_of_mass.png" alt="형상 분석 탭: 반투명한 부엉이, 전체와 부품별 무게중심, 관성 표" width="900"></p>
+
+물리 엔진이 계산에 쓰는 것과 눈에 보이는 것이 늘 같지는 않습니다. 그래서 화면은 둘을 나란히 보여 줍니다.
+
+- **질량 특성** — 부피, 질량, 무게중심, 관성. 닫힌 표면에서 정확히 계산하고, 메시가 열려 있거나 스스로 교차하면 복셀 판으로
+  계산합니다.
+- **충돌 형상** — 모델을 볼록 조각으로 나눈 것(CoACD), 그리고 보이는 메시가 그 조각 밖으로 얼마나 튀어나오거나 안에 떠 있는지.
+- **두께, 대칭, 메시 상태**, 그리고 그림이 실제로 보여 준 면과 생성기가 추측해야 했던 면.
+
+**이 수치는 단순한 도형으로 확인했습니다.** 크기를 아는 상자·구·원기둥을 만들어 불러온 glb와 같은 경로로 돌리고, 교과서 값
+및 [PyMeshLab](https://github.com/cnr-isti-vclab/PyMeshLab)과 비교했습니다.
+
+| 도형 | 항목 | 교과서 | PyMeshLab | TrueShape3D |
+|---|---|---|---|---|
+| 상자 1 × 2 × 3 m | 부피 / 질량 (1000 kg/m³) | 6 m³ / 6000 kg | 6 / 6000 | 6 / 6000 |
+| | 관성 Ixx / Iyy / Izz (kg·m²) | 6500 / 2500 / 5000 | 6500 / 2500 / 5000 | 6500 / 2500 / 5000 |
+| 구 R 1 m | 부피 | 4.18879 m³ | 4.18652 | 4.18652 |
+| | 관성 (각 축) | 1675.52 | 1674.01 | 1674.01 |
+| 원기둥 r 1 m, h 2 m | 부피 | 6.28319 m³ | 6.28255 | 6.28255 |
+| | 관성 Ixx / Iyy | 3665.19 / 3141.59 | 3664.67 / 3140.96 | 3664.67 / 3140.96 |
+
+TrueShape3D는 PyMeshLab과 마지막 자리까지 같습니다. 교과서 값과의 작은 차이(0.09 % 이하)는 다각형 메시가 둥근 도형을 근사한
+결과일 뿐입니다. 표면적·무게중심·경계 상자·두께·메시 오류도 같은 방식으로 확인했습니다. 부품별 값(부품마다의 질량, 부품 사이
+접촉)은 복셀 분할에서 나온 근사값이며, 화면에도 그렇게 표시됩니다.
+
+### 4. 용도에 맞는지 점검하기
+
+<p align="center"><img src="docs/images/ui_checks_spaceshuttle.png" alt="점검 탭: 3D 프린팅·PC/WebGL·모바일 표와 통과·경고·정보 판정" width="900"></p>
+
+점검 탭은 3D 프린팅, PC·웹 게임, 모바일, 물리 용도마다 흔히 요구되는 항목을 확인합니다. 닫혀 있는지, 구멍이나 교차하는 면이
+있는지, UV가 깨끗한지, 삼각형·텍스처 예산 안인지, 충돌체와 질량 데이터가 있는지 같은 것들입니다. 항목마다 통과·경고·실패
+(또는 참고할 값)가 붙습니다. 텍스처 이음매처럼 사람 눈으로만 판단할 수 있는 것은 추측하지 않고 확인할 몫으로 남겨 둡니다.
+
+## 내부 구조
+
+```
+시점 그림 ─► 시점과 역할 찾기 ─► 배경 제거 ─► 카메라 맞추기
+         ─► 깊이 모델 넷의 깊이 증거 (있음 / 없음 / 모름)
+         ─► 투표로 정한 뼈대 위에 형상 생성, 증거가 엇갈리는 곳은 다시 생성
+         ─► 그림과 대조해 디테일 수리 ─► 하나의 솔리드로 닫고 다시 메시화 ─► 짝 부품 정렬
+         ─► 텍스처와 LOD ─► 형상 분석과 점검
+```
+
+생성기는 Pixal3D(다중 시점, DINOv3 조건)입니다. 그 주위에서 BiRefNet이 배경을 지우고, 깊이 모델 넷(VGGT, MapAnything,
+Depth Anything 3, MoGe-2)이 증인 역할을 하며, SAM 3가 부품 찾기를 돕습니다. 그 뒤는 직접 만든 형상 처리입니다. 그림과 대조한
+디테일 수리, 하나의 솔리드로 닫기, 다시 메시화, 짝 부품 정렬이 여기에 들어갑니다.
+
+어려운 부분은 결국 그림 자체였습니다. 손으로 그리거나 AI로 그린 시트는 정확한 투영이 아닙니다. 시점마다 축척과 높이가
+어긋나고, 그림자와 배경이 끼어듭니다. 그래서 코드의 대부분은 생성 전에 그림을 읽고, 생성 뒤에 결과를 그림과 비교하는 데
+씁니다. 각 모듈은 증거만 내고 결정은 한 곳에서만 하며, 어떤 곳을 보지 못한 시점은 그곳이 비었다고 말하지 않습니다. 단계별
+설명: [docs/OVERVIEW.md](docs/OVERVIEW.md).
+
+## 만든 이유
+
+작은 물리 샌드박스 실험실들을 만들고 있는데, 거기에는 겉모습만이 아니라 형상과 질량이 버티는 물체가 필요합니다.
+TrueShape3D는 그 실험실들의 에셋 파이프라인으로 시작했습니다. 지금까지 여섯 개가 있고, 더 많이 계획하고 있습니다.
+
+| 실험실 | 다루는 물리 |
+|---|---|
+| Crane Yard | 중력, 장력, 진자 운동, 토크, 충돌, 파괴 |
+| Slingshot | 탄성, 포물선 운동, 충돌, 반발 |
+| Jump Car | 경사, 마찰, 자유 낙하, 착지, 실제 차량 제원 |
+| River Vessel Race | 부력, 항력, 추진, 파도 — 유체–강체 결합 |
+| Water Rocket | 압력, 분출, 추력, 낙하산 항력 |
+| Glider | 양력, 항력, 받음각, 실속 |
+
+더 멀리는, 그림 대신 웹캠이나 비전 센서로 실제 물체를 한 번 담고, 그 형상만으로 실시간 추적·시뮬레이션하는 것을 해 보고
+싶습니다. 그림을 충실하고 치수가 맞는 형상으로 바꾸는 일이 그 첫걸음입니다.
+
 ## 필요한 것
 
-| 항목 | 내용 |
+| | |
 |---|---|
 | OS | Linux x86_64, 또는 Windows 10/11의 WSL2 (검증: WSL2 Ubuntu 26.04. v0.1.0은 22.04에서 검증) |
 | GPU | NVIDIA RTX 30 시리즈 이상, VRAM 8 GB 이상 (검증: RTX 3060 Ti 8 GB). FlashAttention 2 때문에 20 시리즈 이하는 안 됩니다 |
-| RAM | 16 GB 이상 (32 GB 권장). 아래 실측의 최대는 약 14~16 GB입니다(RAM 23~24 GB 기기, 깊이 증인 단계에서 VGGT를 CPU로 함께 돌릴 때). RAM이 22 GB 미만이면 그 병행을 하지 않아 덜 씁니다 |
-| 디스크 | 설치 후 약 34 GB(실행 환경 약 10.5 GB + 가중치 약 23 GB — 받은 모델은 fp16 사본으로 바꾸고 원본은 지움, 부분별 실측의 합산 추정), 설치 중 그보다 몇 GB 더, 작업 하나에 1 GB 안팎(끝나면 중간 파일을 지움) |
-| 프로그램 | git, gcc/g++ 11~13(기본 컴파일러가 더 새것이면 — Ubuntu 26.04는 15 — `gcc-13`/`g++-13`을 함께 설치), Python 3.12(venv 포함), [Blender](https://www.blender.org/download/) (5.0에서 검증) |
-| 계정 | Hugging Face 계정. 승인이 필요한 모델 세 개를 받는 데 씁니다(아래 2번) |
+| RAM | 16 GB 이상, 32 GB 권장 |
+| 디스크 | 설치 후 약 34 GB(실행 환경 약 10.5 GB, 모델 가중치 약 23 GB), 설치 중에는 몇 GB 더 |
+| 프로그램 | git, gcc/g++ 11~13(기본 컴파일러가 더 새것이면 — Ubuntu 26.04는 15 — `gcc-13`/`g++-13`을 함께), venv를 포함한 Python 3.12, [Blender](https://www.blender.org/download/) (5.0에서 검증) |
+| 계정 | 승인이 필요한 모델 세 개에 접근할 수 있는 Hugging Face 계정(아래) |
 
-WSL은 기본으로 Windows RAM의 절반만 씁니다. 16 GB PC라면 `%UserProfile%\.wslconfig`에 `[wsl2]`와 `memory=12GB`를 적고
-`wsl --shutdown` 뒤 다시 켜 주세요. Blender는 Windows에 기본 위치로 설치하면 WSL 안에서 저절로 찾습니다.
+**RTX 3060 Ti 8 GB(WSL2)에서 걸린 시간:** 형상만(`low`, 텍스처 제외), 시트 7종 × 28회 — 평균 약 11분(7~17분), VRAM 약
+5.5 GB, RAM 약 14 GB. 텍스처와 LOD까지 하면 네 시점 시트 하나에 약 13~16분. RAM 16 GB 기기에서는 아직 시험하지 못했습니다.
 
 ## 설치
 
-**0. 준비** — Ubuntu에서 `sudo apt install git build-essential gcc-13 g++-13`. Python 3.12도 필요합니다. Ubuntu 26.04에는
-3.12 패키지가 없으니 conda(`conda create -n py312 python=3.12`, 제가 쓴 방법)나 uv(`uv python install 3.12`)로 받고, 설치할 때
-`I3D_BASE_PY=<그 python 경로>`로 넘깁니다. `PATH`에 `python3.12`가 있으면 저절로 찾습니다.
+### 시작하기 전에
 
-**1. 저장소 받기** (WSL을 쓰면 WSL 안에서. Windows 드라이브(`/mnt/c`)보다 WSL 안이 훨씬 빠릅니다)
+1. **Hugging Face 접근.** 아래 페이지에서 사용 신청을 하고(승인은 몇 분에서 며칠), [Access Tokens](https://huggingface.co/settings/tokens)에서
+   **Read** 토큰을 만듭니다.
+   [facebook/sam3](https://huggingface.co/facebook/sam3) ·
+   [facebook/VGGT-1B-Commercial](https://huggingface.co/facebook/VGGT-1B-Commercial) ·
+   [facebook/dinov3-vitl16-pretrain-lvd1689m](https://huggingface.co/facebook/dinov3-vitl16-pretrain-lvd1689m)
+   (DINOv3는 Meta 사이트에서 받을 수도 있습니다 — [docs/SETUP.md](docs/SETUP.md)).
+2. **Windows만 — WSL2.** PowerShell에서 `wsl --install -d Ubuntu-26.04` 후 재시작합니다. Windows의 NVIDIA 드라이버는 최신으로
+   유지합니다(WSL이 그것을 씁니다. Ubuntu 안에는 드라이버를 설치하지 않습니다). WSL은 기본으로 Windows RAM의 절반을 씁니다.
+   16 GB PC라면 `%UserProfile%\.wslconfig`에 `[wsl2]`와 `memory=12GB`를 적고 `wsl --shutdown`을 실행하세요. Blender는
+   Windows에 기본 위치로 설치하면 WSL 안에서 찾습니다.
+3. **Ubuntu(WSL 또는 Linux)에서:** `sudo apt install git build-essential gcc-13 g++-13`, 그리고 venv를 포함한 Python 3.12.
+   Ubuntu 26.04에는 Python 3.12 패키지가 없습니다. conda(`conda create -n py312 python=3.12` — 제가 쓴 방법)나
+   uv(`uv python install 3.12`)로 받고, 설치 프로그램에 `I3D_BASE_PY=<그 python>`으로 넘깁니다. `PATH`에 `python3.12`가 있으면
+   저절로 찾습니다.
+
+그다음 아래 세 방법 중 하나를 고릅니다. 모두 같은 `setup/install.sh`로 이어지며, 이 스크립트가 Python 환경 셋, 외부 소스, 내
+GPU에 맞춰 빌드한 CUDA 확장, 모델 가중치를 `runtime/` 아래에 놓습니다. 네트워크에 따라 1~2시간 걸립니다. 중간에 멈추면 다시
+실행하세요. 끝난 단계는 건너뜁니다.
+
+### A. git clone (추천 — `git pull`로 쉽게 업데이트)
 
 ```bash
 git clone https://github.com/MilokLab/TrueShape3D.git
 cd TrueShape3D
+HF_TOKEN=hf_... bash setup/install.sh
 ```
 
-**2. Hugging Face 준비** — 아래 세 모델은 페이지에서 사용 신청을 하고 승인을 받아야 내려받을 수 있습니다. 승인은 바로
-되기도 하고 며칠 걸리기도 합니다.
+### B. ZIP 내려받기
 
-- [facebook/sam3](https://huggingface.co/facebook/sam3)
-- [facebook/VGGT-1B-Commercial](https://huggingface.co/facebook/VGGT-1B-Commercial)
-- [facebook/dinov3-vitl16-pretrain-lvd1689m](https://huggingface.co/facebook/dinov3-vitl16-pretrain-lvd1689m)
-  — Meta 사이트에서 원본(`.pth`)을 받는 방법도 있습니다([docs/SETUP.md](docs/SETUP.md#dinov3를-meta에서-받기))
-
-그다음 [Access Tokens](https://huggingface.co/settings/tokens)에서 **Read** 권한 토큰을 만들어 둡니다. 설치할 때
-환경변수로 넘기거나(`HF_TOKEN=hf_...`), 설치 뒤 `runtime/envs/main/bin/hf auth login`으로 로그인합니다.
-
-**3. 설치 스크립트** — 실행 환경 세 개(PyTorch 등 세 환경이 같은 버전으로 쓰는 패키지는 `envs/shared`에 한 번만), 외부 소스, CUDA 확장 빌드, 가중치를 `runtime/`에 받습니다(합계 약 33 GB).
-네트워크와 CPU에 따라 1~2시간 걸립니다. 중간에 실패하면 다시 실행하세요. 끝난 단계는 건너뜁니다.
+초록색 **Code** 버튼(또는 릴리스)에서 ZIP을 받아 **WSL 안에** 풉니다. 예를 들어 Ubuntu 홈 폴더, 탐색기에서는
+`\\wsl.localhost\Ubuntu-26.04\home\<사용자>`입니다. Windows 드라이브(`/mnt/c`)는 훨씬 느립니다. 그다음:
 
 ```bash
-HF_TOKEN=hf_... setup/install.sh
+cd TrueShape3D-main          # 릴리스 ZIP은 TrueShape3D-<버전>으로 풀림, 예: TrueShape3D-0.2.0
+HF_TOKEN=hf_... bash setup/install.sh
 ```
 
-시스템에 CUDA 12.4 툴킷이 없으면, 빌드용으로 `runtime/cuda-12.4`에 내려받아 쓰고(4.3 GB) 빌드가 끝나면 지웁니다.
-자세한 내용과 문제 해결은 [docs/SETUP.md](docs/SETUP.md)에 있습니다.
+설치 프로그램이 외부 소스를 git으로 받으므로 git은 여전히 필요합니다.
+
+### C. 한 줄 설치
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/MilokLab/TrueShape3D/main/setup/bootstrap.sh | bash
+```
+
+`~/TrueShape3D`에 받고(`I3D_DIR`로 바꿈), Hugging Face 토큰을 물은 뒤 설치 프로그램을 실행합니다. 다시 실행하면 업데이트하고
+멈춘 곳부터 이어 갑니다.
+
+더 많은 옵션, 폴더 구성, 환경변수, 문제 해결: [docs/SETUP.md](docs/SETUP.md).
+
+> **왜 `pip install`이 아닌가요?** TrueShape3D는 라이브러리가 아니라 애플리케이션입니다. 서로 충돌하는 고정 버전을 가진
+> Python 환경 셋, 내 GPU에 맞춰 빌드하는 CUDA 확장, 정해진 커밋의 외부 소스, 약 23 GB의 가중치가 필요합니다. 설치 프로그램이
+> 이것을 한곳에서 처리합니다.
 
 ## 실행
 
-**웹 화면** — Windows에서는 저장소 폴더의 `asset_maker.cmd`를 더블클릭합니다(탐색기 주소창에
-`\\wsl.localhost\Ubuntu-26.04\home\<사용자>\TrueShape3D`처럼 들어가면 보입니다). 리눅스에서는 `./asset_maker.sh`를
-실행합니다. 브라우저에서 <http://localhost:8765>가 열립니다.
+**Windows:** 저장소 폴더의 `asset_maker.cmd`를 더블클릭합니다(탐색기에서
+`\\wsl.localhost\Ubuntu-26.04\home\<사용자>\TrueShape3D`). 콘솔 창이 WSL 안에서 화면을 띄우고 브라우저에
+<http://localhost:8765>가 열립니다. 창을 닫으면 멈춥니다. 바탕화면에 `asset_maker.cmd` 바로 가기를 만들어도 됩니다.
 
-시트를 끌어다 놓으면 시점 그림을 찾아 상자로 보여 줍니다. 역할(정면·측면·후면·평면)을 확인하고 형상 생성을 누르고,
-형상을 본 뒤 텍스처를 누릅니다. 작업은 `jobs/<작업>/`에 쌓이고, 저장 폴더를 지정하면 끝난 결과(`lod0.glb`·`lod1.glb`·`shape.glb`·`summary.png`, 형상 분석 수치 `analysis.json`과 충돌용 볼록 조각 `convex.glb`)가 거기에 복사됩니다. 입력 칸에 `.glb`를 넣으면 다른 도구의 에셋도 작업으로 불러와, 작업 목록의 [형상 분석]으로 같은 항목을 분석·검증할 수 있습니다(미터·Y 위로 읽음, 그림이 본 곳 항목은 없음). 불러온 glb도 [형상 생성]으로 닫고 줄이고 다듬을 수 있고, [텍스처 생성]으로 원본 색을 새 UV에 다시 구워 LOD까지 만듭니다. 분석이 없는 예전 작업도 같은 버튼으로 만듭니다. 「검증」 탭은 3D 프린팅·PC/WebGL·모바일·물리 용도별로 필요한 항목(수밀·비다양체·자기교차, UV 겹침·늘어남, 삼각형·텍스처 메모리, 충돌체·질량 특성 등)의 통과 여부를 보여 주고(`asset_check.json`), 설정의 「LOD 면 수」로 LOD 단계와 면 수를 정합니다(예: `100000,30000,5000`).
-glb는 입력 칸 아래의 [glb 불러오기] 버튼으로도 넣을 수 있습니다. 화면은 한국어입니다.
+**Linux:** `./asset_maker.sh`
 
-**셸에서**
+화면은 영어와 한국어를 지원합니다. 이 PC에서만 접속을 받으며, `I3D_HOST=0.0.0.0`으로 네트워크에 열 수 있습니다(로그인 없음).
+
+**셸에서:**
 
 ```bash
 runtime/envs/main/bin/python -m image_to_3d.make_asset samples/spaceshuttle.png out/spaceshuttle --length 34 \
@@ -79,89 +247,41 @@ runtime/envs/main/bin/python -m image_to_3d.make_asset samples/owl.png out/owl -
 runtime/envs/main/bin/python -m image_to_3d.make_asset "samples/pickup truck.png" out/pickup --length 5.9
 ```
 
-`--length`는 물체의 실제 길이(m)입니다. 옵션 전체는 `image_to_3d/make_asset.py` 머리말에 있습니다.
+`--length`는 물체의 실제 길이(m), `--boxes`는 화면에서 확정한 시점 상자입니다. 옵션 전체는 `image_to_3d/make_asset.py`
+머리말에 있습니다. `samples/`에는 시험해 볼 시트 다섯 장이 있습니다. 복엽기, 고급 요트, 픽업트럭, 스페이스 셔틀, 부엉이입니다.
 
-| `--quality` | 뼈대 | 형상 | 형상 정밀 | 텍스처 |
-|---|---|---|---|---|
-| `low` (기본) | 32³ | 512 | 1536 → 토큰 상한에 맞춰 자동 | 형상과 같음 |
-| `high` | 64³ | 1536 → 토큰 상한에 맞춰 자동(최저 1024) | — | 형상과 같음 |
+## 한계
 
-**해상도는 물체에 맞춰 정해집니다.** 형상 정밀 단계는 1536에서 시작해, 형상 토큰이 상한(`TOKEN_CAP`, 기본 8,000 — 8 GB
-카드에 맞춘 값)을 넘으면 128씩 낮춥니다. 가늘고 긴 물체(선박 등)는 1536까지 올라가고, 크고 꽉 찬 물체는 1024 이하로
-내려갑니다. 뒤따르는 닫힌 면 만들기와 면 수 감축도 그 해상도를 따라갑니다.
+써 보기 전에 알아 두면 좋은 것들입니다.
 
-**실측 (RTX 3060 Ti 8 GB, WSL2):**
-- 형상만(`low`, 텍스처·LOD 제외), 시트 7종 × 28회, 2026-11-28: 평균 약 11분(7~17분), VRAM 최대 약 5.5 GB(이 프로그램 몫),
-  RAM 최대 약 14 GB(RAM 23 GB 기기, 증인 단계의 VGGT CPU 병행 포함).
-- 처음부터 끝까지(복엽기 4시점, `low`, 텍스처·LOD 포함), 2026-11-18: 약 16분, RAM 최대 약 16 GB(RAM 24 GB 기기).
-
-RAM 16 GB 기기(WSL 12 GB)에서는 실측하지 않았습니다. 그 경우 VGGT CPU 병행과 SAM 3 미리 올려 두기는 꺼지고 차례로 돕니다.
-
-## 구성
-
-| 위치 | 내용 |
-|---|---|
-| `asset_maker.cmd`, `asset_maker.sh` | 웹 화면 실행 |
-| `setup/` | 설치 스크립트, 가중치 다운로드, 세 환경의 고정 패키지 목록 |
-| `image_to_3d/make_asset.py` | 시트 한 장 → 에셋, 단계를 차례로 실행 |
-| `image_to_3d/webui.py` | 로컬 웹 화면 |
-| `image_to_3d/paths.py` | 실행 환경·가중치·Blender·글꼴 위치(환경변수로 바꿈) |
-| `image_to_3d/views/` | 시트 읽기, 배경 제거(BiRefNet), 시점 그림 준비 |
-| `image_to_3d/camera/` | 카메라 정합, 깊이 증인(VGGT·MapAnything·Depth Anything 3·MoGe-2) |
-| `image_to_3d/structure/` | 시점 사이 구조 대응 |
-| `image_to_3d/evidence/` | 4단계 통합 결정(깊이 증인의 역할별 투표)과 닫기용 합의 깊이 |
-| `image_to_3d/generation/` | Pixal3D 다중 시점 생성(8 GB용 메모리 절약) |
-| `image_to_3d/parts/`, `repair/` | 부품 나누기·관계, 원본 대조 수리 |
-| `image_to_3d/mesh/`, `blender/`, `output/` | 메시 마감(면 줄이기, Blender 마무리), 텍스처 굽기·검토 그림·형상 분석 |
-| `docs/` | `OVERVIEW.md` 단계 설명, `STEPS.md` 단계별 모듈, `SETUP.md` 설치 상세 |
-| `tools/` | 가중치 변환(DINOv3·Pixal3D, 받은 모델의 fp16 사본 `native_hf.py`) |
-| `samples/` | 입력 시트 예시 다섯 장(복엽기·요트·픽업트럭·스페이스셔틀·부엉이), 웹에서 확정한 시점 상자(`*_boxes.json`) |
+- 어떤 그림에도 보이지 않는 면(바닥, 안쪽, 다른 부품 뒤)은 생성기의 추측이라, 깨지거나 비거나 엉뚱하게 두꺼운 조각이 생길 수
+  있습니다.
+- 결과가 시드에 따라 달라집니다. 이상해 보이는 결과는 다시 돌리면 고쳐지는 경우가 많습니다.
+- 그림은 생성기 자체 카메라(원근 20°)로 본 것처럼 읽습니다. 그림이 정투영인지 아닌지는 그림만으로 알 수 없습니다.
+- 텍스처 색은 생성기가 그림을 보고 칠하므로, 세밀한 무늬나 엠블럼은 달라질 수 있고 유리에는 뒤 배경색이 남을 수 있습니다.
+- 8 GB 카드에서 넓은 벽이 많은 큰 건물은 텍스처 단계에서 GPU 메모리가 모자랄 수 있습니다. 그러면 텍스처 해상도를 낮춰
+  (1024 → 896 → … 512) 다시 시도하므로 텍스처가 조금 거칠어질 수 있습니다. 그래도 실패하면 작업을 새로 추가하세요. 새 형상이
+  나오며, 같은 형상은 같은 방식으로 실패합니다.
+- 거칠기와 금속성은 모델이 아니라 규칙으로 색에서 추정합니다.
+- 부품별 질량과 접촉 면적은 근사값입니다(위 참조).
+- 모델은 glb로 나옵니다. 슬라이서는 대개 STL이나 3MF를 받으므로, `shape.glb`를 Blender(파이프라인용으로 이미 설치됨)에서 열어
+  File → Export로 내보내세요.
+- NVIDIA GPU가 있는 Linux나 WSL2만 됩니다. macOS와 Windows 기본 환경은 안 됩니다.
 
 ## 라이선스
 
-**소스 공개, 비상업 무료.** 이 저장소의 코드는 [PolyForm Noncommercial License 1.0.0](LICENSE)입니다. 개인 학습·연구·취미,
-교육·공공 연구·비영리 기관은 자유롭게 쓰고 고치고 비상업으로 다시 배포할 수 있습니다. 유료 게임·판매용 상품·클라이언트 납품
-등에 쓸 에셋을 만들려고 생성기를 쓰거나, 생성기를 유료 서비스로 제공하는 등 **상업적 목적의 사용은 별도 허가**가 필요합니다.
-기준과 문의 방법은 [COMMERCIAL.md](COMMERCIAL.md)에 있습니다. OSI 정의의 오픈소스 라이선스는 아닙니다.
-별도 고지가 있는 제3자 코드에는 그 코드의 라이선스가 적용됩니다(일부 MIT 코드 — 범위와 저작권 고지는
-[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)).
+**Apache License 2.0** ([LICENSE](LICENSE), [NOTICE](NOTICE)). 상업 목적을 포함해 어떤 목적으로든 코드를 쓰고, 고치고,
+공유할 수 있습니다. 유료 게임용 에셋, 판매하는 프린트, 외주 작업, 내 서비스 모두 됩니다. 코드는 만든 결과물에 아무 제한도
+두지 않습니다. 별도 고지가 있는 제3자 코드에는 그 코드의 라이선스가 적용됩니다([THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)).
 
-모델 가중치와 외부 코드는 설치할 때 각자의 배포처에서 받으며, 각자의 라이선스가 적용됩니다. 일부 모델(DINOv3, SAM 3,
-VGGT-1B-Commercial)은 금지 용도 조항이 있습니다. 정리는 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)에 있습니다.
+모델 가중치와 외부 코드는 설치할 때 각자의 배포처에서 각자의 라이선스로 받습니다. 모델은 모두 상업 이용을 허용하며, 일부
+(DINOv3, SAM 3, VGGT-1B-Commercial)는 금지 용도 조항이 있습니다. 정리는 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)에
+있습니다.
+
 **Built with DINOv3** — 생성 조건과 부품 특징에 Meta의 DINOv3를 씁니다([DINOv3 License](https://ai.meta.com/resources/models-and-libraries/dinov3-license)).
-기여 방침은 [CONTRIBUTING.md](CONTRIBUTING.md)에 있습니다(이슈는 환영, 풀 리퀘스트는 지금은 받지 않음).
 
----
+이슈는 환영하며, 풀 리퀘스트는 지금은 받지 않습니다([CONTRIBUTING.md](CONTRIBUTING.md)).
+보안 문제는 비공개로 알려 주세요([SECURITY.md](SECURITY.md)).
 
-## English summary
-
-A local generator that turns drawings — a turnaround sheet (front, side, rear and top views on one image) or a single
-front view — into a 3D asset whose shape holds up: a textured mesh at real size (metres) with LODs, for games as well as
-3D printing and physics, plus a review picture and a shape analysis that shows how far the metadata a simulation
-computes with (mass properties, the collision boundary) stands from the visible mesh. Around the generative model
-(Pixal3D, multi-view) it reads the drawing: finds the views and their cameras, then gathers evidence — the per-view depths of four
-depth witnesses, each voting in its role — as present / absent / unknown, and
-decides in one place only (a view that did not see a spot never says it is absent). Then detail fixes and alignment
-against the drawing. The web page is in Korean.
-
-**Requirements:** Linux x86_64 or WSL2, NVIDIA RTX 30 series or newer with 8 GB+ VRAM, 16 GB+ RAM, about 34 GB of disk (a few GB more during the install),
-git, gcc/g++ 11–13 (`gcc-13` beside a newer default), Python 3.12 with venv (`I3D_BASE_PY`), Blender (tested with 5.0), and a Hugging Face account with access to
-`facebook/sam3`, `facebook/VGGT-1B-Commercial` and `facebook/dinov3-vitl16-pretrain-lvd1689m`.
-
-```bash
-git clone https://github.com/MilokLab/TrueShape3D.git && cd TrueShape3D
-HF_TOKEN=hf_... setup/install.sh        # 1–2 h, everything into runtime/
-./asset_maker.sh                        # http://localhost:8765 (Windows/WSL: double-click asset_maker.cmd)
-```
-
-Measured on an RTX 3060 Ti 8 GB (WSL2): the shape only (`low`, no texture or LODs), 7 sheets × 28 runs, 2026-11-28 — about
-11 min on average (7–17 min), about 5.5 GB VRAM, about 14 GB RAM (a 23 GB machine, VGGT run on the CPU alongside the
-witnesses); end to end with texture and LODs (a biplane's four-view sheet), 2026-11-18 — about 16 min, about 16 GB RAM.
-A 16 GB machine was not measured; there the CPU run alongside and the SAM 3 preload are off.
-**Built with DINOv3** — Meta's DINOv3 conditions the generator and gives the part features ([DINOv3 License](https://ai.meta.com/resources/models-and-libraries/dinov3-license)).
-**License:** source-available, free for noncommercial use — [PolyForm Noncommercial 1.0.0](LICENSE). Using the
-generator for a commercial purpose (for example to make assets for a paid game, products for sale or client work, or
-offering it as a paid service) needs a separate license — see [COMMERCIAL.md](COMMERCIAL.md). Third-party code with
-its own notice stays under its own license (some MIT portions — scope and copyright notices in
-[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)); models and other third-party code are downloaded from their own
-sources under their own licenses.
+TrueShape3D가 쓸모 있었다면 [GitHub Sponsors](https://github.com/sponsors/MilokLab)로 개발을 후원하실 수 있습니다. 봐 주셔서
+감사합니다!

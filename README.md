@@ -1,43 +1,67 @@
 # TrueShape3D
 
-**A personal project for turning drawings into 3D assets — on a home PC.**
+**Measured 3D objects from the views you have — real size, mass, collision shape and print checks, on your own GPU.**
 
-[한국어](README.ko.md)
+[한국어](README.ko.md) · **[Try the live demo](https://trueshape3d-demo.pages.dev)** — the real page with three finished
+models (owl, motorcycle, space shuttle) to turn, inspect and check, nothing to install.
 
-<p align="center"><img src="docs/images/hero_owl.gif" alt="The web page with an owl generated from a four-view turnaround sheet, turning in its 3D viewer" width="960"></p>
+<p align="center"><img src="docs/images/hero_owl.gif" alt="The web page with an owl generated from four views, turning in its 3D viewer" width="960"></p>
 
-I built TrueShape3D to see how far image-to-3D could go on an ordinary gaming GPU (mine is an RTX 3060 Ti with 8 GB).
-Give it a turnaround sheet — front, side, rear and top views of one object — or even a single picture, and it gives
-back a textured 3D model at real size. Along the way it also works out what a physics engine or a 3D printer cares
-about: how heavy the object is, where its centre of mass sits, a simple collision shape, and whether the mesh is
-printable.
+Most image-to-3D tools give you something that *looks* right: a model of no particular size, often hollow, with no idea
+what it weighs. That is fine for a picture, and not enough when the shape has to hold up — when it falls, rolls and
+collides in a physics engine, or sits on a print bed at a size you chose.
 
-It isn't a single AI model but a pipeline I put together from several open models plus a fair amount of my own
-geometry processing. This is the first version I'm sharing; it still has rough edges, and I'm still working on it. If
-you try it, I'd love to hear how it went — bug reports and odd results are welcome in
+TrueShape3D is built for that case. Give it one to five straight-on views of an object — on one sheet or as separate
+pictures — and the object's real length. It gives back a closed, textured model **in metres**, together with what a
+physics engine or a slicer needs: volume, mass, centre of mass and inertia, a convex collision set, wall thickness, and
+a pass / warn / fail check for each use. It runs locally on an 8 GB NVIDIA card, and the code is
+[Apache-2.0](#license) — use it for anything, including paid games, prints you sell and client work.
+
+It's a personal project: a pipeline of open models plus a fair amount of my own geometry processing. It still has
+rough edges. If you try it, I'd love to hear how it went — bug reports and odd results are welcome in
 [Issues](https://github.com/MilokLab/TrueShape3D/issues).
 
-## What it does
+## Who it's for
 
-- **Runs on your own PC** — no cloud. An NVIDIA RTX 30 series (or newer) card with 8 GB is enough.
-- **Works from one to four pictures.** It finds the views on a sheet and removes the background for you.
-- **Gives you a ready-to-use model** — closed, in metres, textured, with lighter LOD versions.
-- **Tells you about the object, not just its looks** — volume, mass, centre of mass, a collision shape, wall thickness.
-- **Checks it for what you want to do with it** — 3D printing, PC or web games, mobile, physics.
-- **Free for personal and noncommercial use** — see [License](#license).
+- **Physics-driven games and interactive simulations.** A rigid body needs a plausible mass, its pivot at the centre of
+  mass and convex colliders, not a hollow triangle soup. TrueShape3D works these out from the closed shape and shows how
+  far the colliders stand from the visible mesh.
+- **3D printing from your own designs.** Draw (or generate) the views of the thing you want, type its size, and get a
+  closed solid with its thickness, holes and self-intersections checked before you slice it.
+- **Simulation and research that needs measured geometry.** Mass properties are computed exactly and were checked
+  against PyMeshLab on known shapes (below). Every surface is marked as *seen in your views* or *guessed by the
+  generator*, so you know which parts of the shape to trust.
+
+**When to use something else:** if you only need a nice-looking model quickly, cloud generators are faster and often
+prettier. TrueShape3D is slower (about 15 minutes per object) and puts its effort into the shape being right.
+
+## What you give it: one to five views
+
+| View | Needed? | What it adds |
+|---|---|---|
+| **Front** | yes — a single picture is used as the front | widths, and how many of each part sit side by side |
+| **Side** | optional | where things sit along the length, and their heights |
+| **Rear** | optional | the back, and parts the front hides |
+| **Mirrored side** (the other side) | optional | the far side, when it differs from the near one |
+| **Plan** (top) | optional | length and width from above |
+
+Use whichever you have: a front alone, front + side, a full turnaround sheet, or anything in between. More views mean
+fewer surfaces left to the generator's guess. They can sit together on one image or come as separate pictures — the
+page finds each view, boxes it and gives it a role you can change. Views should face the object straight on; a 3/4
+view isn't used.
 
 ## Using it, step by step
 
-### 1. Give it a sheet
+### 1. Give it your views
 
 <p align="center"><img src="docs/images/ui_views_spaceshuttle.png" alt="The Views tab: a space shuttle sheet with its four views boxed, each with its role and an on/off toggle" width="900"></p>
 
-Drop a sheet onto the page. Each view gets a box, a role (front, side, rear, top) and an on/off switch — not every
-sheet has every view, and you can change the role of any box it got wrong or switch it off. If it can't tell which way the side view faces, it asks.
-Type the object's real length in metres and press **Generate shape**.
+Drop a sheet — or several pictures at once — onto the page. Each view gets a box, a role (front, side, rear, top) and an
+on/off switch; change the role of any box it got wrong, or switch it off. If it can't tell which way the side view
+faces, it asks. Type the object's real length in metres and press **Generate shape**.
 
-It works best when the views sit side by side at the same height and scale, on a plain, green or transparent
-background. Shadows and gradients can end up as a stray base plate.
+It works best on a plain, green or transparent background, with the views at a similar scale. Shadows and gradients
+can end up as a stray base plate.
 
 ### 2. Get the model
 
@@ -53,6 +77,10 @@ main ones are copied to the save folder if you set one:
 | `summary.png` | your views next to every stage of the run — handy when something looks off |
 | `analysis.json`, `convex.glb` | the shape analysis and the collision pieces |
 | `asset_check.json` | the checks below |
+
+Each glb names TrueShape3D as the tool that made it, in the standard glTF header field (`asset.generator`) — the name
+and the repository address, nothing about you, your files or your settings. Re-exporting the model in another tool
+replaces it.
 
 You can also drop in a `.glb` made with another tool: the page analyses and checks it, and can tidy it up and re-bake
 its texture. The **Settings** in the sidebar let you pick the GPU, turn two optional steps on or off, set material
@@ -250,19 +278,19 @@ Things to know before you try it:
   coarser. If it still fails, add the job again: a new shape comes out, and the same shape fails the same way.
 - Roughness and metalness are estimated from colour by rules, not by a model.
 - Per-part masses and contact areas are approximate (see above).
+- Models come out as glb. Most slicers want STL or 3MF: open `shape.glb` in Blender (already installed for the
+  pipeline) and use File → Export.
 - Linux or WSL2 with an NVIDIA GPU only; no macOS or native Windows.
 
 ## License
 
-**Source-available, free for noncommercial use.** The code is under the
-[PolyForm Noncommercial License 1.0.0](LICENSE): personal learning, research and hobby use, and educational, public
-research and nonprofit organisations may use, change and share it noncommercially. Using the generator for a commercial
-purpose — assets for a paid game, products for sale, client work, or offering it as a paid service — needs a separate
-license: see [COMMERCIAL.md](COMMERCIAL.md). This is not an OSI open-source license. Third-party code with its own notice
-stays under its own license ([THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)).
+**Apache License 2.0** ([LICENSE](LICENSE), [NOTICE](NOTICE)). Use, change and share the code for any purpose,
+commercial included — assets for a paid game, prints you sell, client work, your own service. The code puts no limit on
+what you make with it. Third-party code with its own notice stays under its own license
+([THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)).
 
-Model weights and outside code are downloaded at install time from their own sources, under their own licenses; some
-(DINOv3, SAM 3, VGGT-1B-Commercial) carry prohibited-use clauses — summarised in
+Model weights and outside code are downloaded at install time from their own sources, under their own licenses. All the
+models allow commercial use; some (DINOv3, SAM 3, VGGT-1B-Commercial) carry prohibited-use clauses — summarised in
 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 
 **Built with DINOv3** — Meta's DINOv3 conditions the generator and gives the part features

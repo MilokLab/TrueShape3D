@@ -54,6 +54,7 @@ import subprocess
 import time
 
 from image_to_3d import gpu_smi, paths, step as M, step_env
+from image_to_3d.output import glb_name
 from image_to_3d.npz_io import fresh_dir, npz_ok, save_npz, set_done
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -1377,6 +1378,7 @@ def main():
                     name=name, baseColorFactor=rgba, metallicFactor=0.0, roughnessFactor=0.7, doubleSided=True))
                 scene.add_geometry(m, geom_name=name)
         scene.export(P('shape.glb'))
+        glb_name.stamp(P('shape.glb'))                   # (12-13 user: the header names TrueShape3D)
 
     if a.vote_first:
         todo = [s_ for s_ in todo if s_ != 'project']

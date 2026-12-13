@@ -43,6 +43,8 @@ import torch
 import trimesh
 from scipy.spatial import cKDTree
 
+from image_to_3d.output import glb_name
+
 GRID = int(os.environ.get('ANA_GRID', '160'))
 CONVEX_FACES = int(os.environ.get('ANA_CONVEX_FACES', '20000'))
 
@@ -74,6 +76,7 @@ def save_glb(path, V, F, vcol=None, fcol=None):
     elif vcol is not None:
         m.visual = trimesh.visual.ColorVisuals(m, vertex_colors=vcol)
     m.export(path)
+    glb_name.stamp(path)                                 # (12-13 user: the header names TrueShape3D)
 
 
 def labels_of(job, rec, V):
@@ -392,6 +395,7 @@ def main():
         hm.visual = trimesh.visual.ColorVisuals(hm, face_colors=np.tile(col[i], (len(hf), 1)))
         sc_.add_geometry(hm, geom_name=f'convex_{i:03d}')
     sc_.export(os.path.join(out_dir, 'convex.glb'))
+    glb_name.stamp(os.path.join(out_dir, 'convex.glb'))
     # the visible surface against it: each vertex's signed distance (> 0: the mesh sticks out of the boundary — into
     # whatever the boundary touches; < 0: the boundary stands beyond the mesh — a gap, the object seen floating) …
     sd = hull_sd(Vg, hulls)
@@ -441,6 +445,7 @@ def main():
         name='corners', baseColorFactor=[250, 195, 20, 255], metallicFactor=0.0))
     bsc.add_geometry(dots, geom_name='corners')
     bsc.export(os.path.join(out_dir, 'boundary.glb'))
+    glb_name.stamp(os.path.join(out_dir, 'boundary.glb'))
     line_colour(os.path.join(out_dir, 'boundary.glb'), [0.16, 0.35, 0.9, 1.0])
     # difference.glb: the mesh coloured by that signed distance (red out, blue in, white on the boundary)
     lim = max(float(np.percentile(np.abs(sd), 98)), 1e-9)
@@ -470,6 +475,7 @@ def main():
             name='voxels', baseColorFactor=[70, 120, 235, 255], metallicFactor=0.0, roughnessFactor=0.8, doubleSided=True))
         vsc.add_geometry(vox, geom_name='voxels')
     vsc.export(os.path.join(out_dir, 'volume.glb'))
+    glb_name.stamp(os.path.join(out_dir, 'volume.glb'))
     pm_ = {p['part']: p['mass_kg'] for p in parts}
     mk = np.array([pm_.get(int(ids[k]), 0.0) for k in range(npart)])
     save_glb(os.path.join(out_dir, 'mass.glb'), Vg, F, fcol=heat(mk[flab], float(mk.min()), float(mk.max()))[:, [2, 1, 0, 3]])
@@ -487,6 +493,7 @@ def main():
     ball(c0, 0.018 * diag, [230, 30, 30, 255], 'whole')
     csc.add_geometry(trimesh.load_path(np.array([[c0, [c0[0], float(Vg[:, 1].min()), c0[2]]]])), geom_name='to_ground')
     csc.export(os.path.join(out_dir, 'com.glb'))
+    glb_name.stamp(os.path.join(out_dir, 'com.glb'))
     line_colour(os.path.join(out_dir, 'com.glb'), [0.9, 0.12, 0.12, 1.0])
     res['files'] = sorted(f for f in os.listdir(out_dir) if f.endswith('.glb'))
     res['seconds'] = round(time.time() - t0, 1)
