@@ -1,6 +1,6 @@
 # TrueShape3D
 
-**Measured 3D objects from the views you have — real size, mass, collision shape and print checks, on your own GPU.**
+**A measured base mesh from the views you have — real size, mass, collision shape and print checks, on your own GPU.**
 
 [한국어](README.ko.md) · **[Try the live demo](https://trueshape3d-demo.pages.dev)** — the real page with three finished
 models (owl, motorcycle, space shuttle) to turn, inspect and check, nothing to install.
@@ -12,10 +12,14 @@ what it weighs. That is fine for a picture, and not enough when the shape has to
 collides in a physics engine, or sits on a print bed at a size you chose.
 
 TrueShape3D is built for that case. Give it one to five straight-on views of an object — on one sheet or as separate
-pictures — and the object's real length. It gives back a closed, textured model **in metres**, together with what a
+pictures — and the object's real length. It gives back a closed, textured base mesh **in metres**, together with what a
 physics engine or a slicer needs: volume, mass, centre of mass and inertia, a convex collision set, wall thickness, and
 a pass / warn / fail check for each use. It runs locally on an 8 GB NVIDIA card, and the code is
 [Apache-2.0](#license) — use it for anything, including paid games, prints you sell and client work.
+
+Think of the result as a **base mesh**, not a finished asset. The size, proportions and physical data are the part to
+trust; the texture and the fine surface detail are a starting point. Refine them the way you like — by hand in Blender,
+or with the AI tools you already use. TrueShape3D does not include an editor of its own.
 
 It's a personal project: a pipeline of open models plus a fair amount of my own geometry processing. It still has
 rough edges. If you try it, I'd love to hear how it went — bug reports and odd results are welcome in
@@ -27,13 +31,15 @@ rough edges. If you try it, I'd love to hear how it went — bug reports and odd
   mass and convex colliders, not a hollow triangle soup. TrueShape3D works these out from the closed shape and shows how
   far the colliders stand from the visible mesh.
 - **3D printing from your own designs.** Draw (or generate) the views of the thing you want, type its size, and get a
-  closed solid with its thickness, holes and self-intersections checked before you slice it.
+  closed solid at that size, with its thickness, holes and self-intersections checked — a base to clean up before a
+  final print.
 - **Simulation and research that needs measured geometry.** Mass properties are computed exactly and were checked
   against PyMeshLab on known shapes (below). Every surface is marked as *seen in your views* or *guessed by the
   generator*, so you know which parts of the shape to trust.
 
 **When to use something else:** if you only need a nice-looking model quickly, cloud generators are faster and often
-prettier. TrueShape3D is slower (about 15 minutes per object) and puts its effort into the shape being right.
+prettier. If you need a finished asset with no work after it, expect to refine TrueShape3D's output first. It is slower
+(about 15 minutes per object) and puts its effort into the shape being right.
 
 ## What you give it: one to five views
 
@@ -266,13 +272,15 @@ truck, a space shuttle and an owl.
 
 Things to know before you try it:
 
+- The output is a base mesh. Expect to refine it — the texture most of all — before it is a finished game asset or a
+  final print.
 - Surfaces no drawing shows (underside, inside, behind other parts) are the generator's guess and can come out broken,
   hollow or with stray thick pieces.
 - Results vary with the random seed; a run that looks odd is often fixed by running it again.
 - The drawings are read as if seen through the generator's own cameras (a 20° perspective); whether a drawing is
   orthographic or not can't be told from the picture.
-- Texture colours are painted by the generator from the drawings, so fine patterns and emblems can differ, and glass can
-  keep the colour of the background behind it.
+- Texture colours are painted by the generator from the drawings, so fine patterns and emblems can differ, glass can
+  keep the colour of the background behind it, and surfaces can look muddy up close.
 - On an 8 GB card, large buildings with many broad walls can run out of GPU memory at the texture step. The run then
   tries again with the texture at a lower resolution (1024 → 896 → … 512), so such a model's texture can be a little
   coarser. If it still fails, add the job again: a new shape comes out, and the same shape fails the same way.
