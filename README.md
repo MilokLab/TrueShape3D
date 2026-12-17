@@ -90,7 +90,8 @@ replaces it.
 
 You can also drop in a `.glb` made with another tool: the page analyses and checks it, and can tidy it up and re-bake
 its texture. The **Settings** in the sidebar let you pick the GPU, turn two optional steps on or off, set material
-roughness and metallic strength, and choose the LOD sizes (e.g. `100000,30000,5000` for a game, `20000,5000,1500` for mobile).
+roughness and metallic strength, choose the LOD sizes (e.g. `100000,30000,5000` for a game, `20000,5000,1500` for mobile), how strongly the LOD
+reduction spares folds and boundaries (on by default), and the remesher's curvature error (larger = coarser flat panels).
 
 ### 3. See what's inside the shape
 

@@ -24,6 +24,7 @@ usage: post_mesh.py <dense.ply> <out dir> <voxel>
   4 adapt    adaptive remeshing (pmp-library, MIT: Botsch & Kobbelt 2004 with Dunyach et al. 2013's curvature-adaptive
              edge length, folds over 30° kept as feature lines; runtime/bin/pmp_remesh, built by setup/install.sh):
              dense where the surface bends, large where it is flat, even within one region; curvature error 0.1 voxel
+             (PMP_ERR; the web settings' 리메시 곡률 오차, 12-17)
              (at 0.25 a car's windscreen, roof and rear window ran into one shell); its flat shells taken out, its
              crossings untangled (a crossing face's vertices to their neighbours' mean, within 3 voxels). Without the
              program the step is skipped (said in the record)
@@ -56,6 +57,10 @@ PMP_CPU_MAX = float(os.environ.get('PMP_CPU_MAX', '600'))
 PMP_MIN = float(os.environ.get('PMP_MIN', '60'))
 PMP_RATE = float(os.environ.get('PMP_RATE', '400'))
 PMP_SLACK = float(os.environ.get('PMP_SLACK', '3'))
+# (12-17 user) the remesher's curvature error in voxels (the web settings' 리메시 곡률 오차; 0.1 since 11-28 — at 0.25 a
+# car's windscreen, roof and rear window ran into one shell). A test of whether the tight error lays small triangles on
+# a wide panel's wobble: 12-17, the sedan's flat-to-bent triangle size ratio 2.9 after the remesher against Meshy 7's 40.7
+PMP_ERR = float(os.environ.get('PMP_ERR', '0.1'))
 
 
 def pmp_limit(n_faces):
@@ -89,7 +94,7 @@ def remesh(V, F, voxel, out_dir):
                 os.remove(f)
         raise TimeoutError(f'pmp_remesh {why} ({len(F):,} faces)')
     try:
-        r = subprocess.run([PMP, a, b, str(0.5 * voxel), str(23 * voxel), str(0.1 * voxel), '30', '5'],
+        r = subprocess.run([PMP, a, b, str(0.5 * voxel), str(23 * voxel), str(PMP_ERR * voxel), '30', '5'],
                            capture_output=True, text=True, timeout=PMP_TIMEOUT, preexec_fn=cpu_cap)
     except subprocess.TimeoutExpired:
         gone(f'did not finish in {PMP_TIMEOUT:.0f} s of wall time')
@@ -395,7 +400,7 @@ def main():
             print(f'[post_mesh] {e} — the adaptive remeshing skipped, the even mesh kept', flush=True)
     if done is not None:
         Vr, Fr = done
-        rec['adapt'] = dict(faces=int(len(Fr)))
+        rec['adapt'] = dict(faces=int(len(Fr)), curvature_error_voxels=PMP_ERR)
     elif 'adapt' not in rec:
         rec['adapt'] = dict(skipped=f'no {PMP} (setup/install.sh builds it)')
     # (11-28) on every path — the remesher's mesh or, when it was skipped, the even one (its crossings were left as

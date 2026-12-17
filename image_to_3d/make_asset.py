@@ -450,11 +450,14 @@ def main():
     ap.add_argument('--boxes')
     ap.add_argument('--from', dest='start', default='panels')
     ap.add_argument('--lod2', action='store_true', help='one more level at 8 %% (after --lods)')
-    ap.add_argument('--lod-protect', type=float, default=float(os.environ.get('LOD_PROTECT', '0')),
+    ap.add_argument('--lod-protect', type=float, default=float(os.environ.get('LOD_PROTECT', '1')),
                     help='how strongly a LOD\'s collapse spares the thin walls, folds and boundaries (lod_weights.py; '
-                         '0 = a plain collapse, the default; 1 = on. 11-17, five objects at 100k / 30k / 5k faces, on '
+                         '0 = a plain collapse; 1 = on, the default. 11-17, five objects at 100k / 30k / 5k faces, on '
                          'against off from one master: the user saw no difference in the shapes, the distance from the '
-                         'master (p99) larger with it at every level, ~30 s more per object — left off)')
+                         'master (p99) larger with it at every level, ~30 s more per object — left off then. 12-17 user: '
+                         'on — that test looked at the shape and the distance only, not at where the triangles go '
+                         '(the sedan\'s LOD1, a plain collapse: flat-to-bent triangle size ratio 1.2, Meshy 7 40.7); '
+                         'the web settings\' LOD 보호 강도)')
     ap.add_argument('--ref', default=None,
                     help='(11-23, with --imported) reference pictures — a sheet as for a generation — for the texture of an '
                          'imported shape without colours of its own (output/ref_texture.py)')
@@ -493,6 +496,7 @@ def main():
     rec['quality'] = a.quality
     # (11-23 user) the functions this run had on — read back from the logs before, now written down
     rec['switches'] = dict(fix=int(a.fix), facecut=int(a.facecut), align=int(a.align), lines=int(a.lines),
+                           lod_protect=a.lod_protect, pmp_err=float(os.environ.get('PMP_ERR', '0.1')),
                            **({'ref': a.ref} if getattr(a, 'ref', None) else {}))
     if a.imported:
         todo = [s_ for s_ in todo if s_ in IMPORT_STEPS]
