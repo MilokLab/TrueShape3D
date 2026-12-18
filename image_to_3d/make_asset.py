@@ -1181,12 +1181,27 @@ def main():
             m_ = trimesh.load(hull, process=False)
             V_, F_ = np.asarray(m_.vertices), np.asarray(m_.faces)
             pr = cKDTree(V_).query_pairs(1e-5, output_type='ndarray')
+            def faults(F):
+                # doubled faces + edges not shared by exactly two faces, by index
+                _, c = np.unique(np.sort(F, axis=1), axis=0, return_counts=True)
+                _, ec = np.unique(np.sort(np.concatenate([F[:, [0, 1]], F[:, [1, 2]], F[:, [2, 0]]]), axis=1),
+                                  axis=0, return_counts=True)
+                return int((c > 1).sum() + (ec != 2).sum())
             if len(pr):
                 _, lab_ = connected_components(coo_matrix((np.ones(len(pr)), (pr[:, 0], pr[:, 1])), shape=(len(V_),) * 2), directed=False)
                 first = np.full(lab_.max() + 1, len(V_))
                 np.minimum.at(first, lab_, np.arange(len(V_)))
-                F_ = first[lab_][F_]
-                F_ = F_[(F_[:, 0] != F_[:, 1]) & (F_[:, 1] != F_[:, 2]) & (F_[:, 0] != F_[:, 2])]
+                Fw_ = first[lab_][F_]
+                Fw_ = Fw_[(Fw_[:, 0] != Fw_[:, 1]) & (Fw_[:, 1] != Fw_[:, 2]) & (Fw_[:, 0] != Fw_[:, 2])]
+                # (12-18) kept only when it breaks nothing: the reduction (12-19) keeps short edges of the dense
+                # surface, and merging their ends pinched the closed hull (the triplane: 16 pairs under 1e-5, all the
+                # two ends of one edge → 7 non-manifold edges, 4 doubled faces)
+                if faults(Fw_) <= faults(F_):
+                    F_ = Fw_
+                else:
+                    print(f'[make_asset] the weld left out: {len(pr)} vertex pairs closer than 1e-5 would have made '
+                          f'{faults(Fw_) - faults(F_)} faults', flush=True)
+                    pr = pr[:0]
             out_ = trimesh.Trimesh(V_, F_, process=False)
             out_.remove_unreferenced_vertices()
             out_.export(P('final.ply'))
