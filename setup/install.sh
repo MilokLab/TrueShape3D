@@ -196,15 +196,17 @@ if ! done_ env_mono; then
   mark env_mono
 fi
 
-# ----------------------------------------------------------------- the adaptive remesher (pmp-library, MIT) → bin/pmp_remesh
-if ! done_ pmp; then
-  say "pmp_remesh (adaptive remeshing; pmp-library 3.0.0, built with cmake from pip)"
+# ------------------------------------------------- the reduction (pmp-library's decimation, MIT, changed) → bin/pmp_reduce
+# (12-19: in place of 11-28's adaptive remesher pmp_remesh — a new mark, so an installed runtime builds it on its next run)
+if ! done_ pmp_reduce; then
+  say "pmp_reduce (the master's and the LODs' reduction; pmp-library 3.0.0, built with cmake from pip)"
   clone https://github.com/pmp-library/pmp-library.git pmp-library 3.0.0
   "$H/envs/main/bin/pip" install -q cmake
-  "$H/envs/main/bin/cmake" -S "$REQ/pmp_remesh" -B "$H/tmp/pmp_build" -DPMP_DIR="$SRC/pmp-library" >/dev/null
+  "$H/envs/main/bin/cmake" -S "$REQ/pmp_reduce" -B "$H/tmp/pmp_build" -DPMP_DIR="$SRC/pmp-library" >/dev/null
   "$H/envs/main/bin/cmake" --build "$H/tmp/pmp_build" -j "$JOBS" >/dev/null
-  mkdir -p "$H/bin" && cp "$H/tmp/pmp_build/pmp_remesh" "$H/bin/" && rm -rf "$H/tmp/pmp_build"
-  mark pmp
+  mkdir -p "$H/bin" && cp "$H/tmp/pmp_build/pmp_reduce" "$H/bin/" && rm -rf "$H/tmp/pmp_build"
+  rm -f "$H/bin/pmp_remesh"
+  mark pmp_reduce
 fi
 
 # -------------------------------------------------------------- OpenGL libraries, without root (when the system has none)

@@ -450,14 +450,6 @@ def main():
     ap.add_argument('--boxes')
     ap.add_argument('--from', dest='start', default='panels')
     ap.add_argument('--lod2', action='store_true', help='one more level at 8 %% (after --lods)')
-    ap.add_argument('--lod-protect', type=float, default=float(os.environ.get('LOD_PROTECT', '1')),
-                    help='how strongly a LOD\'s collapse spares the thin walls, folds and boundaries (lod_weights.py; '
-                         '0 = a plain collapse; 1 = on, the default. 11-17, five objects at 100k / 30k / 5k faces, on '
-                         'against off from one master: the user saw no difference in the shapes, the distance from the '
-                         'master (p99) larger with it at every level, ~30 s more per object — left off then. 12-17 user: '
-                         'on — that test looked at the shape and the distance only, not at where the triangles go '
-                         '(the sedan\'s LOD1, a plain collapse: flat-to-bent triangle size ratio 1.2, Meshy 7 40.7); '
-                         'the web settings\' LOD 보호 강도)')
     ap.add_argument('--ref', default=None,
                     help='(11-23, with --imported) reference pictures — a sheet as for a generation — for the texture of an '
                          'imported shape without colours of its own (output/ref_texture.py)')
@@ -496,7 +488,6 @@ def main():
     rec['quality'] = a.quality
     # (11-23 user) the functions this run had on — read back from the logs before, now written down
     rec['switches'] = dict(fix=int(a.fix), facecut=int(a.facecut), align=int(a.align), lines=int(a.lines),
-                           lod_protect=a.lod_protect, pmp_err=float(os.environ.get('PMP_ERR', '0.1')),
                            **({'ref': a.ref} if getattr(a, 'ref', None) else {}))
     if a.imported:
         todo = [s_ for s_ in todo if s_ in IMPORT_STEPS]
@@ -1167,8 +1158,9 @@ def main():
         # (12-13) the drawings' detail weighting only where there are drawings: an imported glb's job has no views
         # (post_mesh smooths the whole surface then, as before 11-16)
         views = os.path.exists(os.path.join(VD(), 'transforms.json'))
+        # (12-19) the reduction halves a mirror-symmetric object and mirrors it (reduce.py), the plane tubes()'s
         run([PY, *M('post_mesh'), P('dense_nr.ply'), o, str(1.0 / solid_grid())], log,
-            env={'POST_VIEWS': VD()} if views else None)
+            env=dict({'POST_VIEWS': VD()} if views else {}, POST_SYM=str(mirror())))
         rec['qem'] = json.load(open(P('post_mesh.json')))
 
     def tubes():
@@ -1204,8 +1196,11 @@ def main():
             print(f'[make_asset] the final mesh: {len(m_.faces):,} → {len(out_.faces):,} faces '
                   f'({len(pr)} vertex pairs closer than 1e-5 welded), no Blender', flush=True)
         else:
+            # (12-19) a hull the reduction already mirrored (post_mesh.json reduce.symmetric) is not symmetrized again:
+            # Blender's cut and merge at the plane took faces out of the sedan's and opened it
+            done_sym = bool(rec.get('qem', {}).get('reduce', {}).get('symmetric'))
             blender([winpath(hull), winpath(P('final.ply')), winpath(P('final.blend')), '99999999', 'holes=0',
-                     'rails=' + winpath(P('rails.json')), f'mpu={mpu()}', f'sym={mirror()}'], log)
+                     'rails=' + winpath(P('rails.json')), f'mpu={mpu()}', f'sym={0 if done_sym else mirror()}'], log)
         if a.imported:
             shape_glb()                                # (the sheet step, which makes it otherwise, needs views)
 
@@ -1237,25 +1232,21 @@ def main():
         return out
 
     def reduced(i, t):
-        """lod<i>.ply: the master cut to t faces (Blender's collapse — 10-27: fast-simplification's made 260 non-manifold
-        edges on the car's LOD1 and CuMesh's hole filling in the bake failed on it), then kept as the master is
-        (post_mesh --guard: flat shells out, crossings untangled; 11-01 user) — its checks in the record."""
-        # (11-02 user) the collapse spares the thin walls, folds and open / part boundaries (lod_weights.py, weighed for
-        # this target's edge length); how far the cut lies from the master is measured after (…ply.json 'deviation')
-        wz = P(f'lod{i}_weights.npz') if a.lod_protect > 0 else ''
-        if wz:
-            run([PY, *M('lod_weights'), 'weights', P('final.ply'), str(t), wz] + list(shape_env().values()), log)
-        blender([winpath(P('final.ply')), winpath(P(f'lod{i}.ply')), winpath(P(f'lod{i}.blend')), str(t), 'holes=0',
-                 f'sym={mirror()}'] + (['weights=' + winpath(wz), f'protect={a.lod_protect}'] if wz else []), log)
+        """lod<i>.ply: the master reduced to t faces as the master was made (reduce.py, 12-19 user — in place of
+        Blender's collapse with lod_weights.py's protection: triangles gathered where it bends, long along the grain
+        where it does not, the +X half mirrored when the object is), then kept as the master is (post_mesh --guard:
+        flat shells out, crossings untangled; 11-01 user) — its checks in the record, and how far it lies from the
+        master (…ply.json 'deviation')."""
+        run([PY, *M('reduce'), P('final.ply'), P(f'lod{i}.ply'), str(t), str(1.0 / solid_grid()), f'sym={mirror()}'], log)
+        rr = json.load(open(P(f'lod{i}.ply') + '.json'))
         run([PY, *M('post_mesh'), '--guard', P(f'lod{i}.ply'), P(f'lod{i}.ply'), str(1.0 / solid_grid())], log)
-        run([PY, *M('lod_weights'), 'deviation', P('final.ply'), P(f'lod{i}.ply'), wz, P(f'lod{i}_deviation.json'),
+        run([PY, *M('lod_weights'), 'deviation', P('final.ply'), P(f'lod{i}.ply'), '-', P(f'lod{i}_deviation.json'),
              str(mpu())], log)
         r_ = json.load(open(P(f'lod{i}.ply') + '.json'))
+        r_['reduce'] = rr
         r_['deviation'] = json.load(open(P(f'lod{i}_deviation.json')))
         json.dump(r_, open(P(f'lod{i}.ply') + '.json', 'w'), indent=1)
-        for f in (wz, P(f'lod{i}_deviation.json')):
-            if f and os.path.exists(f):
-                os.remove(f)
+        os.remove(P(f'lod{i}_deviation.json'))
         rec.setdefault('lods', {})[f'lod{i}'] = r_
         return P(f'lod{i}.ply')
 

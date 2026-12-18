@@ -78,7 +78,7 @@ GROUPS = {
     'parts': ['parts', 'part_split', 'relations'],
     'repair': ['candidates', 'repair_merge', 'stage6_shape', 'zoom_check'],
     'mesh': ['solidify', 'simplify', 'post_mesh', 'surface_denoise', 'cull_hidden', 'cut_near', 'rails', 'lines', 'bvh',
-             'lod_weights'],
+             'lod_weights', 'reduce'],
     'blender': ['blender_fix'],
     'output': ['bake', 'texture_color', 'review_render', 'review_stages', 'shape_analysis', 'asset_check', 'import_volume', 'ref_texture',
                'high_low'],

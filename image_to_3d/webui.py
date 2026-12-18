@@ -402,10 +402,6 @@ def command(j):
         env['MAT_ROUGHNESS'] = str(j['mat_rough'])     # (the settings tab's 재질 거칠기: one value for the surface)
     if j.get('mat_metal') is not None:
         env['MAT_METAL_MAX'] = str(j['mat_metal'])     # (10-29: 금속성 강도 — the metallic map's strength)
-    if j.get('lod_protect') is not None:
-        env['LOD_PROTECT'] = str(j['lod_protect'])     # (12-17: LOD 보호 강도 — empty = make_asset's 1)
-    if j.get('pmp_err') is not None:
-        env['PMP_ERR'] = str(j['pmp_err'])             # (12-17: 리메시 곡률 오차 in voxels — empty = post_mesh's 0.1)
     if j.get('seed_pick') is not None:
         env['SEED_PICK'] = str(j['seed_pick'])         # (the settings tab's 시드 후보 수; a fixed seed turns the pick off in make_asset)
     # (11-23 user) the switches that set an environment variable (none at present — 11-28)
@@ -531,15 +527,6 @@ def mat_rough(req):
     except (TypeError, ValueError):
         return None
     return v if 0.0 <= v <= 1.0 else None
-
-
-def pmp_err(req):
-    """The settings tab's 리메시 곡률 오차 (voxels, 0.02–1) from a request, None when empty or out of range (0.1)."""
-    try:
-        v = float(req.get('pmp_err'))
-    except (TypeError, ValueError):
-        return None
-    return v if 0.02 <= v <= 1.0 else None
 
 
 def lods_of(jd):
@@ -829,7 +816,7 @@ class H(BaseHTTPRequestHandler):
                 j.pop('resume_from', None)
                 j.update(part='texture', status='queued', error='', copied_to='', gpu=chosen_gpu(st),
                          mat_rough=mat_rough(json.loads(body or b'{}')), mat_metal=mat_num(json.loads(body or b'{}'), 'mat_metal'),
-                         lods=lods_spec(json.loads(body or b'{}')), lod_protect=mat_num(json.loads(body or b'{}'), 'lod_protect'))
+                         lods=lods_spec(json.loads(body or b'{}')))
                 save(st)
                 return self.send(200, j)
             if act == 'analyze':
@@ -872,7 +859,6 @@ class H(BaseHTTPRequestHandler):
                 j.pop('resume_from', None)
                 j.update(part='shape', quality=req.get('quality', 'low'), switches=sw, outdir=(req.get('outdir') or '').strip(),
                          status='queued', error='', copied_to='', gpu=chosen_gpu(st), lods=lods_spec(req),
-                         lod_protect=mat_num(req, 'lod_protect'), pmp_err=pmp_err(req),
                          label=(req.get('label') or j['label']).strip())
                 st['outdir'] = j['outdir']
                 save(st)
@@ -911,7 +897,7 @@ class H(BaseHTTPRequestHandler):
                      seed=int(req['seed']) if req.get('seed') not in (None, '') else None, switches=sw,
                      outdir=(req.get('outdir') or '').strip(), status='queued', error='', copied_to='', gpu=chosen_gpu(st),
                      mat_rough=mat_rough(req), mat_metal=mat_num(req, 'mat_metal'), seed_pick=seed_pick(req),
-                     lods=lods_spec(req), lod_protect=mat_num(req, 'lod_protect'), pmp_err=pmp_err(req))
+                     lods=lods_spec(req))
             st['outdir'] = j['outdir']
             save(st)
             return self.send(200, j)
@@ -1042,8 +1028,6 @@ en:{
  
  'set.rough':'Material roughness','set.rough_sub':'0 (mirror) – 1 (matte). Empty = the generator\'s value. One value for the whole surface — applies on the next Generate texture',
  'set.metal':'Metallic strength','set.metal_sub':'0 (non-metal) – 1. Empty = default (0.8). Multiplies only where judged metal — then [Generate texture]',
- 'set.protect':'LOD protection','set.protect_sub':'0 (a plain reduction) – 1 (on). Empty = 1. How strongly each LOD\'s reduction spares folds, thin walls and boundaries — applies on the next Generate texture',
- 'set.pmperr':'Remesh curvature error','set.pmperr_sub':'In voxels, 0.02–1. Empty = 0.1. Larger = wide flat panels get larger triangles (too large can merge neighbouring panels) — applies on the next Generate shape',
  'set.lods':'LOD face counts','set.lods_sub':'From LOD0, comma-separated: full (as is) · a face count (100000) · a share of the original (35%). e.g. game 100000,30000,5000 / mobile 20000,5000,1500. Empty = full,35%. Each level is checked and untangled after reduction — then [Generate texture]',
  'res.not_yet':'not yet','res.shape_only':'Shape only','res.texture':'Texture','res.review':'Review image (full size)',
  'res.shape_only_msg':'Only the shape is made — check it, then press [Generate texture] on the left to add the texture.',
@@ -1148,8 +1132,6 @@ ko:{
  
  'set.rough':'재질 거칠기','set.rough_sub':'0(거울)~1(무광). 비우면 생성기 값. 표면 전체에 한 값 — 바꾼 뒤 텍스처 생성을 다시 누르면 적용',
  'set.metal':'금속성 강도','set.metal_sub':'0(비금속)~1. 비우면 기본(0.8). 금속으로 판정된 곳에만 곱함 — 바꾼 뒤 [텍스처 생성]',
- 'set.protect':'LOD 보호 강도','set.protect_sub':'0(그냥 줄이기)~1(켬). 비우면 1. LOD를 줄일 때 꺾임·얇은 벽·경계를 덜 지우는 정도 — 바꾼 뒤 텍스처 생성을 다시 누르면 적용',
- 'set.pmperr':'리메시 곡률 오차','set.pmperr_sub':'칸 단위, 0.02~1. 비우면 0.1. 크게 하면 넓고 평평한 판의 삼각형이 커짐(너무 크면 이웃 판이 합쳐질 수 있음) — 바꾼 뒤 형상 생성을 다시 누르면 적용',
  'set.lods':'LOD 면 수','set.lods_sub':'LOD0부터 쉼표로: full(원본 그대로)·면 수(100000)·원본 대비 비율(35%). 예) 게임 100000,30000,5000 / 모바일 20000,5000,1500. 비우면 full,35%. 단계마다 감축 뒤 무결성 검사·교차 정리 — 바꾼 뒤 [텍스처 생성]',
  'res.not_yet':'아직 없음','res.shape_only':'형상만','res.texture':'텍스처','res.review':'검토 그림 크게',
  'res.shape_only_msg':'형상만 만들어진 상태입니다 — 확인한 뒤 왼쪽의 [텍스처 생성]을 누르면 텍스처가 입혀집니다.',
@@ -1330,11 +1312,11 @@ $('#flip').onchange=()=>{sure=true;const j=J.find(x=>x.id===sel);if(j)ask(j)};
 window.onresize=()=>{const j=J.find(x=>x.id===sel);if(j)drawViews(j)};
 $('#go').onclick=async()=>{const j=J.find(x=>x.id===sel);if(!j)return;
  const body={views:views.map(v=>({index:v.index,role:v.role,on:v.on})),flip:$('#flip').checked,top_rot:topRot,label:$('#label').value,length:+$('#length').value,
-  quality:q,seed:$('#seedfix').checked?$('#seed').value:($('#seed').value=String(Math.floor(Math.random()*2**31))),outdir:od.value.trim(),switches:sw,mat_rough:($('#matRough')||{}).value||'',mat_metal:($('#matMetal')||{}).value||'',seed_pick:($('#seedPick')||{}).value||'',lods:($('#lods')||{}).value||'',lod_protect:($('#lodProtect')||{}).value||'',pmp_err:($('#pmpErr')||{}).value||''};
+  quality:q,seed:$('#seedfix').checked?$('#seed').value:($('#seed').value=String(Math.floor(Math.random()*2**31))),outdir:od.value.trim(),switches:sw,mat_rough:($('#matRough')||{}).value||'',mat_metal:($('#matMetal')||{}).value||'',seed_pick:($('#seedPick')||{}).value||'',lods:($('#lods')||{}).value||''};
  const r=await fetch('/api/job/'+j.id+'/start',{method:'POST',body:JSON.stringify(body)});const o=await r.json();
  $('#msg').textContent=r.ok?t('go.shape_queued'):errText(o.error,o.args);refresh();};
 $('#tex').onclick=async()=>{const j=J.find(x=>x.id===sel);if(!j)return;
- const r=await fetch('/api/job/'+j.id+'/texture',{method:'POST',body:JSON.stringify({mat_rough:($('#matRough')||{}).value||'',mat_metal:($('#matMetal')||{}).value||'',lods:($('#lods')||{}).value||'',lod_protect:($('#lodProtect')||{}).value||''})});const o=await r.json();
+ const r=await fetch('/api/job/'+j.id+'/texture',{method:'POST',body:JSON.stringify({mat_rough:($('#matRough')||{}).value||'',mat_metal:($('#matMetal')||{}).value||'',lods:($('#lods')||{}).value||''})});const o=await r.json();
  $('#msg').textContent=r.ok?t('go.tex_queued'):errText(o.error,o.args);refresh();};
 // the compute GPU (10-20 user): this machine's NVIDIA cards; the jobs made from now on run on the one chosen
 function drawGpu(gs,cur){let b=$('#gpusel');if(!b){b=document.createElement('div');b.id='gpusel';b.style.marginBottom='10px';$('#p_settings').prepend(b);}
@@ -1347,13 +1329,13 @@ let swDefaults=null;
 // switches, save folder, materials, LODs) — what it runs or ran with; a job not started yet, and no job, show the
 // last ones entered (the browser's). What is shown is what a start sends: a change made here is the job's next run.
 function lastEntered(){const g=k=>{try{return localStorage.getItem(k)}catch(e){return null}};let s={};try{s=JSON.parse(g('switches')||'{}')}catch(e){}
- return {quality:g('quality')||'low',seed:g('seed')||'',switches:s,outdir:g('outdir')||'',mat_rough:g('mat_rough')||'',mat_metal:g('mat_metal')||'',lods_set:g('lods')||'',lod_protect:g('lod_protect')||'',pmp_err:g('pmp_err')||''}}
+ return {quality:g('quality')||'low',seed:g('seed')||'',switches:s,outdir:g('outdir')||'',mat_rough:g('mat_rough')||'',mat_metal:g('mat_metal')||'',lods_set:g('lods')||''}}
 function showSettings(j){const m=lastEntered(),own=!!(j&&j.quality&&j.switches),v=own?j:m;
  q=v.quality==='high'?'high':'low';$$('#qseg button').forEach(x=>x.classList.toggle('sel',x.dataset.q===q));
  $('#seed').value=v.seed??'';
  od.value=(j&&j.outdir)||(own?'':m.outdir);
  sw={...(swDefaults||{}),...m.switches,...(own?v.switches:{})};$$('#p_settings input[data-sw]').forEach(e=>{e.checked=!!sw[e.dataset.sw]});
- const set=(id,x)=>{const e=$('#'+id);if(e)e.value=x??''};set('matRough',v.mat_rough);set('matMetal',v.mat_metal);set('lods',v.lods_set);set('lodProtect',v.lod_protect);set('pmpErr',v.pmp_err);}
+ const set=(id,x)=>{const e=$('#'+id);if(e)e.value=x??''};set('matRough',v.mat_rough);set('matMetal',v.mat_metal);set('lods',v.lods_set);}
 function drawSettings(d){swDefaults=d;const p=$('#p_settings');p.innerHTML='<h3>'+t('set.title')+'</h3>';
  SW.forEach(k=>{if(!(k in sw))sw[k]=d[k];const l=document.createElement('label');l.className='sw';
   l.innerHTML=`<input type="checkbox" data-sw="${k}" ${sw[k]?'checked':''}><span>${t('sw.'+k)}<small>${t('sw.'+k+'_sub')}</small></span>`;
@@ -1367,12 +1349,6 @@ function drawSettings(d){swDefaults=d;const p=$('#p_settings');p.innerHTML='<h3>
  const ld=document.createElement('label');ld.className='sw';let ldv='';try{ldv=localStorage.getItem('lods')||''}catch(x){}
  ld.innerHTML=`<input id="lods" type="text" value="${ldv}" placeholder="full,35%" style="width:150px"><span>${t('set.lods')}<small>${t('set.lods_sub')}</small></span>`;
  ld.querySelector('input').onchange=e=>{try{localStorage.setItem('lods',e.target.value)}catch(x){}};p.appendChild(ld);
- const lp=document.createElement('label');lp.className='sw';let lpv='';try{lpv=localStorage.getItem('lod_protect')||''}catch(x){}
- lp.innerHTML=`<input id="lodProtect" type="number" min="0" max="1" step="0.1" value="${lpv}" placeholder="1" style="width:70px"><span>${t('set.protect')}<small>${t('set.protect_sub')}</small></span>`;
- lp.querySelector('input').onchange=e=>{try{localStorage.setItem('lod_protect',e.target.value)}catch(x){}};p.appendChild(lp);
- const pe=document.createElement('label');pe.className='sw';let pev='';try{pev=localStorage.getItem('pmp_err')||''}catch(x){}
- pe.innerHTML=`<input id="pmpErr" type="number" min="0.02" max="1" step="0.05" value="${pev}" placeholder="0.1" style="width:70px"><span>${t('set.pmperr')}<small>${t('set.pmperr_sub')}</small></span>`;
- pe.querySelector('input').onchange=e=>{try{localStorage.setItem('pmp_err',e.target.value)}catch(x){}};p.appendChild(pe);
  const b=document.createElement('button');b.textContent=t('set.reset');b.style.marginTop='8px';b.onclick=()=>{sw={...d};try{localStorage.removeItem('switches')}catch(x){};drawSettings(d)};p.appendChild(b);}
 function drawJobs(){$('#p_jobs').innerHTML=J.map(j=>{const pct=j.status==='done'?100:Math.round(100*j.done/j.total);
  return `<div class="card ${j.id===sel?'sel':''} ${topWait(j)?'need':''}" onclick="pick('${j.id}')"><b translate="no">${esc(j.label||j.name)}</b> <span class="st ${j.status}">${stLabel(j)}</span>

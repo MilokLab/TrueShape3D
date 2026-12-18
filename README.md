@@ -90,8 +90,7 @@ replaces it.
 
 You can also drop in a `.glb` made with another tool: the page analyses and checks it, and can tidy it up and re-bake
 its texture. The **Settings** in the sidebar let you pick the GPU, turn two optional steps on or off, set material
-roughness and metallic strength, choose the LOD sizes (e.g. `100000,30000,5000` for a game, `20000,5000,1500` for mobile), how strongly the LOD
-reduction spares folds and boundaries (on by default), and the remesher's curvature error (larger = coarser flat panels).
+roughness and metallic strength, and choose the LOD sizes (e.g. `100000,30000,5000` for a game, `20000,5000,1500` for mobile).
 
 ### 3. See what's inside the shape
 
@@ -139,14 +138,15 @@ Things only a human eye can judge, like seams in the texture, are left for you t
 sheet ─► find the views and their roles ─► remove backgrounds ─► fit cameras
       ─► depth evidence from four depth models (present / absent / unknown)
       ─► generate the shape on a voted skeleton, regenerate where the evidence disagrees
-      ─► repair details against the drawings ─► close into one solid, remesh ─► line up paired parts
+      ─► repair details against the drawings ─► close into one solid, reduce ─► line up paired parts
       ─► texture and LODs ─► shape analysis and checks
 ```
 
 The generator is Pixal3D (multi-view, conditioned with DINOv3). Around it: BiRefNet removes backgrounds, four depth
 models (VGGT, MapAnything, Depth Anything 3, MoGe-2) act as witnesses, and SAM 3 helps find parts. After it comes my
-own geometry work: repairing details against the drawings, closing the shape into one solid, remeshing, and lining up
-paired parts.
+own geometry work: repairing details against the drawings, closing the shape into one solid, reducing it with the
+triangles laid out as a modeller would (gathered where it bends, long along the grain where it doesn't — the LODs the
+same way), and lining up paired parts.
 
 The hard part turned out to be the drawings themselves. Hand-drawn or AI-drawn sheets aren't exact projections — scale
 and height drift from view to view, shadows and backgrounds creep in — so most of the code reads the drawings before

@@ -1,6 +1,6 @@
-# The adaptive remesher (pmp-library, MIT) as one small program — built by setup/install.sh into runtime/bin.
+# The reduction (pmp-library 3.0.0's decimation, MIT, changed in decimation_w.cpp) as one small program — built by setup/install.sh into runtime/bin.
 cmake_minimum_required(VERSION 3.16)
-project(pmp_remesh CXX)
+project(pmp_reduce CXX)
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_BUILD_TYPE Release)
 set(PMP_DIR "" CACHE PATH "pmp-library 3.0.0 sources")
@@ -12,6 +12,6 @@ set(PMP_INSTALL OFF CACHE BOOL "" FORCE)
 set(PMP_STRICT_COMPILATION OFF CACHE BOOL "" FORCE)
 set(BUILD_SHARED_LIBS OFF CACHE BOOL "" FORCE)
 add_subdirectory(${PMP_DIR} pmp)
-add_executable(pmp_remesh pmp_remesh.cpp)
-target_link_libraries(pmp_remesh pmp)
-target_include_directories(pmp_remesh PRIVATE ${PMP_DIR}/src ${PMP_DIR}/external/eigen-3.4.0)
+add_executable(pmp_reduce pmp_reduce.cpp decimation_w.cpp)
+target_link_libraries(pmp_reduce pmp)
+target_include_directories(pmp_reduce PRIVATE ${PMP_DIR}/src ${PMP_DIR}/external/eigen-3.4.0)

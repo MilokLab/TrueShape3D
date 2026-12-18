@@ -4,35 +4,30 @@ the dense surface's own smoothing and the planar merge taken out). No learned co
 usage: post_mesh.py <dense.ply> <out dir> <voxel>
        post_mesh.py --guard <lod.ply> <out.ply> <voxel>   a LOD's reduction checked (guard(); make_asset's bake and lod)
        post_mesh.py --untangle <mesh.ply> <voxel> <record.json>   the delivered mesh's crossings undone in place (make_asset's lines step, last)
-  → <out>/smooth.ply (step 2: the normal map's source), <out>/hull.ply (step 4: the mesh Blender finishes),
+  → <out>/smooth.ply (step 2: the normal map's source), <out>/hull.ply (step 3: the mesh Blender finishes),
     <out>/post_mesh.json
 
   (11-01 user: no asset passed a mesh check) the closing's surface is a closed 2-manifold; each step below keeps it
-  one — the reductions' flat shells taken out after them, fast-simplification's first cut to half taken out of the
-  order (it made non-manifold edges no step after it repaired; CuMesh takes the dense surface itself in 1 s, 0.6 GB)
+  one — the reductions' flat shells taken out after them
   1 even     CuMesh's GPU reduction (edge-length and skinny-triangle terms): even, well-shaped triangles, as many as
-             give edges of about POST_EDGE (2.8) voxels over the surface's area (the shuttle: about 1 M — the remesher
-             takes 2.5 min there; at 2 voxels, 1.9 M, it took 10); the flat shells it leaves taken out
+             give edges of about POST_EDGE (2.8) voxels over the surface's area; the flat shells it leaves taken out
+             — the normal map's surface, and its face count the delivered mesh's
   2 smooth   rolling guidance normal filtering over POST_SIGMA (2.5) voxels, vertices held to 3 voxels (10-29 user:
              at 3 a car's roof and rear window creases, a few degrees, faded); since 11-13 (user, POST_DETAIL, default
              1) only where every drawing that sees the place shows it plain over a wide reach — a grille's folds were
              smoothed away with the rest (mesh/detail_weight.py; the views dir as POST_VIEWS, make_asset passes it)
              (surface_denoise.py): the generator's stair and wobble eased, folds kept; a vertex whose move makes
-             its faces cross others put back
-  3 repair   duplicate and degenerate faces out, non-manifold edges repaired, small holes filled, one orientation —
-             the remesher needs a manifold
-  4 adapt    adaptive remeshing (pmp-library, MIT: Botsch & Kobbelt 2004 with Dunyach et al. 2013's curvature-adaptive
-             edge length, folds over 30° kept as feature lines; runtime/bin/pmp_remesh, built by setup/install.sh):
-             dense where the surface bends, large where it is flat, even within one region; curvature error 0.1 voxel
-             (PMP_ERR; the web settings' 리메시 곡률 오차, 12-17)
-             (at 0.25 a car's windscreen, roof and rear window ran into one shell); its flat shells taken out, its
-             crossings untangled (a crossing face's vertices to their neighbours' mean, within 3 voxels). Without the
-             program the step is skipped (said in the record)
+             its faces cross others put back → smooth.ply
+  3 reduce   (12-19 user, in place of 11-28's repair + adaptive remeshing and its curvature error PMP_ERR) the dense
+             surface itself reduced to step 1's face count by mesh/reduce.py (runtime/bin/pmp_reduce, built by
+             setup/install.sh): triangles gathered where it bends, long along the grain where it does not, the +X half
+             mirrored when the object is (POST_SYM); its flat shells taken out, its crossings untangled (a crossing
+             face's vertices to their neighbours' mean, within 3 voxels). Without the program the smoothed even mesh,
+             repaired, instead (said in the record)
 The stair and the wobble come from the generator (its grid, its stage 4–6 shape); none of these steps makes them.
 """
 import json
 import os
-import subprocess
 import sys
 import time
 
@@ -40,78 +35,11 @@ import numpy as np
 import torch
 import trimesh
 
-from image_to_3d import paths
+from image_to_3d.mesh import reduce as R
 from image_to_3d.mesh import surface_denoise as SD
 
 EDGE = float(os.environ.get('POST_EDGE', '2.8'))
 SIGMA = float(os.environ.get('POST_SIGMA', '2.5'))
-PMP = os.environ.get('PMP_REMESH', os.path.join(paths.HOME, 'bin', 'pmp_remesh'))
-# (11-28) the remesher's time limit, in its own CPU seconds (it runs on one core): a finished run takes about PMP_RATE
-# (400) CPU s per million faces squared at most (28 test runs: 0.17 M 7–10 s … 0.5 M 60–83 s; the rate 190–390), so a
-# run past PMP_SLACK (3) times that is taken as stuck — within PMP_MIN (60) … PMP_CPU_MAX (600) s. Wall time is no
-# measure of it: with a game running beside it the same input took 39 s alone and 122 s with four others, at the same
-# CPU time; PMP_TIMEOUT (1800 s of wall time) is the last guard. (The fixed 300 s of wall time before: the one run of
-# 28 that hit it, a crane, finished in 131 s when its input was made again — no input that stops it was found in 7.)
-PMP_TIMEOUT = float(os.environ.get('PMP_TIMEOUT', '1800'))
-PMP_CPU_MAX = float(os.environ.get('PMP_CPU_MAX', '600'))
-PMP_MIN = float(os.environ.get('PMP_MIN', '60'))
-PMP_RATE = float(os.environ.get('PMP_RATE', '400'))
-PMP_SLACK = float(os.environ.get('PMP_SLACK', '3'))
-# (12-17 user) the remesher's curvature error in voxels (the web settings' 리메시 곡률 오차; 0.1 since 11-28 — at 0.25 a
-# car's windscreen, roof and rear window ran into one shell). A test of whether the tight error lays small triangles on
-# a wide panel's wobble: 12-17, the sedan's flat-to-bent triangle size ratio 2.9 after the remesher against Meshy 7's 40.7
-PMP_ERR = float(os.environ.get('PMP_ERR', '0.1'))
-
-
-def pmp_limit(n_faces):
-    """The remesher's CPU-time limit (s) for an input of n_faces."""
-    return float(np.clip(PMP_SLACK * PMP_RATE * (n_faces / 1e6) ** 2, PMP_MIN, PMP_CPU_MAX))
-
-
-def remesh(V, F, voxel, out_dir):
-    """pmp's adaptive remeshing through its program (raw arrays in, raw arrays out)."""
-    a, b = os.path.join(out_dir, 'remesh_in.bin'), os.path.join(out_dir, 'remesh_out.bin')
-    with open(a, 'wb') as f:
-        f.write(np.array([len(V), len(F)], np.int64).tobytes())
-        f.write(np.ascontiguousarray(V, np.float64).tobytes())
-        f.write(np.ascontiguousarray(F, np.int32).tobytes())
-    # min edge 0.5 voxel, max 23 voxels, curvature error 0.1 voxel, folds over 30°, 5 rounds (10-29 user: at 0.25 a car's
-    # windscreen, roof and rear window ran into one smooth shell — those creases fold a few degrees, no fold line keeps
-    # them; at 0.1 the remesher keeps triangles there: the car 254 k → 534 k faces)
-    # (11-10) a time limit: on some inputs the program never ends (11-09 a container ship, 609,490 faces, still running
-    # after 65 min where the same ship's other seed took 2 min) — the caller then keeps the even mesh it gave (11-28:
-    # untangled and its holes closed as the remesher's would be)
-    import resource
-    import signal
-    limit = int(np.ceil(pmp_limit(len(F))))
-
-    def cpu_cap():                                   # (in the child: SIGXCPU past `limit` CPU seconds, SIGKILL 5 s on)
-        resource.setrlimit(resource.RLIMIT_CPU, (limit, limit + 5))
-
-    def gone(why):
-        for f in (a, b):
-            if os.path.exists(f):
-                os.remove(f)
-        raise TimeoutError(f'pmp_remesh {why} ({len(F):,} faces)')
-    try:
-        r = subprocess.run([PMP, a, b, str(0.5 * voxel), str(23 * voxel), str(PMP_ERR * voxel), '30', '5'],
-                           capture_output=True, text=True, timeout=PMP_TIMEOUT, preexec_fn=cpu_cap)
-    except subprocess.TimeoutExpired:
-        gone(f'did not finish in {PMP_TIMEOUT:.0f} s of wall time')
-    if r.returncode in (-signal.SIGXCPU, -signal.SIGKILL):
-        gone(f'did not finish in {limit} s of its own CPU time')
-    print(r.stderr.strip(), flush=True)
-    if r.returncode or not os.path.exists(b):
-        raise RuntimeError(f'pmp_remesh failed ({r.returncode})')
-    with open(b, 'rb') as f:
-        nv, nf = np.frombuffer(f.read(16), np.int64)
-        V2 = np.frombuffer(f.read(int(nv) * 24), np.float64).reshape(-1, 3)
-        F2 = np.frombuffer(f.read(int(nf) * 12), np.int32).reshape(-1, 3)
-    os.remove(a)
-    os.remove(b)
-    return V2, F2
-
-
 def one_place_faces(F):
     """The faces whose three vertices are three (after merging by place) — a sliver of tiny area is a face still: taking
     it out opened the surface (11-01, a LOD of the wrecking ball: trimesh's nondegenerate_faces took one, 3 edges open)."""
@@ -131,6 +59,13 @@ def apart_coincident(V, F, share=0.1):
     q = np.round(V[used] / max(float(np.ptp(V, 0).max()), 1e-12) * 1e7).astype(np.int64)
     _, inv, cnt = np.unique(q, axis=0, return_inverse=True, return_counts=True)
     dup = used[cnt[inv.ravel()] > 1]
+    # (12-19) and those closer than Blender's merge (1e-5, in the mesh's units) without being on one place: the
+    # reduction keeps the dense surface's own vertices, and the closing can leave two within it (the sedan: 14 pairs —
+    # Blender's merge then took 26 faces out and opened the mesh)
+    from scipy.spatial import cKDTree
+    pr = cKDTree(V[used]).query_pairs(2e-5, output_type='ndarray')
+    if len(pr):
+        dup = np.union1d(dup, used[pr.ravel()])
     if not len(dup):
         return V, 0
     C = V[F].mean(1)
@@ -379,36 +314,31 @@ def main():
     Vn, Fn = Vs.cpu().numpy().astype(np.float64), Ft.cpu().numpy()
     trimesh.Trimesh(Vn, Fn, process=False).export(os.path.join(out, 'smooth.ply'))
     t = time.time()
-    c = cumesh.CuMesh()
-    c.init(Vs.float().contiguous(), Ft.int().contiguous())
-    c.remove_duplicate_faces()
-    c.remove_degenerate_faces()
-    c.repair_non_manifold_edges()
-    c.remove_non_manifold_faces()
-    c.fill_holes(4 * voxel)
-    c.unify_face_orientations()
-    Vr, Fr = c.read()
-    Vr, Fr = Vr.cpu().numpy().astype(np.float64), Fr.cpu().numpy()
-    rec['repair'] = dict(faces=int(len(Fr)), seconds=round(time.time() - t, 1))
-    t = time.time()
-    done = None
-    if os.path.exists(PMP):
-        try:
-            done = remesh(Vr, Fr, voxel, out)
-        except TimeoutError as e:                      # (11-10) the even, smoothed, repaired mesh kept as it is
-            rec['adapt'] = dict(skipped=str(e), seconds=round(time.time() - t, 1))
-            print(f'[post_mesh] {e} — the adaptive remeshing skipped, the even mesh kept', flush=True)
-    if done is not None:
-        Vr, Fr = done
-        rec['adapt'] = dict(faces=int(len(Fr)), curvature_error_voxels=PMP_ERR)
-    elif 'adapt' not in rec:
-        rec['adapt'] = dict(skipped=f'no {PMP} (setup/install.sh builds it)')
-    # (11-28) on every path — the remesher's mesh or, when it was skipped, the even one (its crossings were left as
-    # they were: the crane's 631 faces): flat shells out, crossings untangled, the holes left closed
+    if R.available():
+        # (12-19 user) the delivered mesh reduced from the dense surface itself to the even step's face count (its
+        # area at 2.8-voxel edges): gathered where it bends, long along the grain where it does not (reduce.py); the
+        # +X half reduced and mirrored when the object is symmetric (POST_SYM, make_asset's mirror())
+        Vr, Fr, rec['reduce'] = R.reduce(np.asarray(V, np.float64), np.asarray(F, np.int64), target, voxel,
+                                         sym=os.environ.get('POST_SYM') == '1', work=out)
+    else:
+        # without the program (setup/install.sh builds it) the even, smoothed mesh, repaired
+        c = cumesh.CuMesh()
+        c.init(Vs.float().contiguous(), Ft.int().contiguous())
+        c.remove_duplicate_faces()
+        c.remove_degenerate_faces()
+        c.repair_non_manifold_edges()
+        c.remove_non_manifold_faces()
+        c.fill_holes(4 * voxel)
+        c.unify_face_orientations()
+        Vr, Fr = c.read()
+        Vr, Fr = Vr.cpu().numpy().astype(np.float64), Fr.cpu().numpy()
+        rec['reduce'] = dict(skipped=f'no {R.TOOL} (setup/install.sh builds it) — the even mesh kept')
+    # (11-28) flat shells out, crossings untangled, the holes left closed
     Vr, Fr, flat = drop_flat_shells(Vr, Fr, voxel)
     Vr, Fr, holes, holes_left = close_holes(Vr, Fr)
     Vr, n_moved, left = untangled(Vr, Fr, voxel)
-    rec['adapt'].update(flat_shells_dropped=flat, untangled=n_moved, still_crossing=left, seconds=round(time.time() - t, 1))
+    rec['reduce'].update(flat_shells_dropped=flat, untangled=n_moved, still_crossing=left,
+                         seconds_all=round(time.time() - t, 1))
     Vr, apart = apart_coincident(Vr, Fr)
     from image_to_3d.output.asset_check import integrity
     it = integrity(Vr, Fr)
